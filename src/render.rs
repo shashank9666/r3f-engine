@@ -4,6 +4,19 @@ use glam::{vec3, Mat4, Vec3};
 use std::f32::consts::{PI, TAU};
 use std::ops::Range;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
+pub enum Shading {
+    Lit,
+    Unlit,
+    Wireframe,
+    Normals,
+}
+
+impl Shading {
+    pub const ALL: [Self; 4] = [Self::Lit, Self::Unlit, Self::Wireframe, Self::Normals];
+}
+
 pub struct Item {
     pub model: Mat4,
     pub color: [u8; 3],
@@ -15,6 +28,7 @@ pub struct View {
     pub camera: Camera,
     pub items: Vec<Item>,
     pub grid: bool,
+    pub shading: Shading,
 }
 
 const SHADOW_SIZE: i32 = 2048;
@@ -216,13 +230,15 @@ impl Renderer {
         gl.enable(glow::DEPTH_TEST);
         gl.depth_mask(true);
         gl.depth_func(glow::LESS);
-        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.fbo));
-        gl.viewport(0, 0, SHADOW_SIZE, SHADOW_SIZE);
-        gl.clear(glow::DEPTH_BUFFER_BIT);
-        gl.enable(glow::POLYGON_OFFSET_FILL);
-        gl.polygon_offset(1.6, 3.);
-        self.objects(gl, view, self.shadow, light_vp);
-        gl.disable(glow::POLYGON_OFFSET_FILL);
+        if view.shading == Shading::Lit {
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.fbo));
+            gl.viewport(0, 0, SHADOW_SIZE, SHADOW_SIZE);
+            gl.clear(glow::DEPTH_BUFFER_BIT);
+            gl.enable(glow::POLYGON_OFFSET_FILL);
+            gl.polygon_offset(1.6, 3.);
+            self.objects(gl, view, self.shadow, light_vp);
+            gl.disable(glow::POLYGON_OFFSET_FILL);
+        }
         gl.bind_framebuffer(glow::FRAMEBUFFER, target);
         gl.viewport(x, y, w, h);
         gl.enable(glow::SCISSOR_TEST);
@@ -247,11 +263,18 @@ impl Renderer {
         gl.active_texture(glow::TEXTURE0);
         gl.bind_texture(glow::TEXTURE_2D, Some(self.map));
         let loc = |name: &str| gl.get_uniform_location(self.program, name);
+        gl.uniform_1_i32(loc("shading").as_ref(), view.shading as i32);
         gl.uniform_1_i32(loc("shadow_map").as_ref(), 0);
         gl.uniform_3_f32_slice(loc("eye").as_ref(), &eye);
         gl.uniform_3_f32_slice(loc("sun").as_ref(), &light.to_array());
         gl.uniform_matrix_4_f32_slice(loc("light_vp").as_ref(), false, &light_vp.to_cols_array());
+        if view.shading == Shading::Wireframe {
+            gl.polygon_mode(glow::FRONT_AND_BACK, glow::LINE);
+        }
         self.objects(gl, view, self.program, vp);
+        if view.shading == Shading::Wireframe {
+            gl.polygon_mode(glow::FRONT_AND_BACK, glow::FILL);
+        }
         gl.bind_texture(glow::TEXTURE_2D, None);
         gl.bind_vertex_array(None);
         gl.disable(glow::DEPTH_TEST);

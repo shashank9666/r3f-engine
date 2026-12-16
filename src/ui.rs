@@ -1,4 +1,5 @@
 use crate::editor::{Action, Editor};
+use crate::render::Shading;
 use crate::scene::{Object, Shape, LIMIT};
 use eframe::egui::{self, *};
 
@@ -204,6 +205,10 @@ fn properties(ui: &mut Ui, obj: &mut Object) {
 impl Editor {
     pub fn panels(&mut self, ctx: &Context, action: &mut Option<Action>) {
         use Action::*;
+        if self.immersive {
+            self.viewport_panel(ctx, action);
+            return;
+        }
         let editing = self.sim.is_none();
         let room = self.doc.scene.objects.len() < LIMIT;
         let width = ctx.screen_rect().width();
@@ -461,27 +466,92 @@ impl Editor {
                         }
                     });
             });
+        self.viewport_panel(ctx, action);
+    }
+
+    fn viewport_panel(&mut self, ctx: &Context, action: &mut Option<Action>) {
+        use Action::*;
         CentralPanel::default()
             .frame(Frame::NONE.fill(BASE))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.add_space(6.);
-                    ui.label(RichText::new("Perspective").color(TEXT));
+                    let wide = ui.available_width() > 620.;
+                    let compact = ui.available_width() < 390.;
+                    if wide {
+                        ui.label(RichText::new("Perspective").color(TEXT));
+                        ui.separator();
+                    }
+                    ComboBox::from_id_salt("shading")
+                        .width(89.)
+                        .selected_text(format!("{:?}", self.shading))
+                        .show_ui(ui, |ui| {
+                            for mode in Shading::ALL {
+                                ui.selectable_value(&mut self.shading, mode, format!("{mode:?}"));
+                            }
+                        });
+                    if self.sim.is_none() && !compact {
+                        let snap = self
+                            .snap
+                            .map_or_else(|| "Snap off".to_owned(), |s| format!("Snap {s} m"));
+                        ComboBox::from_id_salt("snap")
+                            .width(110.)
+                            .selected_text(snap)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut self.snap, None, "Snap off");
+                                for size in [0.1, 0.25, 0.5, 1., 2., 5.] {
+                                    ui.selectable_value(
+                                        &mut self.snap,
+                                        Some(size),
+                                        format!("{size} m"),
+                                    );
+                                }
+                            })
+                            .response
+                            .on_hover_text("Snap translation handles to the world grid");
+                    }
+                    if self.immersive {
+                        let title = match &self.sim {
+                            None => "Play",
+                            Some(s) if s.paused => "Resume",
+                            _ => "Pause",
+                        };
+                        button(ui, title, "Space", true, Play, action);
+                        button(ui, "Stop", "Esc", self.sim.is_some(), Stop, action);
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add_space(5.);
-                        button(ui, "Home", "Reset camera  ·  Home", true, Home, action);
+                        ui.add_space(6.);
+                        let label = if self.immersive {
+                            "Exit immersive"
+                        } else if wide {
+                            "Immersive"
+                        } else {
+                            "F11"
+                        };
                         button(
                             ui,
-                            "Focus",
-                            "Frame selected  ·  F",
-                            self.doc.selected.is_some(),
-                            Focus,
+                            label,
+                            "Toggle immersive viewport  ·  F11",
+                            true,
+                            Immersive,
                             action,
                         );
-                        if ui
-                            .selectable_label(self.grid, "Grid")
-                            .on_hover_text("Toggle grid  ·  G")
-                            .clicked()
+                        if wide {
+                            button(ui, "Home", "Reset camera  ·  Home", true, Home, action);
+                            button(
+                                ui,
+                                "Focus",
+                                "Frame selected  ·  F",
+                                self.doc.selected.is_some(),
+                                Focus,
+                                action,
+                            );
+                        }
+                        if !compact
+                            && ui
+                                .selectable_label(self.grid, "Grid")
+                                .on_hover_text("Toggle grid  ·  G")
+                                .clicked()
                         {
                             *action = Some(Grid);
                         }

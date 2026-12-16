@@ -7,6 +7,21 @@ use eframe::egui::*;
 use glam::Vec3;
 use std::sync::Arc;
 
+pub struct AxisDrag {
+    axis: usize,
+    velocity: Vec2,
+    raw: f32,
+}
+
+impl AxisDrag {
+    fn drag(&mut self, delta: Vec2, snap: Option<f32>) -> f32 {
+        // Keep sub-grid motion so slow drags can cross a snap threshold.
+        self.raw =
+            (self.raw + delta.dot(self.velocity) / self.velocity.length_sq()).clamp(-1000., 1000.);
+        snap.map_or(self.raw, |step| (self.raw / step).round() * step)
+    }
+}
+
 fn screen(point: Vec3, vp: glam::Mat4, rect: Rect) -> Option<Pos2> {
     let pos = vp * point.extend(1.);
     if pos.w <= 0. {
@@ -17,7 +32,8 @@ fn screen(point: Vec3, vp: glam::Mat4, rect: Rect) -> Option<Pos2> {
 
 impl Editor {
     pub fn viewport(&mut self, ui: &mut Ui) {
-        let (rect, res) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        let available = ui.available_rect_before_wrap().intersect(ui.clip_rect());
+        let (rect, res) = ui.allocate_exact_size(available.size(), Sense::click_and_drag());
         if !rect.is_positive() {
             return;
         }
@@ -49,7 +65,11 @@ impl Editor {
                         if pos.is_some_and(|pos| distance(pos) < 9.) {
                             active = Some(axis);
                             if res.drag_started_by(PointerButton::Primary) {
-                                self.dragging = Some((axis, vel));
+                                self.dragging = Some(AxisDrag {
+                                    axis,
+                                    velocity: vel,
+                                    raw: center[axis],
+                                });
                             }
                         }
                         arrows.push((axis, start, delta));
@@ -84,9 +104,8 @@ impl Editor {
         let drag = res.drag_delta();
         if res.dragged_by(PointerButton::Middle) {
             self.camera.pan(glam::vec2(drag.x, drag.y) / rect.width());
-        } else if let (Some((axis, velocity)), Some(i)) = (self.dragging, self.doc.selected) {
-            let value = &mut self.doc.scene.objects[i].position[axis];
-            *value = (*value + drag.dot(velocity) / velocity.length_sq()).clamp(-1000., 1000.);
+        } else if let (Some(handle), Some(i)) = (&mut self.dragging, self.doc.selected) {
+            self.doc.scene.objects[i].position[handle.axis] = handle.drag(drag, self.snap);
         } else if res.dragged() {
             self.camera.orbit(glam::vec2(drag.x, drag.y));
         }
@@ -96,6 +115,7 @@ impl Editor {
         let view = View {
             camera: self.camera,
             grid: self.grid,
+            shading: self.shading,
             items: self
                 .doc
                 .scene
@@ -130,11 +150,12 @@ impl Editor {
             })),
         });
         for (axis, start, delta) in arrows {
-            let color = if active == Some(axis) || self.dragging.is_some_and(|(n, _)| n == axis) {
-                Color32::WHITE
-            } else {
-                AXES[axis]
-            };
+            let color =
+                if active == Some(axis) || self.dragging.as_ref().is_some_and(|h| h.axis == axis) {
+                    Color32::WHITE
+                } else {
+                    AXES[axis]
+                };
             painter.arrow(
                 start,
                 delta,
@@ -160,5 +181,23 @@ impl Editor {
                 AXES[i],
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn snapping_accumulates_small_mouse_deltas() {
+        let mut h = AxisDrag {
+            axis: 0,
+            velocity: vec2(100., 0.),
+            raw: 0.,
+        };
+        assert_eq!(h.drag(vec2(5., 15.), Some(0.25)), 0.);
+        assert_eq!(h.drag(vec2(5., -9.), Some(0.25)), 0.);
+        assert_eq!(h.drag(vec2(5., 0.), Some(0.25)), 0.25);
+        assert_eq!(h.drag(vec2(-30., 0.), Some(0.25)), -0.25);
+        assert!((h.drag(vec2(0., 0.), None) + 0.15).abs() < 1e-6);
     }
 }

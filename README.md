@@ -2,7 +2,7 @@
 
 Build a small 3D scene on Windows, run it through Rapier physics, then open the same scene in React Three Fiber.
 
-**[Download the Windows x64 editor](https://github.com/shashank9666/r3f-engine/releases/download/v0.1.0/r3f-engine.exe)** · [Release notes and checksums](https://github.com/shashank9666/r3f-engine/releases/tag/v0.1.0) · [Scene format](docs/scene-format.md)
+**[Download the Windows x64 editor](https://github.com/shashank9666/r3f-engine/releases/download/v0.1.1/r3f-engine.exe)** · [Release notes and checksums](https://github.com/shashank9666/r3f-engine/releases/tag/v0.1.1) · [Scene format](docs/scene-format.md) · [Editor roadmap](docs/roadmap.md)
 
 ![R3F Engine editing the Drop Yard scene with the orange impact ball selected](docs/editor.png)
 
@@ -26,6 +26,9 @@ The optional web preview uses Three.js, `@react-three/fiber`, `@react-three/rapi
 | Orbit, pan, zoom | Drag the view, middle-drag, scroll |
 | Select or move | Click an object, then drag a colored arrow |
 | Focus, reset camera, toggle grid | **F**, **Home**, **G** |
+| Toggle immersive view | **F11** |
+| Wireframe, unlit, lit, world normals | **Alt+2**, **Alt+3**, **Alt+4**, **Alt+5** |
+| Snap axis handles to world coordinates | Choose a spacing from **Snap off** in the viewport toolbar |
 | Edit a number | Drag the field or click and type |
 | Duplicate, delete | **Ctrl+D**, **Delete** |
 | Undo, redo | **Ctrl+Z**, **Ctrl+Y** |
@@ -44,10 +47,10 @@ cargo build --locked --release
 .\target\release\r3f-engine.exe
 ```
 
-Pass a file path to open a scene directly. Add `--play` before the path to start the simulation immediately.
+Pass a file path to open a scene directly. Add `--play` before the path to start the simulation immediately. Use `--immersive` for the expanded viewport or `--wireframe` to inspect mesh triangles.
 
 ```powershell
-.\target\release\r3f-engine.exe --play .\scenes\drop-yard.json
+.\target\release\r3f-engine.exe --play --immersive .\scenes\drop-yard.json
 ```
 
 ## Run the optional preview
@@ -64,12 +67,8 @@ Open the local URL printed by Vite. **Open scene** and drag-and-drop load files 
 
 ## Roadmap
 
-Version 0.1 is a scene editor and physics sandbox. The current scene limit is 256 objects. The EXE runs the editor itself. Standalone game export is a future milestone.
+Version 0.1.1 is a scene editor and physics sandbox with a limit of 256 objects. The EXE runs the editor itself. Exporting a standalone game is a future milestone.
 
-- [x] Native viewport, primitive editing, collision simulation, save and load, web preview
-- [ ] glTF and GLB import, an asset browser, textures and physically based materials
-- [ ] Rotation and scale handles, snapping, parented objects and reusable prefabs
-- [ ] Cameras, input bindings, gameplay scripts and animation
-- [ ] Standalone game export, profiling, culling, level of detail and streaming
+The [editor roadmap](docs/roadmap.md) covers level layout, model import, materials, terrain sculpting, camera animation, procedural placement and gameplay. Each milestone includes a hands-on test.
 
 This project is independent. The long-term goal is a full game creation toolchain.

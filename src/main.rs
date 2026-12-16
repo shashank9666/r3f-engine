@@ -21,12 +21,16 @@ fn main() {
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
-    let mut args = std::env::args_os().skip(1).peekable();
-    let play = args.peek().is_some_and(|v| v == "--play");
-    if play {
-        args.next();
+    let (mut play, mut immersive, mut path) = (false, false, None);
+    let mut shading = render::Shading::Lit;
+    for arg in std::env::args_os().skip(1) {
+        match arg.to_str() {
+            Some("--play") => play = true,
+            Some("--immersive") => immersive = true,
+            Some("--wireframe") => shading = render::Shading::Wireframe,
+            _ => path = Some(std::path::PathBuf::from(arg)),
+        }
     }
-    let path = args.next().map(std::path::PathBuf::from);
     if let Err(e) = eframe::run_native(
         "R3F Engine",
         options,
@@ -35,6 +39,8 @@ fn main() {
             let gl = cc.gl.as_ref().ok_or("OpenGL context missing")?;
             let renderer = unsafe { render::Renderer::new(gl)? };
             let mut editor = editor::Editor::new(renderer, path);
+            editor.immersive = immersive;
+            editor.shading = shading;
             if play {
                 editor.sim = Some(physics::Simulation::new(&editor.doc.scene));
             }

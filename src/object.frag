@@ -2,6 +2,7 @@
 in vec3 world_pos, world_normal, local_pos, local_normal, shadow_pos;
 uniform vec3 eye, color, sun;
 uniform ivec3 flags; // selected, runway, grid
+uniform int shading; // 0 lit, 1 unlit, 2 wireframe, 3 world normals
 uniform sampler2DShadow shadow_map;
 out vec4 result;
 float shadow(){
@@ -43,6 +44,12 @@ vec3 deck(vec3 base) {
 }
 void main(){
     vec3 n=normalize(world_normal);
+    if(shading==1) {result=vec4(color,1.);return;}
+    if(shading==2) {
+        result=vec4(flags.x==1 ? vec3(.33,1.,.76) : mix(color,vec3(1.),.44),1.);
+        return;
+    }
+    if(shading==3) {result=vec4(n*.5+.5,1.);return;}
     vec3 v=normalize(eye-world_pos);
     float facing=clamp(dot(n,v),0.,1.);
     float edge=pow(1.-facing,3.);

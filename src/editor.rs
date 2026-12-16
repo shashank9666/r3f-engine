@@ -1,8 +1,9 @@
 use crate::{
     camera::Camera,
     physics::Simulation,
-    render::Renderer,
+    render::{Renderer, Shading},
     scene::{Object, Scene, Shape, LIMIT},
+    viewport::AxisDrag,
 };
 use eframe::egui::{self, Context, Key};
 use glam::Vec3;
@@ -21,7 +22,10 @@ pub struct Editor {
     pub camera: Camera,
     pub sim: Option<Simulation>,
     pub grid: bool,
-    pub dragging: Option<(usize, egui::Vec2)>,
+    pub dragging: Option<AxisDrag>,
+    pub snap: Option<f32>,
+    pub shading: Shading,
+    pub immersive: bool,
     pub path: Option<PathBuf>,
     saved: Scene,
     undo: Vec<Snapshot>,
@@ -46,6 +50,8 @@ pub enum Action {
     Focus,
     Home,
     Grid,
+    Immersive,
+    Shade(Shading),
 }
 
 fn error(text: String) {
@@ -77,6 +83,9 @@ impl Editor {
             sim: None,
             grid: true,
             dragging: None,
+            snap: None,
+            shading: Shading::Lit,
+            immersive: false,
             path,
             undo: vec![],
             redo: vec![],
@@ -169,6 +178,8 @@ impl Editor {
             }
             Home => self.camera = Camera::default(),
             Grid => self.grid = !self.grid,
+            Immersive => self.immersive = !self.immersive,
+            Shade(mode) => self.shading = mode,
             Focus => {
                 if let Some(i) = self.doc.selected {
                     let obj = &self.doc.scene.objects[i];
@@ -268,6 +279,22 @@ impl Editor {
         }
         use Action::*;
         ctx.input(|i| {
+            if i.key_pressed(Key::F11) {
+                return Some(Immersive);
+            }
+            if i.modifiers.alt {
+                for (key, mode) in [
+                    (Key::Num2, Shading::Wireframe),
+                    (Key::Num3, Shading::Unlit),
+                    (Key::Num4, Shading::Lit),
+                    (Key::Num5, Shading::Normals),
+                ] {
+                    if i.key_pressed(key) {
+                        return Some(Shade(mode));
+                    }
+                }
+                return None;
+            }
             if i.modifiers.command {
                 for (key, action) in [
                     (Key::N, New),
