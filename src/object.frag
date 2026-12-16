@@ -69,8 +69,8 @@ void main(){
     vec3 rgb=pow(base,vec3(2.2))*light + vec3(spec) + (.11+.12*n.y)*edge*vec3(.76,.9,1.);
     rgb=pow(rgb,vec3(1./2.2));
     if(flags.x==1) {
-        float rim=1.-smoothstep(.09,.22,facing);
-        rgb=mix(rgb,vec3(.35,1.,.84),rim);
+        float rim=1.-smoothstep(.15,.25,facing);
+        rgb=mix(rgb,vec3(1.,.64,.045),rim);
     }
     result=vec4(rgb,1.);
 }

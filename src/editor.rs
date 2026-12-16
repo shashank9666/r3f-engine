@@ -17,6 +17,7 @@ pub struct Snapshot {
 }
 
 pub struct Editor {
+    pub workspace: crate::ui::Workspace,
     pub renderer: Arc<Renderer>,
     pub doc: Snapshot,
     pub camera: Camera,
@@ -33,10 +34,11 @@ pub struct Editor {
     last_edit: f64,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum Action {
     New,
     Open,
+    Sample,
     Save,
     SaveAs,
     Undo,
@@ -76,6 +78,7 @@ impl Editor {
         };
         let selected = (!scene.objects.is_empty()).then_some(0);
         Self {
+            workspace: Default::default(),
             renderer: Arc::new(renderer),
             saved: scene.clone(),
             doc: Snapshot { scene, selected },
@@ -113,6 +116,7 @@ impl Editor {
     }
 
     fn load(&mut self, scene: Scene, path: Option<PathBuf>) {
+        self.workspace.reset_scene();
         let selected = (!scene.objects.is_empty()).then_some(0);
         self.saved = scene.clone();
         self.doc = Snapshot { scene, selected };
@@ -159,6 +163,7 @@ impl Editor {
         use Action::*;
         self.last_edit = f64::NEG_INFINITY;
         self.dragging = None;
+        self.workspace.log(format!("{action:?}"));
         match action {
             Play => {
                 if let Some(sim) = &mut self.sim {
@@ -193,6 +198,11 @@ impl Editor {
             }
             _ if self.sim.is_some() => {}
             Save | SaveAs => self.save(matches!(action, SaveAs)),
+            Sample => {
+                if self.confirm_discard() {
+                    self.load(Scene::example(), None);
+                }
+            }
             Open => {
                 if let Some(path) = FileDialog::new()
                     .add_filter("R3F scene", &["json"])
@@ -226,11 +236,13 @@ impl Editor {
                 }
             }
             Undo => {
+                self.workspace.hidden.clear();
                 if let Some(prev) = self.undo.pop() {
                     self.redo.push(std::mem::replace(&mut self.doc, prev));
                 }
             }
             Redo => {
+                self.workspace.hidden.clear();
                 if let Some(next) = self.redo.pop() {
                     self.undo.push(std::mem::replace(&mut self.doc, next));
                 }
@@ -260,6 +272,7 @@ impl Editor {
                     }
                     Delete => {
                         if let Some(i) = self.doc.selected {
+                            self.workspace.object_removed(i);
                             objects.remove(i);
                             self.doc.selected = None;
                         }
@@ -329,6 +342,28 @@ impl Editor {
 
 impl eframe::App for Editor {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        #[cfg(feature = "capture")]
+        if let Some(file) = std::env::var_os("R3F_CAPTURE") {
+            use eframe::icon_data::IconDataExt;
+            ctx.request_repaint();
+            if ctx.cumulative_pass_nr() == 8 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+            }
+            if let Some(image) = ctx.input(|i| {
+                i.events.iter().find_map(|e| match e {
+                    egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                    _ => None,
+                })
+            }) {
+                let icon = egui::IconData {
+                    rgba: image.as_raw().to_vec(),
+                    width: image.width() as u32,
+                    height: image.height() as u32,
+                };
+                std::fs::write(file, icon.to_png_bytes().unwrap()).unwrap();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
         if ctx.input(|i| i.viewport().close_requested()) && !self.confirm_discard() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
@@ -339,6 +374,9 @@ impl eframe::App for Editor {
             }
         }
         let mut action = self.shortcut(ctx);
+        if !ctx.wants_keyboard_input() {
+            self.workspace.shortcuts(ctx, &mut action);
+        }
         let before = self.doc.clone();
         self.panels(ctx, &mut action);
         if self.doc.scene != before.scene {

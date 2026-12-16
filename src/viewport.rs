@@ -1,7 +1,7 @@
 use crate::{
     editor::Editor,
     render::{Item, View},
-    ui::AXES,
+    ui::{Tool, AXES},
 };
 use eframe::egui::*;
 use glam::Vec3;
@@ -40,40 +40,100 @@ impl Editor {
         let aspect = rect.aspect_ratio();
         let vp = self.camera.vp(aspect);
         let pointer = res.interact_pointer_pos().or_else(|| res.hover_pos());
-        let mut arrows = vec![];
+        let tool = self.workspace.tool;
+        let mut paths = Vec::new();
         let mut active = None;
-        if let Some(index) = self.doc.selected.filter(|_| self.sim.is_none()) {
-            let center = Vec3::from(self.doc.scene.objects[index].position);
+        let drag_start = res.drag_started_by(PointerButton::Primary);
+        let cursor = if drag_start {
+            ui.input(|i| i.pointer.press_origin())
+        } else {
+            pointer
+        };
+        let mut closest = 8.;
+        if let Some(index) = self.doc.selected.filter(|i| {
+            self.sim.is_none() && tool != Tool::Select && !self.workspace.hidden.contains(i)
+        }) {
+            let object = &self.doc.scene.objects[index];
+            let center = Vec3::from(object.position);
             if let Some(start) = screen(center, vp, rect) {
-                for (axis, direction) in [Vec3::X, Vec3::Y, Vec3::Z].into_iter().enumerate() {
-                    if let Some(end) = screen(center + direction, vp, rect) {
-                        let vel = end - start;
+                let axes = [Vec3::X, Vec3::Y, Vec3::Z];
+                for (axis, direction) in axes.into_iter().enumerate() {
+                    let local_axis = if tool == Tool::Scale {
+                        object.orientation() * direction
+                    } else {
+                        direction
+                    };
+                    let Some(end) = screen(center + local_axis, vp, rect) else {
+                        continue;
+                    };
+                    let vel = end - start;
+                    let (path, value) = if tool == Tool::Rotate {
+                        // Each ring rotates the corresponding intrinsic XYZ Euler component.
+                        let [x, y, _] = object.rotation.map(f32::to_radians);
+                        let mut basis = glam::Quat::IDENTITY;
+                        if axis >= 1 {
+                            basis *= glam::Quat::from_rotation_x(x);
+                        }
+                        if axis == 2 {
+                            basis *= glam::Quat::from_rotation_y(y);
+                        }
+                        let u = basis * axes[(axis + 1) % 3];
+                        let v = basis * axes[(axis + 2) % 3];
+                        let radius = 2. * (center - self.camera.eye()).length() * 74.
+                            / (rect.height() * vp.row(1).truncate().length());
+                        let ring = (0..=96)
+                            .filter_map(|n| {
+                                let angle = n as f32 * std::f32::consts::TAU / 96.;
+                                screen(
+                                    center + (u * angle.cos() + v * angle.sin()) * radius,
+                                    vp,
+                                    rect,
+                                )
+                            })
+                            .collect::<Vec<_>>();
+                        (ring, object.rotation[axis])
+                    } else {
                         if vel.length() < 2. {
                             continue;
                         }
-                        let delta = vel.normalized() * 82.;
-                        let distance = |pos: Pos2| {
-                            let offset = pos - start;
-                            let along = offset.dot(delta) / delta.length_sq();
-                            (offset - delta * along.clamp(0.14, 1.)).length()
-                        };
-                        let pos = if res.drag_started_by(PointerButton::Primary) {
-                            ui.input(|i| i.pointer.press_origin())
-                        } else {
-                            pointer
-                        };
-                        if pos.is_some_and(|pos| distance(pos) < 9.) {
-                            active = Some(axis);
-                            if res.drag_started_by(PointerButton::Primary) {
-                                self.dragging = Some(AxisDrag {
-                                    axis,
-                                    velocity: vel,
-                                    raw: center[axis],
-                                });
+                        (
+                            vec![start, start + vel.normalized() * 79.],
+                            if tool == Tool::Scale {
+                                object.size[axis]
+                            } else {
+                                object.position[axis]
+                            },
+                        )
+                    };
+                    if let Some(pos) = cursor {
+                        for pair in path.windows(2) {
+                            let delta = pair[1] - pair[0];
+                            if delta.length_sq() < 0.001 {
+                                continue;
+                            }
+                            let offset = pos - pair[0];
+                            let t = (offset.dot(delta) / delta.length_sq())
+                                .clamp(if tool == Tool::Rotate { 0. } else { 0.12 }, 1.);
+                            let distance = (offset - delta * t).length();
+                            if distance < closest {
+                                closest = distance;
+                                active = Some(axis);
+                                if drag_start {
+                                    let velocity = if tool == Tool::Rotate {
+                                        delta.normalized() * 1.3
+                                    } else {
+                                        vel
+                                    };
+                                    self.dragging = Some(AxisDrag {
+                                        axis,
+                                        velocity,
+                                        raw: value,
+                                    });
+                                }
                             }
                         }
-                        arrows.push((axis, start, delta));
                     }
+                    paths.push((axis, path));
                 }
             }
         }
@@ -90,6 +150,7 @@ impl Editor {
                     .objects
                     .iter()
                     .enumerate()
+                    .filter(|(n, _)| !self.workspace.hidden.contains(n))
                     .filter_map(|(n, o)| {
                         o.hit(self.camera.eye(), ray).map(|distance| (n, distance))
                     })
@@ -99,15 +160,38 @@ impl Editor {
         }
         if res.hovered() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            self.camera.radius = (self.camera.radius * (-scroll * 0.0025).exp()).clamp(0.4, 750.);
+            self.camera.radius = (self.camera.radius
+                * (-scroll * 0.0025 * self.workspace.speed).exp())
+            .clamp(0.4, 750.);
         }
         let drag = res.drag_delta();
+        let speed = self.workspace.speed;
         if res.dragged_by(PointerButton::Middle) {
-            self.camera.pan(glam::vec2(drag.x, drag.y) / rect.width());
+            self.camera
+                .pan(glam::vec2(drag.x, drag.y) * speed / rect.width());
         } else if let (Some(handle), Some(i)) = (&mut self.dragging, self.doc.selected) {
-            self.doc.scene.objects[i].position[handle.axis] = handle.drag(drag, self.snap);
+            let obj = &mut self.doc.scene.objects[i];
+            match tool {
+                Tool::Select => {}
+                Tool::Move => obj.position[handle.axis] = handle.drag(drag, self.snap),
+                Tool::Rotate => {
+                    obj.rotation[handle.axis] = handle
+                        .drag(drag, self.workspace.angle_snap)
+                        .clamp(-360., 360.)
+                }
+                Tool::Scale => {
+                    let size = handle
+                        .drag(drag, self.workspace.scale_snap)
+                        .clamp(0.05, 100.);
+                    if obj.shape == crate::scene::Shape::Sphere {
+                        obj.size = [size; 3];
+                    } else {
+                        obj.size[handle.axis] = size;
+                    }
+                }
+            }
         } else if res.dragged() {
-            self.camera.orbit(glam::vec2(drag.x, drag.y));
+            self.camera.orbit(glam::vec2(drag.x, drag.y) * speed);
         }
         if self.dragging.is_some() || active.is_some() {
             ui.ctx().set_cursor_icon(CursorIcon::Grab);
@@ -122,6 +206,7 @@ impl Editor {
                 .objects
                 .iter()
                 .enumerate()
+                .filter(|(n, _)| !self.workspace.hidden.contains(n))
                 .map(|(i, o)| Item {
                     model: match &self.sim {
                         Some(sim) => sim.model(i, o.size),
@@ -149,23 +234,42 @@ impl Editor {
                 }
             })),
         });
-        for (axis, start, delta) in arrows {
+        for (axis, path) in paths {
             let color =
                 if active == Some(axis) || self.dragging.as_ref().is_some_and(|h| h.axis == axis) {
-                    Color32::WHITE
+                    Color32::from_rgb(255, 215, 40)
                 } else {
                     AXES[axis]
                 };
-            painter.arrow(
-                start,
-                delta,
-                Stroke::new(4.8_f32, Color32::from_black_alpha(124)),
-            );
-            painter.arrow(start, delta, Stroke::new(2.6_f32, color));
-            painter.circle_filled(start, 4., Color32::WHITE);
+            if tool == Tool::Rotate {
+                painter.add(Shape::line(path, Stroke::new(2_f32, color)));
+            } else {
+                let start = path[0];
+                let end = path[1];
+                let dir = (end - start).normalized();
+                painter.line_segment([start, end - dir * 5.], Stroke::new(1.6_f32, color));
+                if tool == Tool::Scale {
+                    painter.rect_filled(Rect::from_center_size(end, Vec2::splat(9.)), 1, color);
+                } else {
+                    let side = vec2(-dir.y, dir.x) * 4.;
+                    let base = end - dir * 12.;
+                    painter.add(Shape::convex_polygon(
+                        vec![end, base + side, base - side],
+                        color,
+                        Stroke::NONE,
+                    ));
+                    painter.line_segment(
+                        [end, base + side],
+                        Stroke::new(1_f32, Color32::from_white_alpha(90)),
+                    );
+                }
+                painter.circle_filled(start, 2.6, Color32::from_gray(225));
+            }
         }
-        let origin = rect.right_bottom() - vec2(54., 52.);
-        painter.circle_filled(origin, 40., Color32::from_black_alpha(52));
+        if !self.workspace.show_axes {
+            return;
+        }
+        let origin = rect.left_bottom() + vec2(39., -37.);
         for (i, d) in [Vec3::X, Vec3::Y, Vec3::Z].into_iter().enumerate() {
             let axis = self.camera.view().transform_vector3(d);
             let offset = vec2(axis.x, -axis.y);

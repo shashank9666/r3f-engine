@@ -15,6 +15,8 @@ fn main() {
                 eframe::icon_data::from_png_bytes(include_bytes!("../assets/logo.png")).unwrap(),
             )
             .with_inner_size([1440., 900.])
+            .with_decorations(false)
+            .with_maximized(true)
             .with_min_inner_size([980., 640.]),
         depth_buffer: 24,
         multisampling: 4,

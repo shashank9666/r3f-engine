@@ -2,7 +2,7 @@
 
 Build a small 3D scene on Windows, run it through Rapier physics, then open the same scene in React Three Fiber.
 
-**[Download the Windows x64 editor](https://github.com/shashank9666/r3f-engine/releases/download/v0.1.1/r3f-engine.exe)** · [Release notes and checksums](https://github.com/shashank9666/r3f-engine/releases/tag/v0.1.1) · [Scene format](docs/scene-format.md) · [Editor roadmap](docs/roadmap.md)
+**[Download the Windows x64 editor](https://github.com/shashank9666/r3f-engine/releases/download/v0.2.0/r3f-engine.exe)** · [Release notes and checksums](https://github.com/shashank9666/r3f-engine/releases/tag/v0.2.0) · [Scene format](docs/scene-format.md) · [Editor roadmap](docs/roadmap.md)
 
 ![R3F Engine editing the Drop Yard scene with the orange impact ball selected](docs/editor.png)
 
@@ -11,24 +11,34 @@ Build a small 3D scene on Windows, run it through Rapier physics, then open the 
 1. Run `r3f-engine.exe` on 64-bit Windows with an OpenGL 3.3 graphics driver. The editor is a portable, unsigned early build. It starts offline with **Drop Yard** embedded.
 2. Press **Space** to drop the orange ball onto the stack. Press **Space** again to pause or **Step** to advance a single physics tick.
 3. Press **Esc** to restore the original layout. Select the ball, drag the green arrow upward, change **Restitution** and replay the drop.
-4. Use **Save as** to write a JSON scene. Open it in the desktop editor or drop it onto the optional web preview.
+4. Use **File → Save Level As** to write a JSON scene. Open it in the desktop editor or drop it onto the optional web preview.
 
 ## How it works
 
-The Windows executable uses Rust, egui, OpenGL and native Rapier. It draws into its own window and needs no browser, WebView, JavaScript runtime or local server. It supports box and sphere creation, selection, translation handles, numeric transforms, material colors, dynamic and fixed bodies, undo and redo, and scene files.
+The Windows executable uses Rust, egui, OpenGL and native Rapier. It draws into its own window and needs no browser, WebView, JavaScript runtime or local server. It supports box and sphere creation, selection, move, rotate and scale handles, numeric transforms, material colors, dynamic and fixed bodies, undo and redo, and scene files.
 
 The optional web preview uses Three.js, `@react-three/fiber`, `@react-three/rapier` and `@react-three/postprocessing`. The shared JSON format keeps the two renderers independent. Lighting and collision outcomes can vary between builds.
+
+## Editor layout
+
+The viewport fills the left side. Use the **Outliner** on the right to search actors, toggle visibility with the eye or double-click a row to frame it. **Layers** groups objects by mobility. Hidden actors still participate in physics.
+
+The **Details** tab edits the selected actor. Select **World Settings** to rename the level, change camera speed or show the grid. Drag the divider to resize the dock. Reopen closed panels from **Window**.
+
+The **Content Drawer** offers cube and sphere primitives, the built-in example and a file picker. The **Output Log** shows editor actions. Try `wireframe`, `lit` or `focus` in **Cmd**. Press **F1** for the command list.
 
 ## Desktop controls
 
 | Action | Input |
 | --- | --- |
 | Orbit, pan, zoom | Drag the view, middle-drag, scroll |
-| Select or move | Click an object, then drag a colored arrow |
+| Select, move, rotate, scale | **Q**, **W**, **E**, **R**. Drag the colored handle or ring |
+| Snap move, rotation or scale | Set the three increments independently above the viewport |
+| Toggle the Content Drawer | **Ctrl+Space** |
+| Show keyboard shortcuts and commands | **F1** |
 | Focus, reset camera, toggle grid | **F**, **Home**, **G** |
 | Toggle immersive view | **F11** |
 | Wireframe, unlit, lit, world normals | **Alt+2**, **Alt+3**, **Alt+4**, **Alt+5** |
-| Snap axis handles to world coordinates | Choose a spacing from **Snap off** in the viewport toolbar |
 | Edit a number | Drag the field or click and type |
 | Duplicate, delete | **Ctrl+D**, **Delete** |
 | Undo, redo | **Ctrl+Z**, **Ctrl+Y** |
@@ -67,7 +77,7 @@ Open the local URL printed by Vite. **Open scene** and drag-and-drop load files 
 
 ## Roadmap
 
-Version 0.1.1 is a scene editor and physics sandbox with a limit of 256 objects. The EXE runs the editor itself. Exporting a standalone game is a future milestone.
+Version 0.2.0 is a scene editor and physics sandbox with a limit of 256 objects. The EXE runs the editor itself. Exporting a standalone game is a future milestone.
 
 The [editor roadmap](docs/roadmap.md) covers level layout, model import, materials, terrain sculpting, camera animation, procedural placement and gameplay. Each milestone includes a hands-on test.
 
