@@ -1,19 +1,75 @@
 # R3F Engine
 
-An early 3D editor for Windows, with a native runtime and a React Three Fiber preview. The long-term goal is a full game creation toolchain. The first milestone is a small, usable editor for building a scene, testing its physics and sharing it between renderers.
+Build a small 3D scene on Windows, run it through Rapier physics, then open the same scene in React Three Fiber.
 
-## Architecture
+**[Download the Windows x64 editor](https://github.com/shashank9666/r3f-engine/releases/download/v0.1.0/r3f-engine.exe)** · [Release notes and checksums](https://github.com/shashank9666/r3f-engine/releases/tag/v0.1.0) · [Scene format](docs/scene-format.md)
 
-- **Desktop** uses Rust, egui, OpenGL and Rapier. The Windows executable runs directly, without a browser, Node.js, Electron or a WebView.
-- **Web** uses React Three Fiber, Three.js, React Three Rapier and React Three Postprocessing. The web preview is optional.
-- **Scenes** are versioned JSON. Both runtimes consume the same editable objects, dimensions, transforms, materials and physics settings.
+![R3F Engine editing the Drop Yard scene with the orange impact ball selected](docs/editor.png)
+
+## Try the first scene
+
+1. Run `r3f-engine.exe` on 64-bit Windows with an OpenGL 3.3 graphics driver. The editor is a portable, unsigned early build. It starts offline with **Drop Yard** embedded.
+2. Press **Space** to drop the orange ball onto the stack. Press **Space** again to pause or **Step** to advance a single physics tick.
+3. Press **Esc** to restore the original layout. Select the ball, drag the green arrow upward, change **Restitution** and replay the drop.
+4. Use **Save as** to write a JSON scene. Open it in the desktop editor or drop it onto the optional web preview.
+
+## How it works
+
+The Windows executable uses Rust, egui, OpenGL and native Rapier. It draws into its own window and needs no browser, WebView, JavaScript runtime or local server. It supports box and sphere creation, selection, translation handles, numeric transforms, material colors, dynamic and fixed bodies, undo and redo, and scene files.
+
+The optional web preview uses Three.js, `@react-three/fiber`, `@react-three/rapier` and `@react-three/postprocessing`. The shared JSON format keeps the two renderers independent. Lighting and collision outcomes can vary between builds.
+
+## Desktop controls
+
+| Action | Input |
+| --- | --- |
+| Orbit, pan, zoom | Drag the view, middle-drag, scroll |
+| Select or move | Click an object, then drag a colored arrow |
+| Focus, reset camera, toggle grid | **F**, **Home**, **G** |
+| Edit a number | Drag the field or click and type |
+| Duplicate, delete | **Ctrl+D**, **Delete** |
+| Undo, redo | **Ctrl+Z**, **Ctrl+Y** |
+| New, open, save, save as | **Ctrl+N**, **Ctrl+O**, **Ctrl+S**, **Ctrl+Shift+S** |
+| Play or pause, stop | **Space**, **Esc** |
+
+## Build the editor
+
+Install stable Rust with Cargo and a Windows native toolchain. The release was built with Windows GNU x64 and MinGW-w64, including `windres`. The default Rust MSVC toolchain uses Visual Studio C++ Build Tools and the Windows SDK instead.
+
+```powershell
+git clone https://github.com/shashank9666/r3f-engine.git
+Set-Location r3f-engine
+cargo test --locked --release
+cargo build --locked --release
+.\target\release\r3f-engine.exe
+```
+
+Pass a file path to open a scene directly. Add `--play` before the path to start the simulation immediately.
+
+```powershell
+.\target\release\r3f-engine.exe --play .\scenes\drop-yard.json
+```
+
+## Run the optional preview
+
+With Node.js 22.12+ or 24 and npm installed, run these commands from the repository root.
+
+```powershell
+Set-Location web
+npm ci
+npm run dev
+```
+
+Open the local URL printed by Vite. **Open scene** and drag-and-drop load files locally. Use **Play**, **Pause** and **Stop** to test physics. Run `npm run build` in `web` to type-check and build the static viewer.
 
 ## Roadmap
 
-1. **Scene sandbox** · selection, transforms, play and stop, rigid bodies, save and load.
-2. **Content** · glTF import, asset browser, textures and physically based materials.
-3. **Level design** · transform gizmos, snapping, parented objects and prefabs.
-4. **Gameplay** · input bindings, scripts, animation and a standalone game export.
-5. **Larger scenes** · profiling, culling, level of detail and streaming.
+Version 0.1 is a scene editor and physics sandbox. The current scene limit is 256 objects. The EXE runs the editor itself. Standalone game export is a future milestone.
 
-This is an independent project at the beginning of development. The roadmap describes ambitions, not shipped features.
+- [x] Native viewport, primitive editing, collision simulation, save and load, web preview
+- [ ] glTF and GLB import, an asset browser, textures and physically based materials
+- [ ] Rotation and scale handles, snapping, parented objects and reusable prefabs
+- [ ] Cameras, input bindings, gameplay scripts and animation
+- [ ] Standalone game export, profiling, culling, level of detail and streaming
+
+This project is independent. The long-term goal is a full game creation toolchain.

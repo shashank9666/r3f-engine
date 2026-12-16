@@ -1,0 +1,69 @@
+#version 330 core
+in vec3 world_pos, world_normal, local_pos, local_normal, shadow_pos;
+uniform vec3 eye, color, sun;
+uniform ivec3 flags; // selected, runway, grid
+uniform sampler2DShadow shadow_map;
+out vec4 result;
+float shadow(){
+    if(any(lessThan(shadow_pos,vec3(0.)))||any(greaterThan(shadow_pos,vec3(1.)))) return 1.;
+    vec2 px = 1.0 / vec2(textureSize(shadow_map,0));
+    float sum=0.;
+    for(int i=-1;i<=1;i++) for(int j=-1;j<=1;j++) {
+        sum+=texture(shadow_map, shadow_pos + vec3(vec2(i,j)*px*1.45,-.00014));
+    }
+    return sum/9.;
+}
+float line(float value,float w){
+    float aa=max(fwidth(value),.00001);
+    return 1.-smoothstep(w-aa*.5,w+aa*.5,abs(value));
+}
+vec3 deck(vec3 base) {
+    vec2 p=local_pos.xz*vec2(14.,10.);
+    vec2 edge=vec2(7.,5.)-abs(p);
+    float border=min(edge.x,edge.y);
+    vec3 chalk=vec3(.73,.84,.85);
+    if (flags.z==1){
+        vec2 grid=abs(fract(p-.5)-.5);
+        float gridLine=max(line(grid.x,.010),line(grid.y,.010));
+        base=mix(base,chalk,gridLine*.26);
+        float circle=line(length(p)-3.3,.016);
+        base=mix(base,chalk,circle*.55);
+    }
+    float rail=line(border-.33,.028);
+    base=mix(base,chalk,rail*.85);
+    if(edge.y<.25 && edge.y>.06 && abs(p.x)>4.25 && abs(p.x)<6.65){
+        float stripe=step(.47,fract((p.x+p.y)*3.));
+        base=mix(vec3(.095,.125,.16),vec3(1.,.64,.2),stripe);
+    }
+    if(edge.x<.23 && edge.x>.1 && abs(p.y)<4.2){
+        base=mix(base,chalk,step(.8,fract(p.y*2.)));
+    }
+    if(edge.y<.72 && edge.y>.54 && abs(p.x)<1.8) base=mix(base,chalk,step(.92,fract(p.x*2.)));
+    return base;
+}
+void main(){
+    vec3 n=normalize(world_normal);
+    vec3 v=normalize(eye-world_pos);
+    float facing=clamp(dot(n,v),0.,1.);
+    float edge=pow(1.-facing,3.);
+    vec3 base=color;
+    if(flags.y==1){
+        if(local_normal.y>.95) base=deck(base);
+        else if(abs(local_pos.y)<.20) base*=.54;
+        else if(abs(local_pos.y+.31)<.027) base=vec3(.22,.73,.70);
+    }
+    float visibility=shadow();
+    float diffuse=max(dot(n,sun),0.)*visibility;
+    vec3 ambient=mix(vec3(.21,.23,.29),vec3(.58,.70,.90),.5+.5*n.y);
+    vec3 bounce=vec3(.12,.09,.06)*max(0.,-n.y);
+    vec3 light=ambient+bounce+vec3(1.07,.93,.73)*diffuse;
+    vec3 h=normalize(v+sun);
+    float spec=pow(max(0.,dot(n,h)),52.)*.53*visibility;
+    vec3 rgb=pow(base,vec3(2.2))*light + vec3(spec) + (.11+.12*n.y)*edge*vec3(.76,.9,1.);
+    rgb=pow(rgb,vec3(1./2.2));
+    if(flags.x==1) {
+        float rim=1.-smoothstep(.09,.22,facing);
+        rgb=mix(rgb,vec3(.35,1.,.84),rim);
+    }
+    result=vec4(rgb,1.);
+}

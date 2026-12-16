@@ -1,0 +1,54 @@
+# Scene format v1
+
+A scene is one UTF-8 JSON file, up to 1 MiB, with a version, a name and an ordered list of up to 256 objects. Array order is the hierarchy order. The editor selects the first object on load. Names may repeat.
+
+```json
+{
+  "version": 1,
+  "name": "First drop",
+  "objects": [
+    {
+      "name": "Ball",
+      "shape": "sphere",
+      "position": [0, 3, 0],
+      "rotation": [0, 0, 0],
+      "size": [1, 1, 1],
+      "color": [255, 96, 39],
+      "dynamic": true,
+      "friction": 0.58,
+      "restitution": 0.48
+    },
+    {
+      "name": "Floor",
+      "shape": "box",
+      "position": [0, -0.25, 0],
+      "rotation": [0, 0, 0],
+      "size": [10, 0.5, 10],
+      "color": [63, 80, 102],
+      "dynamic": false,
+      "friction": 0.58,
+      "restitution": 0.18
+    }
+  ]
+}
+```
+
+All fields are required. Both readers reject unknown fields. Coordinates use a right-handed world with +Y up.
+
+| Field | Meaning |
+| --- | --- |
+| `name` | A non-blank scene or object name with up to 64 printable characters |
+| `shape` | `box` or `sphere` |
+| `position` | Center in meters, each component from −1000 to 1000 |
+| `rotation` | Intrinsic XYZ Euler angles in degrees, each from −360 to 360 |
+| `size` | Full XYZ dimensions in meters from 0.05 to 100. A sphere repeats its diameter three times |
+| `color` | sRGB bytes from 0 to 255, ordered red, green, blue |
+| `dynamic` | True for a simulated body, false for a fixed collider |
+| `friction` | Surface friction coefficient from 0 to 1 |
+| `restitution` | Bounce coefficient from 0 to 1 |
+
+Both runtimes use gravity of −9.81 m/s² along Y and a 1/60-second timestep. Colliders are ideal boxes or spheres. The background grid is a visual guide. Place a fixed box under an object to catch it.
+
+Camera position, selection, undo history and simulated poses are transient. The native renderer adds rounded box edges and markings on wide, thin slabs. The web preview uses plain box geometry and a post-processing vignette. The two Rapier builds may diverge after contact.
+
+See [Drop Yard](../scenes/drop-yard.json) for a complete level. The native reader is in [scene.rs](../src/scene.rs) and the web reader is in [scene.ts](../web/src/scene.ts).

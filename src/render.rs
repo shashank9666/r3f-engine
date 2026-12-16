@@ -1,0 +1,269 @@
+use crate::{camera::Camera, scene::Shape};
+use eframe::glow::{self, HasContext};
+use glam::{vec3, Mat4, Vec3};
+use std::f32::consts::{PI, TAU};
+use std::ops::Range;
+
+pub struct Item {
+    pub model: Mat4,
+    pub color: [u8; 3],
+    pub shape: Shape,
+    pub selected: bool,
+}
+
+pub struct View {
+    pub camera: Camera,
+    pub items: Vec<Item>,
+    pub grid: bool,
+}
+
+const SHADOW_SIZE: i32 = 2048;
+pub struct Renderer {
+    program: glow::Program,
+    sky: glow::Program,
+    shadow: glow::Program,
+    vao: glow::VertexArray,
+    vbo: glow::Buffer,
+    map: glow::Texture,
+    fbo: glow::Framebuffer,
+    cube: Range<i32>,
+    sphere: Range<i32>,
+}
+
+fn meshes() -> (Vec<f32>, Range<i32>, Range<i32>) {
+    let mut data = Vec::new();
+    let corners = [(0, 0), (1, 0), (1, 1), (0, 0), (1, 1), (0, 1)];
+    // A rounded edge is shared by adjacent faces of a subdivided cube.
+    let cuts = [-0.5, -0.49, -0.48, -0.47, 0.47, 0.48, 0.49, 0.5];
+    for axis in 0..3 {
+        for sign in [-1., 1.] {
+            for i in 0..7 {
+                for j in 0..7 {
+                    for (u, v) in corners {
+                        let mut point = Vec3::ZERO;
+                        point[axis] = sign * 0.5;
+                        point[(axis + 1) % 3] = cuts[i + u];
+                        point[(axis + 2) % 3] = cuts[j + v];
+                        let core = point.clamp(Vec3::splat(-0.47), Vec3::splat(0.47));
+                        let normal = (point - core).normalize();
+                        data.extend((core + normal * 0.03).to_array());
+                        data.extend(normal.to_array());
+                    }
+                }
+            }
+        }
+    }
+    let cube = 0..(data.len() / 6) as i32;
+    for lat in 0..32 {
+        for lon in 0..64 {
+            for (u, v) in corners {
+                let a = PI * (lat + u) as f32 / 32.;
+                let b = TAU * (lon + v) as f32 / 64.;
+                let normal = vec3(a.sin() * b.cos(), a.cos(), a.sin() * b.sin());
+                data.extend((normal * 0.5).to_array());
+                data.extend(normal.to_array());
+            }
+        }
+    }
+    let sphere = cube.end..(data.len() / 6) as i32;
+    (data, cube, sphere)
+}
+
+// All GL calls run on eframe's rendering thread with its context current.
+unsafe fn compile(gl: &glow::Context, vert: &str, frag: &str) -> Result<glow::Program, String> {
+    let program = gl.create_program()?;
+    for (kind, source) in [(glow::VERTEX_SHADER, vert), (glow::FRAGMENT_SHADER, frag)] {
+        let shader = gl.create_shader(kind)?;
+        gl.shader_source(shader, source);
+        gl.compile_shader(shader);
+        if !gl.get_shader_compile_status(shader) {
+            return Err(gl.get_shader_info_log(shader));
+        }
+        gl.attach_shader(program, shader);
+        gl.delete_shader(shader);
+    }
+    gl.link_program(program);
+    if !gl.get_program_link_status(program) {
+        return Err(gl.get_program_info_log(program));
+    }
+    Ok(program)
+}
+
+impl Renderer {
+    pub unsafe fn new(gl: &glow::Context) -> Result<Self, String> {
+        let vert = include_str!("object.vert");
+        let program = compile(gl, vert, include_str!("object.frag"))?;
+        let shadow = compile(gl, vert, "#version 330 core\nvoid main() {}")?;
+        let sky = compile(gl, include_str!("sky.vert"), include_str!("sky.frag"))?;
+        let (data, cube, sphere) = meshes();
+        let vao = gl.create_vertex_array()?;
+        let vbo = gl.create_buffer()?;
+        gl.bind_vertex_array(Some(vao));
+        gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
+        gl.buffer_data_u8_slice(
+            glow::ARRAY_BUFFER,
+            bytemuck::cast_slice(&data),
+            glow::STATIC_DRAW,
+        );
+        for i in 0..2 {
+            gl.enable_vertex_attrib_array(i);
+            gl.vertex_attrib_pointer_f32(i, 3, glow::FLOAT, false, 24, i as i32 * 12);
+        }
+        gl.bind_vertex_array(None);
+        let map = gl.create_texture()?;
+        gl.bind_texture(glow::TEXTURE_2D, Some(map));
+        gl.tex_image_2d(
+            glow::TEXTURE_2D,
+            0,
+            glow::DEPTH_COMPONENT24 as i32,
+            SHADOW_SIZE,
+            SHADOW_SIZE,
+            0,
+            glow::DEPTH_COMPONENT,
+            glow::UNSIGNED_INT,
+            glow::PixelUnpackData::Slice(None),
+        );
+        for (param, val) in [
+            (glow::TEXTURE_MIN_FILTER, glow::LINEAR),
+            (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
+            (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+            (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+            (glow::TEXTURE_COMPARE_MODE, glow::COMPARE_REF_TO_TEXTURE),
+            (glow::TEXTURE_COMPARE_FUNC, glow::LEQUAL),
+        ] {
+            gl.tex_parameter_i32(glow::TEXTURE_2D, param, val as i32);
+        }
+        let fbo = gl.create_framebuffer()?;
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+        gl.framebuffer_texture_2d(
+            glow::FRAMEBUFFER,
+            glow::DEPTH_ATTACHMENT,
+            glow::TEXTURE_2D,
+            Some(map),
+            0,
+        );
+        gl.draw_buffer(glow::NONE);
+        gl.read_buffer(glow::NONE);
+        if gl.check_framebuffer_status(glow::FRAMEBUFFER) != glow::FRAMEBUFFER_COMPLETE {
+            return Err("Shadow buffer creation failed".into());
+        }
+        gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+        gl.bind_texture(glow::TEXTURE_2D, None);
+        Ok(Self {
+            program,
+            shadow,
+            sky,
+            vao,
+            vbo,
+            map,
+            fbo,
+            cube,
+            sphere,
+        })
+    }
+
+    unsafe fn objects(&self, gl: &glow::Context, view: &View, program: glow::Program, vp: Mat4) {
+        let loc = |name: &str| gl.get_uniform_location(program, name);
+        gl.use_program(Some(program));
+        gl.uniform_matrix_4_f32_slice(loc("vp").as_ref(), false, &vp.to_cols_array());
+        let model = loc("model");
+        let color = loc("color");
+        let flags = loc("flags");
+        for o in &view.items {
+            gl.uniform_matrix_4_f32_slice(model.as_ref(), false, &o.model.to_cols_array());
+            if program == self.program {
+                let [r, g, b] = o.color.map(|v| v as f32 / 255.);
+                gl.uniform_3_f32(color.as_ref(), r, g, b);
+                let platform = o.shape == Shape::Box
+                    && o.model.x_axis.length() > 6.
+                    && o.model.z_axis.length() > 6.
+                    && o.model.y_axis.length() < 1.;
+                gl.uniform_3_i32(
+                    flags.as_ref(),
+                    o.selected as i32,
+                    platform as i32,
+                    view.grid as i32,
+                );
+            }
+            let range = match o.shape {
+                Shape::Box => &self.cube,
+                Shape::Sphere => &self.sphere,
+            };
+            gl.draw_arrays(glow::TRIANGLES, range.start, range.end - range.start);
+        }
+    }
+
+    pub unsafe fn paint(
+        &self,
+        gl: &glow::Context,
+        view: &View,
+        rect: [i32; 4],
+        target: Option<glow::Framebuffer>,
+    ) {
+        let [x, y, w, h] = rect;
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let vp = view.camera.vp(w as f32 / h as f32);
+        let focus = view.camera.focus;
+        let light = vec3(-0.56, 0.86, 0.35).normalize();
+        let extent = (view.camera.radius * 0.75).clamp(12., 150.);
+        let light_vp = Mat4::orthographic_rh_gl(-extent, extent, -extent, extent, 0.1, extent * 6.)
+            * Mat4::look_at_rh(focus + light * extent * 3., focus, Vec3::Y);
+        gl.disable(glow::BLEND);
+        gl.disable(glow::SCISSOR_TEST);
+        gl.bind_vertex_array(Some(self.vao));
+        gl.enable(glow::DEPTH_TEST);
+        gl.depth_mask(true);
+        gl.depth_func(glow::LESS);
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.fbo));
+        gl.viewport(0, 0, SHADOW_SIZE, SHADOW_SIZE);
+        gl.clear(glow::DEPTH_BUFFER_BIT);
+        gl.enable(glow::POLYGON_OFFSET_FILL);
+        gl.polygon_offset(1.6, 3.);
+        self.objects(gl, view, self.shadow, light_vp);
+        gl.disable(glow::POLYGON_OFFSET_FILL);
+        gl.bind_framebuffer(glow::FRAMEBUFFER, target);
+        gl.viewport(x, y, w, h);
+        gl.enable(glow::SCISSOR_TEST);
+        gl.scissor(x, y, w, h);
+        gl.clear(glow::DEPTH_BUFFER_BIT);
+        gl.disable(glow::DEPTH_TEST);
+        gl.use_program(Some(self.sky));
+        let eye = view.camera.eye().to_array();
+        gl.uniform_3_f32_slice(gl.get_uniform_location(self.sky, "eye").as_ref(), &eye);
+        gl.uniform_matrix_4_f32_slice(
+            gl.get_uniform_location(self.sky, "inv_vp").as_ref(),
+            false,
+            &vp.inverse().to_cols_array(),
+        );
+        gl.uniform_1_i32(
+            gl.get_uniform_location(self.sky, "grid").as_ref(),
+            view.grid as i32,
+        );
+        gl.draw_arrays(glow::TRIANGLES, 0, 3);
+        gl.enable(glow::DEPTH_TEST);
+        gl.use_program(Some(self.program));
+        gl.active_texture(glow::TEXTURE0);
+        gl.bind_texture(glow::TEXTURE_2D, Some(self.map));
+        let loc = |name: &str| gl.get_uniform_location(self.program, name);
+        gl.uniform_1_i32(loc("shadow_map").as_ref(), 0);
+        gl.uniform_3_f32_slice(loc("eye").as_ref(), &eye);
+        gl.uniform_3_f32_slice(loc("sun").as_ref(), &light.to_array());
+        gl.uniform_matrix_4_f32_slice(loc("light_vp").as_ref(), false, &light_vp.to_cols_array());
+        self.objects(gl, view, self.program, vp);
+        gl.bind_texture(glow::TEXTURE_2D, None);
+        gl.bind_vertex_array(None);
+        gl.disable(glow::DEPTH_TEST);
+    }
+
+    pub unsafe fn destroy(&self, gl: &glow::Context) {
+        for p in [self.program, self.sky, self.shadow] {
+            gl.delete_program(p);
+        }
+        gl.delete_vertex_array(self.vao);
+        gl.delete_buffer(self.vbo);
+        gl.delete_texture(self.map);
+        gl.delete_framebuffer(self.fbo);
+    }
+}
