@@ -1,0 +1,11 @@
+/target/
+/dist/
+/web/node_modules/
+/web/dist/
+*.local
+*.log
+*.pdb
+/.artifacts/
+/.env*
+.DS_Store
+Thumbs.db
