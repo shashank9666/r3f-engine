@@ -313,6 +313,7 @@ impl Editor {
                 let floor = Vec3::from(mesh.size).max_element().mul_add(12., 12.);
                 let view = View {
                     weather_time: 0.,
+                    cloud_advection: [0.; 2],
                     camera: state.camera,
                     grid: state.grid,
                     terrain_components: false,

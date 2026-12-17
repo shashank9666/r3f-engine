@@ -244,6 +244,16 @@ impl Lighting {
         }
     }
 
+    pub fn aim_sun(&mut self, dx_degrees: f32, dy_degrees: f32) {
+        if !dx_degrees.is_finite() || !dy_degrees.is_finite()
+            || (dx_degrees == 0. && dy_degrees == 0.)
+        {
+            return;
+        }
+        self.sun_azimuth = (self.sun_azimuth + dx_degrees + 180.).rem_euclid(360.) - 180.;
+        self.sun_elevation = (self.sun_elevation + dy_degrees).clamp(-90., 90.);
+    }
+
     pub fn sun(self) -> Vec3 {
         let (az_sin, az_cos) = self.sun_azimuth.to_radians().sin_cos();
         let (el_sin, el_cos) = self.sun_elevation.to_radians().sin_cos();
@@ -635,4 +645,19 @@ mod post_process_tests {
         lighting.post.vignette_softness = 0.;
         assert!(!lighting.valid());
     }
+}
+
+#[test]
+fn directional_light_aim_wraps_clamps_and_reopens() {
+    let mut light = Lighting { sun_azimuth: 179., sun_elevation: 14., sun_disk: true, ..Lighting::default() };
+    let before = light.sun();
+    light.aim_sun(7., 85.);
+    assert_eq!((light.sun_azimuth, light.sun_elevation), (-174., 90.));
+    assert!((before - light.sun()).length() > 0.5);
+    assert!(light.valid());
+    let round_trip: Lighting = serde_json::from_str(&serde_json::to_string(&light).unwrap()).unwrap();
+    assert_eq!(light, round_trip);
+    assert_eq!(light.sun(), round_trip.sun());
+    light.aim_sun(f32::NAN, 10.);
+    assert_eq!(light, round_trip);
 }

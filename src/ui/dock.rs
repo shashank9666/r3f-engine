@@ -501,6 +501,17 @@ fn outliner_virtual_selection() -> Id {
     Id::new("outliner-virtual-selection")
 }
 
+fn sun_inspector_id() -> Id {
+    Id::new("outliner-directional-light-inspector")
+}
+
+#[derive(Clone, Copy)]
+enum EnvironmentDetails {
+    World,
+    Terrain,
+    Sun,
+}
+
 fn actor_outliner_cells(ui: &mut Ui, r: Rect, actor: usize) -> [Response; 4] {
     let id = ui.id().with(("outliner-actor", actor));
     let cell = |low: f32, high: f32| Rect::from_min_max(
@@ -563,6 +574,7 @@ impl Editor {
     fn select_outliner_item(&mut self, ui: &Ui, actor: Option<usize>, row: Option<Id>) {
         self.doc.selected = actor;
         ui.data_mut(|d| {
+            d.remove::<bool>(sun_inspector_id());
             if let Some(row) = row {
                 d.insert_temp(outliner_virtual_selection(), row);
             } else {
@@ -614,7 +626,17 @@ impl Editor {
         ui.spacing_mut().item_spacing.y = 0.;
         ui.painter().rect_filled(ui.max_rect(), 0, PANEL);
         if self.doc.selected.is_some() {
-            ui.data_mut(|d| d.remove::<Id>(outliner_virtual_selection()));
+            ui.data_mut(|d| {
+                d.remove::<Id>(outliner_virtual_selection());
+                d.remove::<bool>(sun_inspector_id());
+            });
+        }
+        #[cfg(feature = "capture")]
+        if ui.ctx().cumulative_pass_nr() == 0 && std::env::var_os("R3F_CAPTURE_SUN_INSPECTOR").is_some() {
+            self.doc.selected = None;
+            self.workspace.world = false;
+            self.workspace.post_tab = false;
+            ui.data_mut(|d| d.insert_temp(sun_inspector_id(), true));
         }
         #[cfg(feature = "capture")]
         if ui.ctx().cumulative_pass_nr() == 0 && std::env::var_os("R3F_CAPTURE_OUTLINER").is_some()
@@ -864,7 +886,7 @@ impl Editor {
                             let tier = if far { "Foliage Proxy" } else { "Foliage Detail" };
                             let row = environment_row(ui, &format!("Foliage tile {x},{z}"), "Foliage LOD", Icon::Grid, 3, None)
                                 .on_hover_text(format!("{tier}. Double-click to frame this tile. Only foliage detail changes with distance."));
-                            if row.clicked() { select = Some((row.id, false)); }
+                            if row.clicked() { select = Some((row.id, EnvironmentDetails::World)); }
                             if row.double_clicked() { frame = Some(center); }
                         }
                     }
@@ -885,8 +907,12 @@ impl Editor {
         {
             for (name, kind, icon) in lights {
                 if group || matches_outliner(filter, name, kind) {
-                    let row = environment_row(ui, name, kind, icon, 2, None).on_hover_text("Open environment settings");
-                    if row.clicked() { select = Some((row.id, false)); }
+                    let sun = name == "Directional Light";
+                    let row = environment_row(ui, name, kind, icon, 2, None).on_hover_text(
+                        if sun { "Rotate the sun, adjust intensity or show its disk" } else { "Open environment settings" });
+                    if row.clicked() || row.secondary_clicked() {
+                        select = Some((row.id, if sun { EnvironmentDetails::Sun } else { EnvironmentDetails::World }));
+                    }
                 }
             }
         }
@@ -898,18 +924,18 @@ impl Editor {
             let any_tile = (0..side).any(|z| (0..side).any(|x| tile_match(x,z)));
             if group || manage || any_tile {
                 let (open, root) = folder_row_interaction(ui, "Landscape", "Landscape", Icon::Landscape, 1, false, searching, true);
-                if let Some(id) = root { select = Some((id, true)); }
+                if let Some(id) = root { select = Some((id, EnvironmentDetails::Terrain)); }
                 if open {
                 if group || manage {
                     let row = environment_row(ui, "Manage Landscape", "Terrain Settings", Icon::Settings, 2, None);
-                    if row.clicked() { select = Some((row.id, true)); }
+                    if row.clicked() { select = Some((row.id, EnvironmentDetails::Terrain)); }
                 }
                 for z in 0..side {
                     for x in 0..side {
                         if group || tile_match(x,z) {
                             let row = environment_row(ui, &format!("Component {x},{z}"),
                                 "Landscape Tile", Icon::Landscape, 2, None).on_hover_text("Double-click to frame this component");
-                            if row.clicked() { select = Some((row.id, true)); }
+                            if row.clicked() { select = Some((row.id, EnvironmentDetails::Terrain)); }
                             if row.double_clicked() { frame = Some(land.tile_center(x,z)); }
                         }
                     }
@@ -917,9 +943,16 @@ impl Editor {
                 }
             }
         }
-        if let Some((id, terrain)) = select {
+        if let Some((id, inspector)) = select {
             self.select_outliner_item(ui, None, Some(id));
-            if terrain { *q = Some(Action::SelectWorkspace(2)); }
+            match inspector {
+                EnvironmentDetails::World => {}
+                EnvironmentDetails::Terrain => *q = Some(Action::SelectWorkspace(2)),
+                EnvironmentDetails::Sun => {
+                    self.workspace.world = false;
+                    ui.data_mut(|d| d.insert_temp(sun_inspector_id(), true));
+                }
+            }
         }
         if let Some(point) = frame { self.focus_terrain_chunk(point); }
     }
@@ -964,6 +997,58 @@ impl Editor {
                     ui.weak("Motion blur uses camera motion in perspective Lit view.");
                 });
             });
+    }
+
+    fn sun_details(&mut self, ui: &mut Ui, edit: bool) {
+        ScrollArea::vertical().id_salt("directional_light_details").show(ui, |ui| {
+            ui.add_space(5.);
+            ui.horizontal(|ui| {
+                ui.add_space(9.);
+                ui.label(RichText::new("Directional Light").strong());
+            });
+            ui.weak("Rotate the light to move the sun. World position does not affect it.");
+            ui.weak("Viewport shortcut: hold Ctrl+L and move the mouse over the viewport.");
+            if self.shading != crate::render::Shading::Lit {
+                ui.weak("Switch to Lit mode to see the sunlight.");
+            }
+            let light = &mut self.doc.scene.lighting;
+            ui.add_enabled_ui(edit, |ui| {
+                if header(ui, "Rotation", "") {
+                    ui.push_id("sun_rotation", |ui| {
+                        for (label, value, range) in [
+                            ("Sun Azimuth", &mut light.sun_azimuth, -180. ..=180.),
+                            ("Sun Elevation", &mut light.sun_elevation, -90. ..=90.),
+                        ] {
+                            prop(ui, label, |ui| {
+                                ui.add(DragValue::new(value).range(range).speed(0.5).suffix("°"))
+                                    .on_hover_text("Drag, or click the value to type an angle.");
+                            });
+                        }
+                    });
+                }
+                if header(ui, "Light", "") {
+                    prop(ui, "Sun Intensity", |ui| {
+                        ui.add(DragValue::new(&mut light.sun_strength).range(0. ..=8.).speed(0.02).suffix("x"));
+                    });
+                    prop(ui, "Sun Disk", |ui| {
+                        ui.checkbox(&mut light.sun_disk, "Show in sky");
+                    });
+                    prop(ui, "Sun Disk Diameter", |ui| {
+                        ui.add_enabled(light.sun_disk, DragValue::new(&mut light.sun_source_angle_deg)
+                            .range(0.1..=5.).speed(0.01).suffix("°"))
+                            .on_hover_text("Apparent disk diameter only; does not soften the shadows.");
+                    });
+                }
+                if ui.button("Reset Sun").clicked() {
+                    let default = crate::stage::Lighting::default();
+                    light.sun_azimuth = default.sun_azimuth;
+                    light.sun_elevation = default.sun_elevation;
+                    light.sun_strength = default.sun_strength;
+                    light.sun_disk = default.sun_disk;
+                    light.sun_source_angle_deg = default.sun_source_angle_deg;
+                }
+            });
+        });
     }
 
     fn details(&mut self, ui: &mut Ui, q: &mut Option<Action>) {
@@ -1013,6 +1098,13 @@ impl Editor {
         let edit = self.sim.is_none();
         if self.workspace.post_tab {
             self.post_processing(ui, edit);
+            return;
+        }
+
+        if !self.workspace.world && self.doc.selected.is_none()
+            && ui.data(|d| d.get_temp::<bool>(sun_inspector_id()) == Some(true))
+        {
+            self.sun_details(ui, edit);
             return;
         }
 

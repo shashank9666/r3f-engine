@@ -40,6 +40,7 @@ pub struct View {
     pub shading: Shading,
     pub lighting: Lighting,
     pub weather_time: f32,
+    pub cloud_advection: [f32; 2],
     pub show_post: bool,
     pub landscape: Option<Arc<LandscapeMesh>>,
 }
@@ -442,6 +443,7 @@ impl Renderer {
                 if lit && perspective { view.lighting.cloud_cover } else { 0. },
             );
             gl.uniform_1_f32(loc("cloud_base_m").as_ref(), view.lighting.cloud_base_m);
+            gl.uniform_2_f32(loc("cloud_advection_m").as_ref(), view.cloud_advection[0], view.cloud_advection[1]);
             gl.uniform_3_f32_slice(loc("sun_tint").as_ref(), &sun_tint.to_array());
             gl.uniform_1_f32(
                 loc("sun_radius").as_ref(),

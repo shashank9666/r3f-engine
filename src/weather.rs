@@ -1,5 +1,24 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct CloudDrift {
+    last_time: Option<f64>,
+    offset_m: [f32; 2],
+}
+
+impl CloudDrift {
+    pub fn advance(&mut self, time: f64, wind_mps: [f32; 2]) -> [f32; 2] {
+        // Continue the trajectory when controls change, rather than moving the
+        // field by the new speed multiplied by all elapsed editor time.
+        let dt = self.last_time.replace(time)
+            .map_or(0., |last| (time - last).clamp(0., 0.25) as f32);
+        for (offset, speed) in self.offset_m.iter_mut().zip(wind_mps) {
+            *offset += speed * dt;
+        }
+        self.offset_m
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[repr(i32)]
@@ -101,6 +120,17 @@ impl Preset {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cloud_wind_advects_at_world_speed_without_jumping_when_edited() {
+        let mut drift = CloudDrift::default();
+        let east = Weather { wind_mps: 12., wind_azimuth: 90., ..Weather::default() }.wind();
+        assert_eq!(drift.advance(9., east), [0., 0.]);
+        let moved = drift.advance(9.25, east);
+        assert!((moved[0] - 3.).abs() < 1e-6 && moved[1].abs() < 1e-6);
+        assert_eq!(drift.advance(9.50, [0., 0.]), moved);
+        assert_eq!(drift.advance(9.50, [-7., 0.]), moved);
+        assert!((drift.advance(9.625, [-8., 0.])[0] - 2.).abs() < 1e-6);
+    }
     #[test]
     fn every_preset_round_trips_and_flash_is_repeatable() {
         for p in Preset::ALL {

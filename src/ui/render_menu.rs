@@ -109,8 +109,10 @@ impl Job {
                 surface: None,
             }));
         }
+        let weather_time = preview.unwrap_or(0.) / 24.;
         View {
-            weather_time: preview.unwrap_or(0.) / 24.,
+            weather_time,
+            cloud_advection: lighting.weather.wind().map(|speed| speed * weather_time),
             camera,
             items,
             grid: false,

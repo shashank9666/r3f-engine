@@ -62,7 +62,12 @@ void main() {
         float horizon = (1. - smoothstep(.0,.65,abs(rd.y))) * clamp(fog_density*25.,0.,.78);
         linear_sky = mix(linear_sky,vec3(.36,.49,.65)*sky_brightness,horizon);
     }
-    vec4 cloud=clouds_along(eye,rd,2100.,ray_width,sun);
+    // Under a nearly solid deck, scatter skylight into the distant edge of
+    // the same field instead of exposing a bright blue horizon stripe.
+    float under_deck=1.-smoothstep(cloud_base_m,cloud_base_m+30.,eye.y);
+    float diffuse_cloud=smoothstep(.82,1.,cloud_cover)*under_deck*is_sky;
+    linear_sky=mix(linear_sky,vec3(.58,.64,.71)*sky_brightness,diffuse_cloud);
+    vec4 cloud=clouds_along(eye,rd,2400.,ray_width,sun);
     linear_sky=linear_sky*(1.-cloud.a)+cloud.rgb*sky_brightness;
     vec4 atmosphere=weather_along(eye,rd,1800.,ray_width);
     linear_sky=linear_sky*(1.-atmosphere.a)+atmosphere.rgb;

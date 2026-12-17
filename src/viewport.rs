@@ -127,14 +127,16 @@ impl Editor {
             .and_then(|frame| self.doc.scene.camera_at(frame))
             .map(crate::camera::Camera::from);
         let piloting = self.free_camera.is_some() || shot_preview.is_some();
-        let aiming_sun = self.sim.is_none() && !piloting && res.hovered()
-            && ui.input(|i| i.modifiers.ctrl && i.key_down(Key::L));
+        let aiming_sun = self.sim.is_none() && !game_view && !piloting
+            && self.dragging.is_none() && !ui.ctx().wants_keyboard_input() && res.hovered()
+            && ui.input(|i| i.modifiers.ctrl && !i.modifiers.alt && i.key_down(Key::L));
         if aiming_sun {
             let delta = ui.input(|i| i.pointer.delta());
-            let light = &mut self.doc.scene.lighting;
-            light.sun_azimuth = (light.sun_azimuth + delta.x*0.24 + 180.).rem_euclid(360.) - 180.;
-            light.sun_elevation = (light.sun_elevation - delta.y*0.24).clamp(-90., 90.);
+            self.doc.scene.lighting.aim_sun(delta.x * 0.24, -delta.y * 0.24);
             ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+            if delta != Vec2::ZERO {
+                ui.ctx().request_repaint();
+            }
         }
         let start_eye = self.camera.eye();
         let speed = self.workspace.speed;
@@ -456,18 +458,37 @@ impl Editor {
         } else {
             None
         };
-        let weather_time = if let Some(frame) = preview {
-            frame / 24.
-        } else if let Ok(t) = std::env::var("R3F_CAPTURE_WEATHER_TIME") {
-            if cfg!(feature = "capture") { t.parse().unwrap_or(0.) } else { ui.input(|i| i.time) as f32 }
+        let realtime = ui.input(|i| i.time);
+        #[cfg(feature = "capture")]
+        let capture_time = std::env::var("R3F_CAPTURE_WEATHER_TIME").ok().and_then(|s| s.parse::<f32>().ok());
+        #[cfg(not(feature = "capture"))]
+        let capture_time: Option<f32> = None;
+        #[cfg(feature = "capture")]
+        if let Ok(value) = std::env::var("R3F_CAPTURE_CLOUD_WIND") {
+            let values: Vec<_> = value.split(',').filter_map(|v| v.parse::<f32>().ok()).collect();
+            if let [speed, azimuth] = values.as_slice() {
+                lighting.weather.wind_mps = *speed;
+                lighting.weather.wind_azimuth = *azimuth;
+            }
+        }
+        let weather_time = capture_time.or(preview.map(|frame| frame / 24.)).unwrap_or(realtime as f32);
+        let wind = lighting.weather.wind();
+        let cloud_advection = if let Some(t) = capture_time {
+            wind.map(|speed| speed * t)
         } else {
-            ui.input(|i| i.time) as f32
+            let drift_id = Id::new(("viewport_cloud_drift", self.path.as_deref(), &self.doc.scene.name));
+            ui.ctx().data_mut(|d| {
+                d.get_temp_mut_or_default::<crate::weather::CloudDrift>(drift_id).advance(realtime, wind)
+            })
         };
-        if lighting.weather.animates() && preview.is_none() && self.shading == crate::render::Shading::Lit {
+        let live_clouds = lighting.cloud_cover > 0. && lighting.weather.wind_mps > 0.;
+        if self.shading == crate::render::Shading::Lit && capture_time.is_none()
+            && (live_clouds || (preview.is_none() && lighting.weather.animates())) {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
         }
         let mut view = View {
             weather_time,
+            cloud_advection,
             show_post: self.workspace.show_post,
             camera: shot_preview.unwrap_or(self.camera),
             grid: self.grid && !game_view,
