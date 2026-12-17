@@ -53,6 +53,7 @@ Optional v1 fields are supported by both readers. Older files without them still
 
 - Scene `lighting`: `tone_mapping` (`none`, `aces`, or `neutral`), `exposure_ev` (−6…6), `sky_brightness` (0…4), `sun_azimuth` (−180…180° from +Z toward +X), and `sun_elevation` (−90…90°). Missing fields preserve the old lighting and exposure.
 - Optional native display grading, `lighting.post`: `enabled` (true), `saturation` and `contrast` (0–2, default 1), `vignette_intensity` (0–1, default 0), `vignette_radius` (0–1, default 0.55), and `vignette_softness` (0.01–1, default 0.45). The browser accepts these fields but does not apply this native grade.
+- Optional viewport `bookmarks`: up to nine ascending unique slots (1–9), each containing a saved camera pose, projection, and optional viewport-only vertical field of view (15–110 degrees). Bookmarks do not change the shot camera. The browser accepts the records but does not restore them.
 - Scene `shot_camera`: `focus` XYZ, `yaw` and `pitch` in radians, and `radius` in meters. The browser opens at the saved framing; native uses it when piloted.
 - Object `keys`: sorted unique `frame` indices (0…36,000 at 24 fps) with `position`, `rotation`, and `size` as above. Native animation preview evaluates these tracks. Web physics preview accepts them but uses the base transforms.
 

@@ -165,6 +165,21 @@ impl Editor {
                     }
                 }
                 ui.checkbox(&mut self.timeline_open, "Sequencer");
+                if ui
+                    .selectable_label(
+                        self.workspace.show_view_toolbar,
+                        "Show Viewport Toolbar    Ctrl+Shift+T",
+                    )
+                    .clicked()
+                {
+                    *q = Some(ViewToolbar);
+                }
+                if ui
+                    .selectable_label(self.workspace.game_view, "Game View")
+                    .clicked()
+                {
+                    *q = Some(GameView);
+                }
                 item(ui, q, "Immersive     F11", Immersive, true);
             });
             ui.menu_button("Tools", |ui| {
@@ -647,6 +662,12 @@ impl Editor {
                 ui.checkbox(&mut self.workspace.show_axes, "Show axes");
                 ui.checkbox(&mut self.workspace.show_post, "Post Processing Preview");
                 ui.checkbox(&mut self.grid, "Show grid");
+                if ui
+                    .selectable_label(self.workspace.game_view, "Game View")
+                    .clicked()
+                {
+                    *q = Some(Action::GameView);
+                }
                 ui.label("Camera speed");
                 ui.add(Slider::new(&mut self.workspace.speed, 0.1..=3.).fixed_decimals(1));
                 item(
@@ -718,19 +739,115 @@ impl Editor {
                     ui.add(Slider::new(&mut self.workspace.speed, 0.1..=3.).fixed_decimals(1));
                 });
             }
-            let camera_label = if self.free_camera.is_some() {
+            use crate::camera::Projection;
+            let shot_preview = self.dope.preview_shot
+                && self
+                    .preview_frame()
+                    .is_some_and(|frame| self.doc.scene.camera_at(frame).is_some());
+            let camera_label = if self.free_camera.is_some() || shot_preview {
                 "Shot Camera"
             } else {
-                "Perspective"
+                self.camera.projection.label()
             };
-            let camera = dropdown(ui, Icon::Camera, camera_label, 110., TEXT, BUTTON);
+            let camera = dropdown(ui, Icon::Camera, camera_label, 110., TEXT, BUTTON)
+                .on_hover_text("Viewport Type");
             popup(ui, camera, |ui| {
+                ui.label(RichText::new("VIEWPORT TYPE").small().color(MUTED));
+                for (projection, shortcut) in Projection::ALL.into_iter().zip([
+                    "Alt+G",
+                    "Alt+J",
+                    "Alt+Shift+J",
+                    "Alt+H",
+                    "Alt+Shift+H",
+                    "Alt+K",
+                    "Alt+Shift+K",
+                ]) {
+                    if ui
+                        .selectable_label(
+                            camera_label == projection.label(),
+                            format!("{}  ({shortcut})", projection.label()),
+                        )
+                        .clicked()
+                    {
+                        *q = Some(Action::Projection(projection));
+                        ui.memory_mut(|m| m.close_popup());
+                    }
+                }
+                ui.separator();
+                let editable_view = self.free_camera.is_none() && self.preview_frame().is_none();
+                ui.add_enabled_ui(
+                    editable_view && self.camera.projection == Projection::Perspective,
+                    |ui| {
+                        let mut custom = self.camera.fov_deg.is_some();
+                        if ui.checkbox(&mut custom, "Override Field of View").changed() {
+                            self.camera.fov_deg = custom.then_some(45.);
+                        }
+                        if let Some(fov) = &mut self.camera.fov_deg {
+                            ui.add(
+                                DragValue::new(fov)
+                                    .range(15. ..=110.)
+                                    .speed(0.5)
+                                    .suffix("°"),
+                            )
+                            .on_hover_text("Vertical field of view. Editor viewport only.");
+                        }
+                    },
+                );
+                ui.collapsing("Bookmarks", |ui| {
+                    for slot in 1..=9 {
+                        let bookmark = self
+                            .doc
+                            .scene
+                            .bookmarks
+                            .iter()
+                            .find(|bookmark| bookmark.slot == slot);
+                        ui.horizontal(|ui| {
+                            ui.label(format!("{slot}"));
+                            for (label, width, enabled, action) in [
+                                (
+                                    bookmark.map_or("Empty", |mark| mark.projection.label()),
+                                    88.,
+                                    bookmark.is_some(),
+                                    Action::JumpBookmark(slot),
+                                ),
+                                (
+                                    "Set",
+                                    36.,
+                                    editable_view && self.sim.is_none(),
+                                    Action::SaveBookmark(slot),
+                                ),
+                                (
+                                    "Clear",
+                                    42.,
+                                    bookmark.is_some() && self.sim.is_none(),
+                                    Action::ClearBookmark(slot),
+                                ),
+                            ] {
+                                if ui
+                                    .add_enabled(
+                                        enabled,
+                                        Button::new(label).min_size(vec2(width, 21.)),
+                                    )
+                                    .clicked()
+                                {
+                                    *q = Some(action);
+                                    if matches!(action, Action::JumpBookmark(_)) {
+                                        ui.memory_mut(|m| m.close_popup());
+                                    }
+                                }
+                            }
+                        });
+                    }
+                });
+                ui.separator();
                 item(
                     ui,
                     q,
                     "Save view as Shot Camera",
                     Action::SaveShotCamera,
-                    self.sim.is_none(),
+                    self.sim.is_none()
+                        && self.camera.projection == Projection::Perspective
+                        && !shot_preview,
                 );
                 let pilot = if self.free_camera.is_some() {
                     "Eject to free view"
@@ -744,6 +861,12 @@ impl Editor {
                     Action::PilotShotCamera,
                     self.sim.is_none() && self.doc.scene.shot_camera.is_some(),
                 );
+                if ui
+                    .selectable_label(self.workspace.game_view, "Game View")
+                    .clicked()
+                {
+                    *q = Some(Action::GameView);
+                }
                 ui.checkbox(&mut self.timeline_open, "Animation controls");
                 item(ui, q, "Reset perspective", Action::Home, true);
                 item(
@@ -753,20 +876,6 @@ impl Editor {
                     Action::Focus,
                     self.doc.selected.is_some(),
                 );
-                for (title, yaw, pitch) in [
-                    ("Front", 0., 0.),
-                    ("Right", std::f32::consts::FRAC_PI_2, 0.),
-                    ("Top", 0., 1.5706),
-                ] {
-                    if ui
-                        .add_enabled(self.free_camera.is_none(), Button::new(title))
-                        .clicked()
-                    {
-                        self.camera.yaw = yaw;
-                        self.camera.pitch = pitch;
-                        ui.memory_mut(|m| m.close_popup());
-                    }
-                }
             });
         });
     }

@@ -32,10 +32,13 @@ fn main() {
     let (mut play, mut immersive, mut path) = (false, false, None);
     let mut shading = render::Shading::Lit;
     let (mut shot_camera, mut preview_frame, mut animation_lab) = (false, None, false);
+    let mut projection = camera::Projection::Perspective;
+    let mut game_view = false;
     for arg in std::env::args_os().skip(1) {
         match arg.to_str() {
             Some("--play") => play = true,
             Some("--immersive") => immersive = true,
+            Some("--game-view") => game_view = true,
             Some("--shot-camera") => shot_camera = true,
             Some("--animation-lab") => animation_lab = true,
             Some(value) if value.starts_with("--preview-frame=") => {
@@ -45,6 +48,14 @@ fn main() {
                     .filter(|frame| *frame <= stage::MAX_FRAME);
             }
             Some("--wireframe") => shading = render::Shading::Wireframe,
+            Some(value) if value.starts_with("--view=") => {
+                if let Some(mode) = camera::Projection::ALL
+                    .into_iter()
+                    .find(|p| p.label().eq_ignore_ascii_case(&value["--view=".len()..]))
+                {
+                    projection = mode;
+                }
+            }
             _ => path = Some(std::path::PathBuf::from(arg)),
         }
     }
@@ -61,6 +72,10 @@ fn main() {
                 editor.load_animation_lab();
             }
             editor.immersive = immersive;
+            editor.camera.projection = projection;
+            if game_view {
+                editor.workspace.game_view = true;
+            }
             editor.shading = shading;
             if play {
                 #[allow(unused_mut)]

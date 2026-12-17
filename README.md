@@ -33,6 +33,12 @@ The **Content Drawer** offers cube and sphere primitives, the built-in example a
 - In the **Perspective** menu, choose **Save view as Shot Camera**, then **Pilot Shot Camera**. Hold the right mouse button to look around and move with WASD/Q/E. Releasing the button saves one undoable camera move. **Eject to free view** returns to the previous editor view.
 - Toggle **Animation controls** in the **Perspective** menu, or press **K** to set the selected object's transform key. Use **Edit pose** to author the actor, set the frame with the numeric field, then **Set key**. Scrub or use **Play keys** to preview. One key holds its full transform at every frame; multiple keys interpolate. Animation preview is separate from physics.
 
+## Viewport type and bookmarks
+
+Use **Perspective** on the viewport toolbar to choose Top, Bottom, Front, Back, Left, or Right (orthographic), or return to Perspective. Drag to pan in orthographic views; scroll to zoom. The perspective **Field of View** override affects the free viewport, not the shot lens. **Bookmarks** stores up to nine numbered level views with their projection and framing. Use **Set**, the saved view button, or **Clear**; save the level to keep them.
+
+**Game View** hides the editor grid, axes, handles, brush previews, and selection highlighting without changing scene lighting. **Window → Show Viewport Toolbar** or **Ctrl+Shift+T** toggles the toolbar. The [detailed UE5 menu inventory](docs/ue5-menu-inventory.md) records the reference shown in the video, including work that remains open.
+
 ## Native post processing
 
 Open **World Settings → Post Processing** in the right dock. Set saturation, contrast, and vignette intensity, radius, and softness. These settings save with the scene and are neutral by default. The viewport eye menu's **Post Processing Preview** checkbox compares the grade on/off without changing the scene; tone mapping and exposure stay active. These controls affect native Lit rendering only. The optional browser preview accepts the settings but uses its own effects.

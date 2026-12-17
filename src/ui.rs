@@ -60,6 +60,8 @@ pub struct Workspace {
     pub speed: f32,
     pub show_axes: bool,
     pub show_post: bool,
+    pub show_view_toolbar: bool,
+    pub game_view: bool,
     tray: Tray,
     mode: modes::Mode,
     log: VecDeque<String>,
@@ -87,6 +89,8 @@ impl Default for Workspace {
             speed: 1.,
             show_axes: true,
             show_post: true,
+            show_view_toolbar: true,
+            game_view: false,
             tray: Tray::Closed,
             mode: modes::Mode::Selection,
             log: VecDeque::from(["R3F Engine 0.2.0  |  Native OpenGL renderer ready".to_owned()]),
@@ -109,6 +113,7 @@ impl Default for Workspace {
 impl Workspace {
     pub fn reset_scene(&mut self) {
         self.mode = modes::Mode::Selection;
+        self.game_view = false;
         self.hidden.clear();
         self.query.clear();
         self.details_query.clear();
@@ -393,7 +398,9 @@ impl Editor {
             .frame(Frame::NONE.fill(BLACK).inner_margin(3))
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.;
-                self.view_bar(ui, action);
+                if self.workspace.show_view_toolbar {
+                    self.view_bar(ui, action);
+                }
                 self.viewport(ui);
             });
         bars::window_resize(ctx);

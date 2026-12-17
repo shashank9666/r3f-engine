@@ -368,6 +368,10 @@ impl Renderer {
             &vp.inverse().to_cols_array(),
         );
         gl.uniform_1_i32(
+            gl.get_uniform_location(self.sky, "projection").as_ref(),
+            view.camera.projection as i32,
+        );
+        gl.uniform_1_i32(
             gl.get_uniform_location(self.sky, "grid").as_ref(),
             view.grid as i32,
         );

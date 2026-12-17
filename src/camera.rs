@@ -2,12 +2,98 @@ use glam::{vec3, Mat4, Vec2, Vec3};
 
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[repr(i32)]
+pub enum Projection {
+    #[default]
+    Perspective,
+    Top,
+    Bottom,
+    Front,
+    Back,
+    Left,
+    Right,
+}
+impl Projection {
+    pub const ALL: [Self; 7] = [
+        Self::Perspective,
+        Self::Top,
+        Self::Bottom,
+        Self::Front,
+        Self::Back,
+        Self::Left,
+        Self::Right,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Perspective => "Perspective",
+            Self::Top => "Top",
+            Self::Bottom => "Bottom",
+            Self::Front => "Front",
+            Self::Back => "Back",
+            Self::Left => "Left",
+            Self::Right => "Right",
+        }
+    }
+
+    fn axes(self) -> Option<(Vec3, Vec3)> {
+        Some(match self {
+            Self::Perspective => return None,
+            Self::Top => (Vec3::Y, Vec3::NEG_Z),
+            Self::Bottom => (Vec3::NEG_Y, Vec3::Z),
+            Self::Front => (Vec3::Z, Vec3::Y),
+            Self::Back => (Vec3::NEG_Z, Vec3::Y),
+            Self::Left => (Vec3::NEG_X, Vec3::Y),
+            Self::Right => (Vec3::X, Vec3::Y),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bookmark {
+    pub slot: u8,
+    pub camera: SavedCamera,
+    pub projection: Projection,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fov_deg: Option<f32>,
+}
+
+impl Bookmark {
+    pub fn new(slot: u8, camera: Camera) -> Self {
+        Self {
+            slot,
+            camera: camera.saved(),
+            projection: camera.projection,
+            fov_deg: camera.fov_deg,
+        }
+    }
+
+    pub fn valid(self) -> bool {
+        (1..=9).contains(&self.slot)
+            && self.camera.valid()
+            && self.fov_deg.is_none_or(|fov| (15. ..=110.).contains(&fov))
+    }
+
+    pub fn restore(self) -> Camera {
+        Camera {
+            projection: self.projection,
+            fov_deg: self.fov_deg,
+            ..self.camera.into()
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera {
     pub focus: Vec3,
     pub yaw: f32,
     pub pitch: f32,
     pub radius: f32,
+    pub projection: Projection,
+    pub fov_deg: Option<f32>,
 }
 
 impl Default for Camera {
@@ -17,6 +103,8 @@ impl Default for Camera {
             yaw: 0.55,
             pitch: 0.46,
             radius: 20.5,
+            projection: Projection::Perspective,
+            fov_deg: None,
         }
     }
 }
@@ -46,12 +134,18 @@ impl From<SavedCamera> for Camera {
             yaw: c.yaw,
             pitch: c.pitch,
             radius: c.radius,
+            projection: Projection::Perspective,
+            fov_deg: None,
         }
     }
 }
 
 impl Camera {
     pub fn eye(&self) -> Vec3 {
+        if let Some((axis, _)) = self.projection.axes() {
+            // Keep the near plane well away from the zoomed area.
+            return self.focus + axis * 1_500.;
+        }
         self.focus
             + self.radius
                 * vec3(
@@ -82,17 +176,43 @@ impl Camera {
     }
 
     pub fn view(&self) -> Mat4 {
-        Mat4::look_at_rh(self.eye(), self.focus, Vec3::Y)
+        Mat4::look_at_rh(
+            self.eye(),
+            self.focus,
+            self.projection.axes().map_or(Vec3::Y, |(_, up)| up),
+        )
     }
 
     pub fn vp(&self, aspect: f32) -> Mat4 {
-        let fov = 2. * (0.505 / aspect.clamp(0.35, 1.30)).atan();
-        Mat4::perspective_rh_gl(fov, aspect, 0.03, 3000.) * self.view()
+        if self.projection != Projection::Perspective {
+            let half_height = self.radius * 0.505 / aspect.clamp(0.35, 1.30);
+            return Mat4::orthographic_rh_gl(
+                -half_height * aspect,
+                half_height * aspect,
+                -half_height,
+                half_height,
+                0.03,
+                3000.,
+            ) * self.view();
+        }
+        Mat4::perspective_rh_gl(self.vertical_fov(aspect), aspect, 0.03, 3000.) * self.view()
     }
 
-    pub fn ray(&self, point: Vec2, aspect: f32) -> Vec3 {
-        let world = self.vp(aspect).inverse().project_point3(point.extend(0.95));
-        (world - self.eye()).normalize()
+    pub fn vertical_fov(&self, aspect: f32) -> f32 {
+        self.fov_deg.map_or_else(
+            || 2. * (0.505 / aspect.clamp(0.35, 1.30)).atan(),
+            f32::to_radians,
+        )
+    }
+
+    pub fn ray(&self, point: Vec2, aspect: f32) -> (Vec3, Vec3) {
+        let inverse = self.vp(aspect).inverse();
+        if let Some((axis, _)) = self.projection.axes() {
+            return (inverse.project_point3(point.extend(-1.)), -axis);
+        }
+        let world = inverse.project_point3(point.extend(0.95));
+        let eye = self.eye();
+        (eye, (world - eye).normalize())
     }
 
     pub fn pan(&mut self, delta: Vec2) {
@@ -127,6 +247,50 @@ mod tests {
     fn center_ray_tracks_orbit() {
         let mut c = Camera::default();
         c.orbit(Vec2::new(120., 20.));
-        assert!(c.ray(Vec2::ZERO, 1.25).dot((c.focus - c.eye()).normalize()) > 0.9999);
+        assert!(
+            c.ray(Vec2::ZERO, 1.25)
+                .1
+                .dot((c.focus - c.eye()).normalize())
+                > 0.9999
+        );
+    }
+
+    #[test]
+    fn cardinal_views_are_finite_and_have_parallel_offset_rays() {
+        for projection in Projection::ALL.into_iter().skip(1) {
+            let c = Camera {
+                projection,
+                ..Camera::default()
+            };
+            let (left, direction) = c.ray(Vec2::new(-0.5, 0.3), 1.7);
+            let (right, other) = c.ray(Vec2::new(0.5, -0.3), 1.7);
+            assert!(c.vp(1.7).is_finite() && c.vp(1.7).inverse().is_finite());
+            assert_eq!(direction, other);
+            assert!((left - right).length() > 1.);
+            assert!((left - right).dot(direction).abs() < 0.001);
+            assert!(direction.dot((c.focus - c.eye()).normalize()) > 0.9999);
+        }
+    }
+
+    #[test]
+    fn bookmarks_round_trip_projection_framing_and_lens_without_altering_shot_cameras() {
+        let c = Camera {
+            projection: Projection::Right,
+            fov_deg: Some(65.),
+            ..Camera::default()
+        };
+        let mark = Bookmark::new(9, c);
+        let decoded: Bookmark =
+            serde_json::from_str(&serde_json::to_string(&mark).unwrap()).unwrap();
+        let view = decoded.restore();
+        assert!(decoded.valid());
+        assert_eq!(view.projection, Projection::Right);
+        assert_eq!(view.fov_deg, c.fov_deg);
+        assert_eq!(view.focus, c.focus);
+        assert_eq!(
+            Camera::from(decoded.camera).projection,
+            Projection::Perspective
+        );
+        assert!(!Bookmark::new(0, c).valid());
     }
 }

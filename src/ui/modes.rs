@@ -81,6 +81,19 @@ impl Editor {
         }
     }
 
+    pub(crate) fn select_workspace(&mut self, slot: u8) {
+        let mode = match slot {
+            1 => Mode::Selection,
+            2 => Mode::Landscape,
+            3 => Mode::Foliage,
+            5 => Mode::Modeling,
+            6 => Mode::Fracture,
+            8 => Mode::Animation,
+            _ => return,
+        };
+        self.set_editor_mode(mode);
+    }
+
     pub(crate) fn open_animation_workspace(&mut self) {
         self.set_editor_mode(Mode::Animation);
     }

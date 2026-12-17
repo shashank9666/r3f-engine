@@ -75,11 +75,18 @@ pub enum Action {
     Step,
     Focus,
     SaveShotCamera,
+    Projection(crate::camera::Projection),
+    SaveBookmark(u8),
+    JumpBookmark(u8),
+    ClearBookmark(u8),
     PilotShotCamera,
     KeyTransform,
     DeleteDopeKeys,
     Home,
     Grid,
+    GameView,
+    ViewToolbar,
+    SelectWorkspace(u8),
     Immersive,
     Shade(Shading),
 }
@@ -351,7 +358,34 @@ impl Editor {
                 self.eject();
                 self.camera = Camera::default();
             }
+            Projection(projection) => {
+                self.eject();
+                self.animation_preview = false;
+                self.animation_playing = false;
+                self.camera.projection = projection;
+            }
+            JumpBookmark(slot) => {
+                if let Some(bookmark) = self
+                    .doc
+                    .scene
+                    .bookmarks
+                    .iter()
+                    .find(|mark| mark.slot == slot)
+                    .copied()
+                {
+                    self.eject();
+                    self.animation_preview = false;
+                    self.animation_playing = false;
+                    self.camera = bookmark.restore();
+                }
+            }
             Grid => self.grid = !self.grid,
+            ViewToolbar => self.workspace.show_view_toolbar = !self.workspace.show_view_toolbar,
+            SelectWorkspace(slot) => self.select_workspace(slot),
+            GameView => {
+                self.workspace.game_view = !self.workspace.game_view;
+                self.dragging = None;
+            }
             Immersive => self.immersive = !self.immersive,
             Shade(mode) => self.shading = mode,
             Focus => {
@@ -368,7 +402,40 @@ impl Editor {
             }
             _ if self.sim.is_some() => {}
             Save | SaveAs => self.save(matches!(action, SaveAs)),
+            SaveBookmark(slot) => {
+                if self.free_camera.is_some() || self.animation_preview {
+                    return;
+                }
+                let mark = crate::camera::Bookmark::new(slot, self.camera);
+                if !mark.valid() {
+                    return;
+                }
+                let before = self.doc.clone();
+                let marks = &mut self.doc.scene.bookmarks;
+                match marks.binary_search_by_key(&slot, |mark| mark.slot) {
+                    Ok(i) => marks[i] = mark,
+                    Err(i) => marks.insert(i, mark),
+                }
+                if self.doc != before {
+                    self.remember(before);
+                }
+            }
+            ClearBookmark(slot) => {
+                if let Ok(i) = self
+                    .doc
+                    .scene
+                    .bookmarks
+                    .binary_search_by_key(&slot, |mark| mark.slot)
+                {
+                    let before = self.doc.clone();
+                    self.doc.scene.bookmarks.remove(i);
+                    self.remember(before);
+                }
+            }
             SaveShotCamera => {
+                if self.camera.projection != crate::camera::Projection::Perspective {
+                    return;
+                }
                 let before = self.doc.clone();
                 self.doc.scene.shot_camera = Some(self.camera.saved());
                 if self.doc != before {
@@ -452,6 +519,7 @@ impl Editor {
                                 ..Default::default()
                             },
                             shot_camera: None,
+                            bookmarks: Vec::new(),
                             landscape: None,
                             camera_keys: vec![],
                             rig: None,
@@ -589,7 +657,22 @@ impl Editor {
             if i.key_pressed(Key::F11) {
                 return Some(Immersive);
             }
-            if i.modifiers.alt {
+            if i.modifiers.alt && !i.modifiers.command {
+                use crate::camera::Projection as P;
+                for (key, standard, opposite) in [
+                    (Key::G, P::Perspective, P::Perspective),
+                    (Key::J, P::Top, P::Bottom),
+                    (Key::K, P::Left, P::Right),
+                    (Key::H, P::Front, P::Back),
+                ] {
+                    if i.key_pressed(key) {
+                        return Some(Projection(if i.modifiers.shift {
+                            opposite
+                        } else {
+                            standard
+                        }));
+                    }
+                }
                 for (key, mode) in [
                     (Key::Num2, Shading::Wireframe),
                     (Key::Num3, Shading::Unlit),
@@ -602,7 +685,24 @@ impl Editor {
                 }
                 return None;
             }
+            if i.modifiers.shift && !i.modifiers.command && !i.modifiers.alt {
+                for (key, slot) in [
+                    (Key::Num1, 1),
+                    (Key::Num2, 2),
+                    (Key::Num3, 3),
+                    (Key::Num5, 5),
+                    (Key::Num6, 6),
+                    (Key::Num8, 8),
+                ] {
+                    if i.key_pressed(key) {
+                        return Some(SelectWorkspace(slot));
+                    }
+                }
+            }
             if i.modifiers.command {
+                if i.modifiers.shift && i.key_pressed(Key::T) {
+                    return Some(ViewToolbar);
+                }
                 for (key, action) in [
                     (Key::N, New),
                     (Key::O, Open),

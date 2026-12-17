@@ -38,6 +38,7 @@ impl Editor {
         if !rect.is_positive() {
             return;
         }
+        let game_view = self.workspace.game_view;
         let preview = self.preview_frame();
         let shot_preview = preview
             .filter(|_| self.dope.preview_shot)
@@ -73,7 +74,8 @@ impl Editor {
         let view_camera = shot_preview.unwrap_or(self.camera);
         let vp = view_camera.vp(aspect);
         let pointer = res.interact_pointer_pos().or_else(|| res.hover_pos());
-        let brushing = self.brush != Brush::Off
+        let brushing = !game_view
+            && self.brush != Brush::Off
             && self.landscape_panel
             && self.sim.is_none()
             && preview.is_none()
@@ -84,14 +86,10 @@ impl Editor {
                 .filter(|point| rect.contains(*point))
                 .and_then(|point| {
                     let delta = (point - rect.center()) / rect.size();
-                    let ray = self
+                    let (origin, ray) = self
                         .camera
                         .ray(glam::vec2(delta.x * 2., -2. * delta.y), aspect);
-                    self.doc
-                        .scene
-                        .landscape
-                        .as_ref()?
-                        .ray_hit(self.camera.eye(), ray)
+                    self.doc.scene.landscape.as_ref()?.ray_hit(origin, ray)
                 })
         } else {
             None
@@ -119,6 +117,7 @@ impl Editor {
                 && preview.is_none()
                 && !piloting
                 && !brushing
+                && !game_view
                 && tool != Tool::Select
                 && !self.workspace.hidden.contains(i)
         }) {
@@ -148,8 +147,9 @@ impl Editor {
                         }
                         let u = basis * axes[(axis + 1) % 3];
                         let v = basis * axes[(axis + 2) % 3];
-                        let radius = 2. * (center - self.camera.eye()).length() * 74.
-                            / (rect.height() * vp.row(1).truncate().length());
+                        let depth = (vp * center.extend(1.)).w;
+                        let radius =
+                            2. * depth * 74. / (rect.height() * vp.row(1).truncate().length());
                         let ring = (0..=96)
                             .filter_map(|n| {
                                 let angle = n as f32 * std::f32::consts::TAU / 96.;
@@ -212,7 +212,7 @@ impl Editor {
         if res.clicked() && active.is_none() && self.sim.is_none() && !brushing {
             if let Some(point) = pointer {
                 let uv = (point - rect.center()) / rect.size();
-                let ray = view_camera.ray(glam::vec2(uv.x * 2., -uv.y * 2.), aspect);
+                let (origin, ray) = view_camera.ray(glam::vec2(uv.x * 2., -uv.y * 2.), aspect);
                 self.doc.selected = self
                     .doc
                     .scene
@@ -220,10 +220,7 @@ impl Editor {
                     .iter()
                     .enumerate()
                     .filter(|(n, _)| !self.workspace.hidden.contains(n))
-                    .filter_map(|(n, o)| {
-                        o.hit(view_camera.eye(), ray, preview)
-                            .map(|distance| (n, distance))
-                    })
+                    .filter_map(|(n, o)| o.hit(origin, ray, preview).map(|distance| (n, distance)))
                     .min_by(|a, b| a.1.total_cmp(&b.1))
                     .map(|(index, _)| index);
             }
@@ -260,7 +257,12 @@ impl Editor {
                 }
             }
         } else if !piloting && !brushing && res.dragged_by(PointerButton::Primary) {
-            self.camera.orbit(glam::vec2(drag.x, drag.y) * speed);
+            if self.camera.projection == crate::camera::Projection::Perspective {
+                self.camera.orbit(glam::vec2(drag.x, drag.y) * speed);
+            } else {
+                self.camera
+                    .pan(glam::vec2(drag.x, drag.y) * speed / rect.width());
+            }
         }
         if self.dragging.is_some() || active.is_some() {
             ui.ctx().set_cursor_icon(CursorIcon::Grab);
@@ -268,7 +270,7 @@ impl Editor {
         let mut view = View {
             show_post: self.workspace.show_post,
             camera: shot_preview.unwrap_or(self.camera),
-            grid: self.grid,
+            grid: self.grid && !game_view,
             shading: self.shading,
             lighting: self.doc.scene.lighting,
             landscape: self.landscape_mesh(),
@@ -294,7 +296,7 @@ impl Editor {
                         o.color
                     },
                     shape: o.shape,
-                    selected: self.sim.is_none() && self.doc.selected == Some(i),
+                    selected: !game_view && self.sim.is_none() && self.doc.selected == Some(i),
                 })
                 .collect(),
         };
@@ -304,7 +306,8 @@ impl Editor {
                     model: joint.model,
                     color: joint.color,
                     shape: crate::scene::Shape::Box,
-                    selected: self.dope.active == Some(crate::dope::Track::Joint(i))
+                    selected: !game_view
+                        && self.dope.active == Some(crate::dope::Track::Joint(i))
                         && self.timeline_open,
                 });
             }
@@ -325,6 +328,9 @@ impl Editor {
                 }
             })),
         });
+        if game_view {
+            return;
+        }
         if let (Some(point), Some(land)) = (hit, self.doc.scene.landscape.as_ref()) {
             let ring = (0..=64)
                 .map(|i| {
@@ -428,6 +434,9 @@ impl Editor {
                 .view()
                 .transform_vector3(d);
             let offset = vec2(axis.x, -axis.y);
+            if offset.length_sq() < 0.001 {
+                continue;
+            }
             painter.line_segment(
                 [origin, origin + offset * 23.],
                 Stroke::new(2.0_f32, AXES[i]),

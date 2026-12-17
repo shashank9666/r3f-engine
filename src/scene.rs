@@ -160,6 +160,8 @@ pub struct Scene {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shot_camera: Option<SavedCamera>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bookmarks: Vec<crate::camera::Bookmark>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub camera_keys: Vec<crate::camera_track::CameraKey>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rig: Option<crate::rig::Rig>,
@@ -260,6 +262,14 @@ impl Scene {
         }
         if self.rig.as_ref().is_some_and(|rig| !rig.valid()) {
             return Err("Invalid FK rig hierarchy or joint keys".into());
+        }
+        if self.bookmarks.len() > 9
+            || self.bookmarks.iter().any(|bookmark| !bookmark.valid())
+            || self.bookmarks.windows(2).any(|w| w[0].slot >= w[1].slot)
+        {
+            return Err(
+                "Viewport bookmarks must have valid, unique slots in ascending order".into(),
+            );
         }
         if !self.lighting.valid() || self.shot_camera.is_some_and(|c| !c.valid()) {
             return Err("Invalid lighting or shot camera settings".into());
@@ -386,5 +396,31 @@ mod tests {
             assert_eq!(obj.hit(Vec3::Z * 5., Vec3::Z, None), None);
             assert_eq!(obj.hit(Vec3::Z * 5., Vec3::Y, None), None);
         }
+    }
+}
+
+#[cfg(test)]
+mod bookmark_tests {
+    use super::*;
+    use crate::camera::{Bookmark, Camera, Projection};
+
+    #[test]
+    fn level_round_trip_persists_bookmarks_but_rejects_duplicate_or_unsorted_slots() {
+        let mut level = Scene::example();
+        let camera = Camera {
+            projection: Projection::Top,
+            fov_deg: None,
+            ..Camera::default()
+        };
+        assert!(level.bookmarks.is_empty());
+        level.bookmarks = vec![Bookmark::new(1, camera), Bookmark::new(4, camera)];
+        let encoded = serde_json::to_string(&level).unwrap();
+        let reopened = Scene::parse(&encoded).unwrap();
+        assert_eq!(reopened.bookmarks, level.bookmarks);
+        assert_eq!(reopened.bookmarks[0].restore().projection, Projection::Top);
+        level.bookmarks.push(Bookmark::new(4, camera));
+        assert!(level.validate().is_err());
+        level.bookmarks[2].slot = 2;
+        assert!(level.validate().is_err());
     }
 }

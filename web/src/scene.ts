@@ -90,6 +90,12 @@ export const schema = z.strictObject({
       .optional(),
   }).nullable().optional(),
   shot_camera: camera.nullable().optional(),
+  bookmarks: z.array(z.strictObject({
+    slot: z.int().min(1).max(9),
+    camera,
+    projection: z.enum(["perspective", "top", "bottom", "front", "back", "left", "right"]),
+    fov_deg: z.number().min(15).max(110).nullable().optional(),
+  })).max(9).refine(marks => marks.every((mark,i) => i === 0 || marks[i-1].slot < mark.slot)).optional(),
   camera_keys: z.array(z.strictObject({frame,camera,easing})).refine(increasing).optional(),
   rig: z.strictObject({
     name, position: vector(-1000,1000),
