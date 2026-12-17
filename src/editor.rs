@@ -444,7 +444,7 @@ impl Editor {
         }
     }
 
-    fn action(&mut self, action: Action) {
+    pub(crate) fn action(&mut self, action: Action) {
         self.finish_landscape_stroke();
         use Action::*;
         self.last_edit = f64::NEG_INFINITY;
@@ -1049,6 +1049,11 @@ impl eframe::App for Editor {
                     let logs = self.sim.as_mut().unwrap().take_blueprint_logs().collect::<Vec<_>>();
                     assert!(logs.iter().any(|message| message.contains("Low gravity enabled")));
                     self.action(Action::Stop);
+                    self.saved = self.doc.scene.clone();
+                }
+                if let Ok(shot) = std::env::var("R3F_CAPTURE_SOLID_FRACTURE") {
+                    self.capture_solid_fracture(&shot);
+                    self.redo.clear();
                     self.saved = self.doc.scene.clone();
                 }
                 if std::env::var_os("R3F_CAPTURE_FRACTURE_MODE").is_some() {

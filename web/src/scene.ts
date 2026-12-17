@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { validFractureMesh } from "./FractureMesh.ts";
 
 function vector(min: number, max: number) {
   const value = z.number().min(min).max(max);
@@ -145,6 +146,12 @@ const volume = z.discriminatedUnion("kind",[
   z.strictObject({kind:z.literal("post_process"),settings:postSettings}),
   z.strictObject({kind:z.literal("cull_distance"),distance_m:z.number().min(1).max(750)}),
 ]);
+const fractureFace = z.strictObject({
+  vertices: z.array(vector(-0.5001, 0.5001)).min(3).max(64),
+  interior: z.boolean(),
+});
+const fractureMesh = z.strictObject({faces:z.array(fractureFace).min(4).max(64)})
+  .refine(validFractureMesh, "Fracture faces must bound a closed convex solid");
 const object = z.strictObject({
   name,
   shape: z.enum(["sphere", "box", "sphere_octant", "sphere_octant_mirrored"]),
@@ -156,6 +163,7 @@ const object = z.strictObject({
   material: material.optional(),
   animate_in_physics: z.boolean().optional(),
   collision_shape: z.enum(["automatic", "box_bounds"]).optional(),
+  fracture_mesh: fractureMesh.optional(),
   contact_signal: z.boolean().optional(),
   blueprint: z.int().min(1).max(4294967295).nullable().optional(),
   volume: volume.nullable().optional(),
@@ -163,6 +171,8 @@ const object = z.strictObject({
   restitution: fraction,
   keys: z.array(key).optional(),
 }).superRefine((o, ctx) => {
+  if (o.fracture_mesh && (o.shape!=="box" || o.volume))
+    ctx.addIssue({code:"custom",path:["fracture_mesh"],message:"A fracture mesh needs a solid box-derived actor"});
   if (!o.material) return;
   try { materialSurface(o.material, o.color); }
   catch (error) { ctx.addIssue({code: "custom", path: ["material"], message: String(error)}); }

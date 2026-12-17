@@ -1,0 +1,97 @@
+{
+  "version": 1,
+  "name": "Fracture Lab",
+  "objects": [
+    {
+      "name": "Painted Stone",
+      "shape": "box",
+      "position": [
+        0,
+        4.2,
+        0
+      ],
+      "rotation": [
+        0,
+        12,
+        0
+      ],
+      "size": [
+        3.4,
+        2.8,
+        3.2
+      ],
+      "color": [
+        240,
+        170,
+        102
+      ],
+      "dynamic": false,
+      "friction": 0.6,
+      "restitution": 0.15
+    },
+    {
+      "name": "Impact plate",
+      "shape": "box",
+      "position": [
+        -0.28,
+        0.67,
+        0
+      ],
+      "rotation": [
+        16,
+        0,
+        0
+      ],
+      "size": [
+        3.6,
+        0.26,
+        3.2
+      ],
+      "color": [
+        94,
+        116,
+        134
+      ],
+      "dynamic": false,
+      "friction": 0.52,
+      "restitution": 0.08
+    },
+    {
+      "name": "Concrete floor",
+      "shape": "box",
+      "position": [
+        0,
+        -0.3,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "size": [
+        15,
+        0.6,
+        13
+      ],
+      "color": [
+        158,
+        168,
+        181
+      ],
+      "dynamic": false,
+      "friction": 0.65,
+      "restitution": 0.06
+    }
+  ],
+  "shot_camera": {
+    "focus": [
+      0,
+      2.1,
+      0
+    ],
+    "yaw": 0.55,
+    "pitch": 0.44,
+    "radius": 12
+  }
+}

@@ -9,6 +9,7 @@ mod editor;
 mod landscape;
 mod material;
 mod mesh_ops;
+mod fracture_mesh;
 mod physics;
 mod projects;
 mod render;

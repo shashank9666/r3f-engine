@@ -3,6 +3,8 @@ use crate::{
     stage::{orientation, transform_valid},
 };
 use glam::{EulerRot, Mat3, Quat, Vec3};
+use crate::fracture_mesh::Mesh;
+use std::sync::Arc;
 
 pub const OCTANT_ORIGIN: f32 = 0.1875; // Ball-octant volume centroid for radius 0.5.
 const MIN_SIZE: f32 = 0.05;
@@ -18,7 +20,7 @@ fn valid_source(source: &Object) -> bool {
 }
 
 fn require_box(source: &Object) -> Result<(), &'static str> {
-    if source.shape != Shape::Box || source.volume.is_some() {
+    if source.shape != Shape::Box || source.volume.is_some() || source.fracture_mesh.is_some() {
         return Err("This tool works on box primitives.");
     }
     if !valid_source(source) {
@@ -123,6 +125,7 @@ pub fn mirror_duplicate(source: &Object, axis: usize) -> Result<Object, &'static
         Shape::SphereOctantMirrored => Shape::SphereOctant,
         primitive => primitive,
     };
+    if let Some(mesh) = &mut copy.fracture_mesh { Arc::make_mut(mesh).reflect(axis); }
     copy.name = with_suffix(&source.name, " - Mirror");
     copy.position = mirror_position(copy.position);
     copy.rotation = mirror_rotation(copy.rotation);
@@ -165,13 +168,16 @@ pub fn fracture_box(source: &Object, cells: [u8; 3]) -> Result<Vec<Object>, &'st
             for &(x0, x1) in &ranges[0] {
                 let lo = Vec3::new(x0, y0, z0);
                 let hi = Vec3::new(x1, y1, z1);
-                pieces.push(piece(
+                let mut cell = piece(
                     source,
                     &format!(" - Cell {:02}", pieces.len() + 1),
                     (lo + hi) * 0.5,
                     hi - lo,
                     true,
-                )?);
+                )?;
+                let edge = Vec3::from(source.size) * 0.5;
+                cell.fracture_mesh = Some(Arc::new(Mesh::rectangular(std::array::from_fn(|axis| [lo[axis] > -edge[axis] + 1e-6, hi[axis] < edge[axis] - 1e-6]))));
+                pieces.push(cell);
             }
         }
     }
@@ -182,6 +188,7 @@ pub fn fracture_box(source: &Object, cells: [u8; 3]) -> Result<Vec<Object>, &'st
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Pattern {
     Grid([u8; 3]),
+    Voronoi { sites: u8, seed: u32 },
     Plane { axis: usize, fraction: f32 },
     Brick([u8; 3]),
     Octants,
@@ -191,10 +198,12 @@ impl Pattern {
     pub fn generate(self, source: &Object) -> Result<Vec<Object>, &'static str> {
         match self {
             Self::Grid(cells) => fracture_box(source, cells),
+            Self::Voronoi { sites, seed } => fracture_voronoi(source, sites, seed),
             Self::Plane { axis, fraction } => {
                 let mut pieces = split_box(source, axis, fraction)?;
-                for p in &mut pieces {
+                for (i, p) in pieces.iter_mut().enumerate() {
                     p.dynamic = true;
+                    p.fracture_mesh = Some(Arc::new(Mesh::rectangular(std::array::from_fn(|wall| [wall == axis && i == 1, wall == axis && i == 0]))));
                 }
                 Ok(pieces.into())
             }
@@ -202,6 +211,20 @@ impl Pattern {
             Self::Octants => fracture_sphere(source),
         }
     }
+}
+
+pub fn fracture_voronoi(source: &Object, sites: u8, seed: u32) -> Result<Vec<Object>, &'static str> {
+    require_box(source)?;
+    if !(2..=24).contains(&sites) { return Err("Choose between 2 and 24 solid cells."); }
+    let size = Vec3::from(source.size);
+    crate::fracture_mesh::voronoi(sites, seed, size).into_iter().enumerate()
+        .map(|(i, (center, size_ratio, mesh))| {
+            if !mesh.valid() { return Err("This seed produced a degenerate cell. Try another seed."); }
+            let mut cell = piece(source, &format!(" - Shard {:02}", i + 1), center * size, size_ratio * size, true)?;
+            cell.collision_shape = crate::scene::CollisionShape::Automatic;
+            cell.fracture_mesh = Some(Arc::new(mesh));
+            Ok(cell)
+        }).collect()
 }
 
 fn brick_box(source: &Object, [nx, ny, nz]: [u8; 3]) -> Result<Vec<Object>, &'static str> {
@@ -237,13 +260,15 @@ fn brick_box(source: &Object, [nx, ny, nz]: [u8; 3]) -> Result<Vec<Object>, &'st
                 ) * seam;
                 let lo = lo + trim_lo;
                 let hi = hi - trim_hi;
-                pieces.push(piece(
+                let mut cell = piece(
                     source,
                     &format!(" - Brick {:02}", pieces.len() + 1),
                     (lo + hi - d) * 0.5,
                     hi - lo,
                     true,
-                )?);
+                )?;
+                cell.fracture_mesh = Some(Arc::new(Mesh::rectangular(std::array::from_fn(|axis| [lo[axis] > 1e-6, hi[axis] < d[axis] - 1e-6]))));
+                pieces.push(cell);
             }
         }
     }

@@ -43,6 +43,18 @@ fn local_frame(object: &Object) -> Camera {
     }
 }
 
+fn collider_lines_for(object: &Object) -> Vec<[Vec3; 2]> {
+    if object.collision_shape == CollisionShape::Automatic {
+        if let Some(mesh) = &object.fracture_mesh {
+            let size = Vec3::from(object.size);
+            return mesh.faces.iter().flat_map(|f| (0..f.vertices.len()).map(|i| {
+                [Vec3::from(f.vertices[i]) * size, Vec3::from(f.vertices[(i+1)%f.vertices.len()]) * size]
+            })).collect();
+        }
+    }
+    collider_lines(object.shape, object.collision_shape, object.size.into())
+}
+
 fn collider_lines(shape: Primitive, mode: CollisionShape, size: Vec3) -> Vec<[Vec3; 2]> {
     let (center, half) = CollisionShape::bounds(shape, size);
     if mode == CollisionShape::BoxBounds || shape == Primitive::Box {
@@ -139,7 +151,7 @@ impl Editor {
         let edit = self.sim.is_none() && !self.animation_preview;
         let mesh = &mut self.doc.scene.objects[index];
         let state = &mut self.workspace.mesh_inspector;
-        let vertices = self.renderer.mesh_vertex_count(mesh.shape);
+        let vertices = mesh.fracture_mesh.as_ref().map_or_else(|| self.renderer.mesh_vertex_count(mesh.shape), |m| m.triangle_count() * 3);
         let renderer = self.renderer.clone();
         if !ctx.wants_keyboard_input() {
             if ctx.input(|i| i.modifiers.is_none() && i.key_pressed(Key::F)) {
@@ -244,7 +256,7 @@ impl Editor {
                                     });
                                 ui.weak(format!(
                                     "Runtime shape: {}",
-                                    mesh.collision_shape.label(mesh.shape)
+                                    if mesh.fracture_mesh.is_some() && mesh.collision_shape == CollisionShape::Automatic { "Convex hull" } else { mesh.collision_shape.label(mesh.shape) }
                                 ));
                                 ui.add(Slider::new(&mut mesh.friction, 0. ..=1.).text("Friction"));
                                 ui.add(
@@ -329,6 +341,7 @@ impl Editor {
                             shape: Primitive::Box,
                             selected: false,
                             surface: None,
+                            fracture_mesh: None,
                         },
                         Item {
                             model: Mat4::from_translation(preview_offset(mesh))
@@ -337,6 +350,7 @@ impl Editor {
                             shape: mesh.shape,
                             selected: false,
                             surface: mesh.material_surface(),
+                            fracture_mesh: mesh.fracture_mesh.clone(),
                         },
                     ],
                 };
@@ -364,7 +378,7 @@ impl Editor {
                                 + vec2(q.x * rect.width(), -q.y * rect.height()) * (0.5 / q.w)
                         })
                     };
-                    for [a, b] in collider_lines(mesh.shape, mesh.collision_shape, mesh.size.into())
+                    for [a, b] in collider_lines_for(mesh)
                     {
                         if let (Some(a), Some(b)) = (screen(a), screen(b)) {
                             painter.line_segment(

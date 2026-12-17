@@ -368,6 +368,14 @@ fn properties(ui: &mut Ui, o: &mut Object, search: &str, category: usize) {
     }
     if visible("static mesh shape geometry", 2) && header(ui, "Static Mesh", search) {
         prop(ui, "Mesh", |ui| {
+            if let Some(mesh) = &o.fracture_mesh {
+                ui.label(format!("Fracture Chunk · {} faces", mesh.faces.len()));
+                return;
+            }
+            if o.shape.sphere_octant_sign().is_some() {
+                ui.label("Curved Fracture Chunk");
+                return;
+            }
             if ui
                 .selectable_value(&mut o.shape, Primitive::Box, "Cube")
                 .clicked()

@@ -99,6 +99,10 @@ impl Simulation {
                 let (center, half) = CollisionShape::bounds(o.shape, sizes[index]);
                 ColliderBuilder::cuboid(half.x, half.y, half.z)
                     .translation(vector![center.x, center.y, center.z])
+            } else if let Some(mesh) = &o.fracture_mesh {
+                let points: Vec<_> = mesh.vertices().map(|p| p * sizes[index])
+                    .map(|p| point![p.x, p.y, p.z]).collect();
+                ColliderBuilder::convex_hull(&points).expect("validated closed fracture volume")
             } else {
                 match o.shape {
                     Shape::Sphere => ColliderBuilder::ball(x),
@@ -722,6 +726,37 @@ mod tests {
         }
         assert!(sim.model(0).w_axis.y < initial - 0.8);
         assert!(sim.contact_starts > 0);
+    }
+
+    #[test]
+    fn voronoi_solid_fragments_have_own_mass_and_repeatable_impact() {
+        let mut scene = Scene::example();
+        let mut floor = Object::new(Shape::Box, 0, Vec3::NEG_Y * 0.5);
+        floor.size = [32., 1., 32.];
+        floor.dynamic = false;
+        let mut source = Object::new(Shape::Box, 1, Vec3::Y * 4.);
+        source.size = [3.4, 2.8, 3.2];
+        source.rotation = [18., 34., -21.];
+        source.restitution = 0.15;
+        scene.objects = vec![floor];
+        scene.objects.extend(crate::mesh_ops::fracture_voronoi(&source, 12, 19).unwrap());
+        assert!(scene.validate().is_ok());
+        let mut sim = Simulation::new(&scene);
+        assert_eq!(sim.colliders.iter().filter(|(_, c)| c.shape().as_convex_polyhedron().is_some()).count(), 12);
+        let mass: f32 = sim.handles.iter().skip(1).map(|id| sim.bodies[*id].mass()).sum();
+        assert!((mass - source.size.iter().product::<f32>()).abs() < 0.002, "mass is {mass}");
+        let start = (1..13).map(|i| sim.model(i)).collect::<Vec<_>>();
+        for _ in 0..180 { sim.tick(); }
+        let landed = (1..13).map(|i| sim.model(i)).collect::<Vec<_>>();
+        assert!(sim.contact_starts >= 12);
+        assert!(landed.iter().all(|model| (0.04..2.0).contains(&model.w_axis.y)));
+        assert!(landed.iter().zip(&start).filter(|(end, begin)| {
+            glam::Vec2::new(end.w_axis.x - begin.w_axis.x, end.w_axis.z - begin.w_axis.z).length() > 0.2
+        }).count() >= 6, "the body pieces should drift apart on oblique impact");
+        let mut replay = Simulation::new(&scene);
+        assert_eq!(start, (1..13).map(|i| replay.model(i)).collect::<Vec<_>>());
+        for _ in 0..180 { replay.tick(); }
+        assert_eq!(landed, (1..13).map(|i| replay.model(i)).collect::<Vec<_>>());
     }
 
     #[test]

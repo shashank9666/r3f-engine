@@ -30,6 +30,7 @@ pub struct Item {
     pub shape: Shape,
     pub selected: bool,
     pub surface: Option<crate::material::Surface>,
+    pub fracture_mesh: Option<Arc<crate::fracture_mesh::Mesh>>,
 }
 
 pub struct View {
@@ -52,6 +53,8 @@ pub struct Renderer {
     shadow: glow::Program,
     vao: glow::VertexArray,
     vbo: glow::Buffer,
+    fracture_vao: glow::VertexArray,
+    fracture_vbo: glow::Buffer,
     landscape_vao: glow::VertexArray,
     landscape_vbo: glow::Buffer,
     uploaded_landscape: Mutex<Weak<LandscapeMesh>>,
@@ -174,6 +177,14 @@ impl Renderer {
             gl.enable_vertex_attrib_array(i);
             gl.vertex_attrib_pointer_f32(i, 3, glow::FLOAT, false, 24, i as i32 * 12);
         }
+        let fracture_vao = gl.create_vertex_array()?;
+        let fracture_vbo = gl.create_buffer()?;
+        gl.bind_vertex_array(Some(fracture_vao));
+        gl.bind_buffer(glow::ARRAY_BUFFER, Some(fracture_vbo));
+        for i in 0..2 {
+            gl.enable_vertex_attrib_array(i);
+            gl.vertex_attrib_pointer_f32(i, 3, glow::FLOAT, false, 24, i as i32 * 12);
+        }
         let landscape_vao = gl.create_vertex_array()?;
         let landscape_vbo = gl.create_buffer()?;
         gl.bind_vertex_array(Some(landscape_vao));
@@ -238,6 +249,8 @@ impl Renderer {
             sky,
             vao,
             vbo,
+            fracture_vao,
+            fracture_vbo,
             landscape_vao,
             landscape_vbo,
             uploaded_landscape: Mutex::new(Weak::new()),
@@ -271,8 +284,28 @@ impl Renderer {
         let material_color = loc("material_color");
         let material_values = loc("material_values");
         let material_emission = loc("material_emission");
+        let mut fracture_vertices = Vec::new();
+        let fracture_ranges: Vec<_> = view.items.iter().map(|item| {
+            item.fracture_mesh.as_ref().map(|mesh| [false, true].map(|interior| {
+                let start = (fracture_vertices.len() / 6) as i32;
+                for face in mesh.faces.iter().filter(|f| f.interior == interior) {
+                    let normal = face.normal().to_array();
+                    for edge in face.vertices[1..].windows(2) {
+                        for p in [face.vertices[0], edge[0], edge[1]] {
+                            fracture_vertices.extend_from_slice(&p);
+                            fracture_vertices.extend_from_slice(&normal);
+                        }
+                    }
+                }
+                start..(fracture_vertices.len() / 6) as i32
+            }))
+        }).collect();
+        if !fracture_vertices.is_empty() {
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.fracture_vbo));
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytemuck::cast_slice(&fracture_vertices), glow::STREAM_DRAW);
+        }
         gl.bind_vertex_array(Some(self.vao));
-        for o in &view.items {
+        for (o, fracture) in view.items.iter().zip(fracture_ranges) {
             gl.uniform_matrix_4_f32_slice(model.as_ref(), false, &o.model.to_cols_array());
             if program == self.program {
                 let [r, g, b] = o.color.map(|v| v as f32 / 255.);
@@ -283,7 +316,7 @@ impl Renderer {
                     gl.uniform_2_f32(material_values.as_ref(), s.metallic, s.roughness);
                     gl.uniform_3_f32_slice(material_emission.as_ref(), &s.emission);
                 }
-                let platform = o.shape == Shape::Box
+                let platform = fracture.is_none() && o.shape == Shape::Box
                     && o.model.x_axis.length() > 6.
                     && o.model.z_axis.length() > 6.
                     && o.model.y_axis.length() < 1.;
@@ -293,6 +326,24 @@ impl Renderer {
                     platform as i32,
                     view.grid as i32,
                 );
+            }
+            if let Some([outside, inside]) = fracture {
+                gl.bind_vertex_array(Some(self.fracture_vao));
+                if !outside.is_empty() {
+                    gl.draw_arrays(glow::TRIANGLES, outside.start, outside.len() as i32);
+                }
+                if !inside.is_empty() {
+                    if program == self.program {
+                        let [r,g,b] = [0.74,0.58,0.40].map(|v| v as f32);
+                        let [a,c,d] = o.color.map(|v| v as f32);
+                        let cut_rgb = [a*r,c*g,d*b].map(|v| v.round() / 255.);
+                        gl.uniform_3_f32_slice(color.as_ref(), &cut_rgb);
+                        gl.uniform_1_i32(material.as_ref(), 0);
+                    }
+                    gl.draw_arrays(glow::TRIANGLES, inside.start, inside.len() as i32);
+                }
+                gl.bind_vertex_array(Some(self.vao));
+                continue;
             }
             let range = match o.shape {
                 Shape::Box => &self.cube,
@@ -642,6 +693,8 @@ impl Renderer {
         }
         gl.delete_vertex_array(self.vao);
         gl.delete_buffer(self.vbo);
+        gl.delete_vertex_array(self.fracture_vao);
+        gl.delete_buffer(self.fracture_vbo);
         gl.delete_vertex_array(self.landscape_vao);
         gl.delete_buffer(self.landscape_vbo);
         gl.delete_sampler(self.shadow_depth_sampler);

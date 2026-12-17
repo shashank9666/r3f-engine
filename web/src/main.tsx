@@ -9,6 +9,7 @@ import { AnimatedModel, ModelBoundary, type PreviewRigActions } from "./LocalGlb
 import { AnimationPanel, type AnimationSnapshot } from "./AnimationPanel";
 import type { PreviewAsset } from "./AnimationAsset";
 import { DreiViewport } from "./DreiViewport";
+import { fractureGeometry } from "./FractureMesh";
 import { ScenePostEffects, defaultBrowserEffects, type BrowserEffects } from "./PostEffects";
 import { Select, Selection } from "@react-three/postprocessing";
 import { parsePreviewLut, type PreviewLut } from "./PreviewLut";
@@ -99,7 +100,10 @@ function Body({ object }: { object: SceneObject }) {
   const color = mat ? new Color().setRGB(...mat.color) : new Color((r << 16) | (g << 8) | b);
   const sphere = object.shape === "sphere";
   const sign = object.shape === "sphere_octant" ? 1 : object.shape === "sphere_octant_mirrored" ? -1 : 0;
-  const shard = useMemo(() => sign ? octantMesh([x, y, z], sign) : null, [sign, x, y, z]);
+  const fracture = object.fracture_mesh;
+  const cutColor = fracture ? new Color((Math.round(r*.74)<<16) | (Math.round(g*.58)<<8) | Math.round(b*.40)) : null;
+  const shard = useMemo(() => fracture ? fractureGeometry(fracture,[x,y,z])
+    : sign ? octantMesh([x, y, z], sign) : null, [fracture, sign, x, y, z]);
   useEffect(() => () => { shard?.geometry.dispose(); }, [shard]);
   const contact = { friction: object.friction, restitution: object.restitution };
   if (object.volume) {
@@ -124,13 +128,14 @@ function Body({ object }: { object: SceneObject }) {
         ? <ConvexHullCollider args={[shard.hull]} {...contact} />
         : sphere ? <BallCollider args={[x / 2]} {...contact} />
         : <CuboidCollider args={[x / 2, y / 2, z / 2]} {...contact} />}
-      <mesh castShadow receiveShadow>
+      <mesh castShadow receiveShadow name={object.name}>
         {shard
           ? <primitive object={shard.geometry} attach="geometry" />
           : sphere ? <sphereGeometry args={[x / 2, 48, 32]} />
           : <boxGeometry args={object.size} />}
-        <meshStandardMaterial color={color} roughness={mat?.roughness ?? 0.46}
+        <meshStandardMaterial attach={fracture ? "material-0" : "material"} color={color} roughness={mat?.roughness ?? 0.46}
           metalness={mat?.metallic ?? 0} emissive={mat ? new Color().setRGB(...mat.emission) : undefined} />
+        {cutColor && <meshStandardMaterial attach="material-1" color={cutColor} roughness={.85} />}
       </mesh>
     </RigidBody>
   );

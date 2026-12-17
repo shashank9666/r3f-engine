@@ -437,7 +437,7 @@ impl Editor {
             .selected
             .and_then(|i| self.doc.scene.objects.get(i));
         let edit = self.sim.is_none();
-        let can_split = selected.is_some_and(|o| o.shape == Primitive::Box);
+        let can_split = selected.is_some_and(|o| o.shape == Primitive::Box && o.fracture_mesh.is_none() && o.volume.is_none());
         match selected {
             Some(object) => {
                 ui.label(&object.name);

@@ -97,6 +97,7 @@ impl Job {
                     shape: o.shape,
                     selected: false,
                     surface: o.material_surface(),
+                    fracture_mesh: o.fracture_mesh.clone(),
                 })
             })
             .collect();
@@ -107,6 +108,7 @@ impl Job {
                 shape: Primitive::Box,
                 selected: false,
                 surface: None,
+                fracture_mesh: None,
             }));
         }
         let weather_time = preview.unwrap_or(0.) / 24.;

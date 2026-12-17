@@ -204,6 +204,7 @@ fn preview(ui: &mut Ui, draft: &mut Draft, renderer: Arc<crate::render::Renderer
             Item {
                 model: Mat4::from_translation(Vec3::new(0., 0.52, 0.)),
                 color: draft.source.color,
+                fracture_mesh: None,
                 shape: if draft.box_preview {
                     Primitive::Box
                 } else {
@@ -222,6 +223,7 @@ fn preview(ui: &mut Ui, draft: &mut Draft, renderer: Arc<crate::render::Renderer
                 shape: Primitive::Box,
                 selected: false,
                 surface: None,
+                fracture_mesh: None,
             },
         ],
         grid: false,

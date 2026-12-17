@@ -4,7 +4,7 @@ use crate::{
 };
 use glam::{Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 pub const EXAMPLE: &str = include_str!("../scenes/drop-yard.json");
 pub const LIMIT: usize = 256;
@@ -70,6 +70,8 @@ pub struct Object {
     pub color: [u8; 3],
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material: Option<crate::material::Graph>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fracture_mesh: Option<Arc<crate::fracture_mesh::Mesh>>,
     pub dynamic: bool,
     #[serde(default, skip_serializing_if = "CollisionShape::is_automatic")]
     pub collision_shape: CollisionShape,
@@ -101,6 +103,7 @@ impl Object {
                 [100, 200, 182]
             },
             material: None,
+            fracture_mesh: None,
             dynamic: true,
             collision_shape: CollisionShape::default(),
             animate_in_physics: false,
@@ -172,7 +175,9 @@ impl Object {
         let inverse = self.model_at(preview_frame).inverse();
         let p = inverse.transform_point3(origin);
         let v = inverse.transform_vector3(direction);
-        let (near, far) = match self.shape {
+        let (near, far) = if let Some(mesh) = &self.fracture_mesh {
+            mesh.ray_interval(p, v)?
+        } else { match self.shape {
             Shape::Box => {
                 let mut near = f32::NEG_INFINITY;
                 let mut far = f32::INFINITY;
@@ -216,7 +221,7 @@ impl Object {
                 }
                 (near, far)
             }
-        };
+        }};
         (near <= far && far >= 0.).then_some(near.max(0.))
     }
 }
@@ -400,6 +405,9 @@ impl Scene {
                 || obj.animate_in_physics || obj.contact_signal || !obj.keys.is_empty()
                 || obj.material.is_some() || obj.blueprint.is_some()) {
                 return Err(format!("Invalid box volume or settings for {}", obj.name));
+            }
+            if obj.fracture_mesh.as_ref().is_some_and(|mesh| obj.shape != Shape::Box || obj.volume.is_some() || !mesh.valid()) {
+                return Err(format!("Invalid closed convex fracture mesh for {}", obj.name));
             }
             let sphere = obj.shape == Shape::Sphere;
             if !obj.valid_driven_track() {

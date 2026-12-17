@@ -527,6 +527,7 @@ impl Editor {
                             },
                             shape: o.shape,
                             surface: o.material_surface(),
+                            fracture_mesh: o.fracture_mesh.clone(),
                             selected: !game_view
                                 && self.sim.is_none()
                                 && self.doc.selected == Some(i),
@@ -542,6 +543,7 @@ impl Editor {
                     color: o.color,
                     shape: o.shape,
                     surface: o.material_surface(),
+                            fracture_mesh: o.fracture_mesh.clone(),
                     selected,
                 }));
         }
@@ -552,6 +554,7 @@ impl Editor {
                     color: joint.color,
                     shape: crate::scene::Shape::Box,
                     surface: None,
+                    fracture_mesh: None,
                     selected: !game_view
                         && self.dope.active == Some(crate::dope::Track::Joint(i))
                         && self.timeline_open,

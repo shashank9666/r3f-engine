@@ -1,6 +1,7 @@
 use super::*;
 use crate::{mesh_ops::Pattern, ui::modes::Mode};
 use glam::Vec3;
+use std::cell::RefCell;
 
 #[derive(Default)]
 pub(crate) struct Workspace {
@@ -13,6 +14,7 @@ pub(crate) struct Workspace {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Cutter {
+    Voronoi,
     Grid,
     Planar,
     Slice,
@@ -23,6 +25,7 @@ enum Cutter {
 impl Cutter {
     fn label(self) -> &'static str {
         match self {
+            Self::Voronoi => "Voronoi",
             Self::Grid => "Uniform Grid",
             Self::Planar => "Planar",
             Self::Slice => "Slice",
@@ -30,9 +33,10 @@ impl Cutter {
             Self::Octants => "Curved Octants",
         }
     }
-    fn for_shape(shape: Primitive) -> &'static [Self] {
-        match shape {
-            Primitive::Box => &[Self::Grid, Self::Planar, Self::Slice, Self::Brick],
+    fn for_object(object: &Object) -> &'static [Self] {
+        if object.fracture_mesh.is_some() || object.volume.is_some() { return &[]; }
+        match object.shape {
+            Primitive::Box => &[Self::Voronoi, Self::Grid, Self::Planar, Self::Slice, Self::Brick],
             Primitive::Sphere => &[Self::Octants],
             _ => &[],
         }
@@ -47,11 +51,15 @@ struct Draft {
     axis: usize,
     fraction: f32,
     slices: u8,
+    sites: u8,
+    seed: u32,
+    pieces: RefCell<Option<(Pattern, Result<Vec<Object>, &'static str>)>>,
 }
 
 impl Draft {
     fn pattern(&self) -> Pattern {
         match self.cutter {
+            Cutter::Voronoi => Pattern::Voronoi { sites: self.sites, seed: self.seed },
             Cutter::Grid => Pattern::Grid(self.cells),
             Cutter::Planar => Pattern::Plane {
                 axis: self.axis,
@@ -67,6 +75,15 @@ impl Draft {
             }
             Cutter::Octants => Pattern::Octants,
         }
+    }
+
+    fn generated(&self) -> Result<Vec<Object>, &'static str> {
+        let mut pieces = self.pieces.borrow_mut();
+        let pattern = self.pattern();
+        if pieces.as_ref().is_none_or(|(previous, _)| *previous != pattern) {
+            *pieces = Some((pattern, pattern.generate(&self.source)));
+        }
+        pieces.as_ref().unwrap().1.clone()
     }
 }
 
@@ -87,6 +104,9 @@ impl Workspace {
             axis: 0,
             fraction: 0.5,
             slices: 3,
+            sites: 12,
+            seed: 19,
+            pieces: RefCell::default(),
         });
     }
 
@@ -135,7 +155,7 @@ impl Editor {
             .draft
             .as_ref()
             .filter(|_| self.fracture_draft_active())?;
-        Some(state.preview(d.pattern().generate(&d.source).ok()?, &d.source))
+        Some(state.preview(d.generated().ok()?, &d.source))
     }
 
     #[cfg(feature = "capture")]
@@ -156,6 +176,71 @@ impl Editor {
         pattern
     }
 
+    #[cfg(feature = "capture")]
+    pub(crate) fn capture_solid_fracture(&mut self, shot: &str) {
+        self.select_workspace(6);
+        self.doc.scene = crate::scene::Scene::example();
+        self.doc.scene.name = "Solid Fracture Lab".into();
+        let mut source = Object::new(Primitive::Box, 1, Vec3::new(0., 4., 0.));
+        source.name = "Painted Stone".into();
+        source.size = [3.4, 2.8, 3.2];
+        source.rotation = [18., 34., -21.];
+        source.color = [118, 214, 248];
+        source.restitution = 0.15;
+        let mut floor = Object::new(Primitive::Box, 0, Vec3::new(0., -0.5, 0.));
+        floor.name = "Concrete Floor".into();
+        floor.size = [38., 1., 38.];
+        floor.dynamic = false;
+        floor.color = [158, 168, 181];
+        self.doc.scene.objects = vec![source.clone(), floor.clone()];
+        self.doc.selected = Some(0);
+        self.camera.focus = Vec3::new(0., 3.5, 0.);
+        self.camera.radius = 11.5;
+        self.camera.yaw = 0.72;
+        self.camera.pitch = 0.38;
+        self.workspace.fracture.open(0, source.clone(), Cutter::Voronoi);
+        self.workspace.fracture.explode = 0.65;
+        let draft = self.workspace.fracture.draft.as_ref().unwrap();
+        let pattern = draft.pattern();
+        let expected = draft.generated().expect("valid closed cells");
+        assert_eq!(expected.len(), 12);
+        self.action(Action::ApplyFracture(pattern));
+        assert_eq!(&self.doc.scene.objects[1..], &expected);
+        assert_eq!(self.doc.scene.objects[0], floor);
+        if let Some(path) = std::env::var_os("R3F_FRACTURE_FIXTURE") {
+            self.doc.scene.save(std::path::Path::new(&path)).expect("save actual editor fracture result");
+        }
+        let before = self.doc.scene.clone();
+        self.action(Action::Play);
+        let first;
+        {
+            let sim = self.sim.as_mut().expect("real editor Play action starts simulation");
+            for _ in 0..180 { sim.tick(); }
+            assert!(sim.contact_starts >= 12);
+            first = (1..13).map(|i| sim.model(i)).collect::<Vec<_>>();
+            assert!(first.iter().all(|m| (0.04..2.0).contains(&m.w_axis.y)));
+        }
+        self.action(Action::Stop);
+        assert_eq!(self.doc.scene, before);
+        self.action(Action::Play);
+        {
+            let sim = self.sim.as_mut().expect("second Play action starts clean simulation");
+            for _ in 0..180 { sim.tick(); }
+            assert!((1..13).all(|i| sim.model(i) == first[i-1]));
+            sim.paused = true;
+        }
+        if shot == "preview" {
+            self.action(Action::Stop);
+            self.action(Action::Undo);
+            assert_eq!(self.doc.scene.objects, vec![source.clone(), floor]);
+            self.workspace.fracture.open(0, source, Cutter::Voronoi);
+            self.workspace.fracture.explode = 0.65;
+        } else {
+            self.camera.focus.y = 1.1;
+            self.camera.radius = 13.0;
+        }
+    }
+
     pub(super) fn fracture_panel(&mut self, ctx: &Context, action: &mut Option<Action>) {
         if !self.fracture_draft_active() || ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.workspace.fracture.close();
@@ -167,6 +252,10 @@ impl Editor {
             .filter(|i| !self.workspace.hidden.contains(i))
             .and_then(|i| self.doc.scene.objects.get(i).cloned().map(|obj| (i, obj)));
         let total = self.doc.scene.objects.len();
+        let applied_count = self.doc.scene.objects.iter().enumerate().filter(|(i, o)| {
+            (o.fracture_mesh.is_some() || o.shape.sphere_octant_sign().is_some())
+                && !self.sim.as_ref().is_some_and(|sim| sim.is_destroyed(*i))
+        }).count();
         let open = |state: &mut Workspace, cutter| {
             if let Some((i, obj)) = source.as_ref() {
                 state.open(*i, obj.clone(), cutter);
@@ -187,8 +276,8 @@ impl Editor {
                 ui.separator();
                 ui.horizontal_top(|ui| {
                     let state = &mut self.workspace.fracture;
-                    let cutters = source.as_ref().map_or(&[][..], |(_, o)| Cutter::for_shape(o.shape));
-                    let stats = state.draft.as_ref().and_then(|d| d.pattern().generate(&d.source).ok()).map_or(0, |p| p.len());
+                    let cutters = source.as_ref().map_or(&[][..], |(_, o)| Cutter::for_object(o));
+                    let stats = state.draft.as_ref().and_then(|d| d.generated().ok()).map_or(0, |p| p.len());
                     ui.allocate_ui_with_layout(vec2(105., ui.available_height()), Layout::top_down(Align::Min), |ui| {
                         ui.set_width(105.);
                         ScrollArea::vertical().id_salt("fracture-tools").show(ui, |ui| {
@@ -218,7 +307,7 @@ impl Editor {
                             section(ui, "Fracture", |ui| {
                                 ui.add_enabled_ui(can_edit, |ui| {
                                     for (cutter, icon) in [
-                                        (Cutter::Grid,Icon::Grid), (Cutter::Planar,Icon::Details),
+                                        (Cutter::Voronoi,Icon::Select), (Cutter::Grid,Icon::Grid), (Cutter::Planar,Icon::Details),
                                         (Cutter::Slice,Icon::Layers), (Cutter::Brick,Icon::Box),
                                         (Cutter::Octants,Icon::Sphere),
                                     ] {
@@ -255,6 +344,14 @@ impl Editor {
                                 ui.label(draft.cutter.label());
                                 let before = draft.pattern();
                                 match draft.cutter {
+                                    Cutter::Voronoi => {
+                                        ui.add(Slider::new(&mut draft.sites, 2..=24).text("Solid pieces"));
+                                        ui.horizontal(|ui| {
+                                            ui.label("Seed");
+                                            ui.add(DragValue::new(&mut draft.seed).range(0..=999_999));
+                                        });
+                                        ui.weak("Closed chunks with new interior faces.");
+                                    }
                                     Cutter::Grid | Cutter::Brick => {
                                         let min = if draft.cutter == Cutter::Brick { [2,2,1] } else { [1;3] };
                                         Grid::new("fracture-cells").show(ui, |ui| {
@@ -282,7 +379,7 @@ impl Editor {
                                 }
                                 let pattern = draft.pattern();
                                 if before != pattern { state.picked.clear(); state.hide = false; }
-                                let result = pattern.generate(&draft.source);
+                                let result = draft.generated();
                                 let fits = result.as_ref().is_ok_and(|p| total - 1 + p.len() <= LIMIT);
                                 if let Err(err) = &result { ui.weak(*err); }
                                 if result.is_ok() && !fits {
@@ -294,16 +391,21 @@ impl Editor {
                                 if ui.add_enabled(fits, Button::new("Apply Fracture").fill(ACTIVE)).clicked() {
                                     *action = Some(Action::ApplyFracture(pattern));
                                 }
-                                ui.weak("Apply replaces the source with dynamic pieces. Undo restores it.");
+                                ui.weak("Apply makes independent rigid chunks. Press Play to simulate; Stop restores their authored poses.");
                             });
                             section(ui, "Level Statistics", |ui| {
-                                let pieces = state.draft.as_ref().and_then(|d| d.pattern().generate(&d.source).ok()).unwrap_or_default();
+                                let pieces = state.draft.as_ref().and_then(|d| d.generated().ok()).unwrap_or_default();
                                 Grid::new("fracture-stats").striped(true).show(ui, |ui| {
                                     for field in ["Level", "Pieces", "Colliders"] { ui.strong(field); }
                                     ui.end_row();
-                                    ui.label("1");
-                                    ui.label(pieces.len().to_string());
-                                    ui.label(pieces.len().to_string());
+                                    let (label, count) = if state.draft.is_some() {
+                                        ("Preview", pieces.len())
+                                    } else {
+                                        ("Applied", applied_count)
+                                    };
+                                    ui.label(label);
+                                    ui.label(count.to_string());
+                                    ui.label(count.to_string());
                                     ui.end_row();
                                 });
                                 if !pieces.is_empty() {

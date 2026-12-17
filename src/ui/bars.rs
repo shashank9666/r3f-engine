@@ -139,7 +139,10 @@ impl Editor {
                 let box_selected = self
                     .doc
                     .selected
-                    .is_some_and(|i| self.doc.scene.objects[i].shape == crate::scene::Shape::Box);
+                    .is_some_and(|i| {
+                        let o = &self.doc.scene.objects[i];
+                        o.shape == Primitive::Box && o.fracture_mesh.is_none() && o.volume.is_none()
+                    });
                 ui.menu_button("Modeling", |ui| {
                     for (axis, name) in ["X", "Y", "Z"].into_iter().enumerate() {
                         item(
