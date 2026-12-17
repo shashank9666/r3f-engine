@@ -428,6 +428,71 @@ impl Editor {
                     if collapsed {
                         return;
                     }
+                    if !layered && self.workspace.filter == 0 {
+                        if self.doc.scene.landscape.is_some()
+                            && (filter.is_empty()
+                                || "lighting sun sky clouds fog haze".contains(&filter))
+                        {
+                            CollapsingHeader::new("Lighting")
+                                .default_open(false)
+                                .show(ui, |ui| {
+                                    for name in [
+                                        "Directional Light",
+                                        "Sky Fill",
+                                        "Height Haze",
+                                        "Procedural Clouds",
+                                    ] {
+                                        if ui
+                                            .button(name)
+                                            .on_hover_text("Open live environment controls")
+                                            .clicked()
+                                        {
+                                            self.workspace.world = true;
+                                            self.workspace.show_details = true;
+                                        }
+                                    }
+                                });
+                        }
+                        if let Some(land) = &self.doc.scene.landscape {
+                            if land.hlod_distance.is_some()
+                                && (filter.is_empty()
+                                    || "landscape terrain hlod chunks".contains(&filter))
+                            {
+                                let mut focus = None;
+                                CollapsingHeader::new("Landscape / HLOD Chunks")
+                                    .default_open(false)
+                                    .show(ui, |ui| {
+                                        for z in 0..crate::landscape::TILE_COUNT {
+                                            for x in 0..crate::landscape::TILE_COUNT {
+                                                let center = land.tile_center(x, z);
+                                                let distance = glam::Vec2::new(
+                                                    self.camera.eye().x - center.x,
+                                                    self.camera.eye().z - center.z,
+                                                )
+                                                .length();
+                                                let lod = if distance
+                                                    > land.hlod_distance.unwrap_or_default()
+                                                {
+                                                    "Proxy"
+                                                } else {
+                                                    "Detail"
+                                                };
+                                                if ui
+                                                    .button(format!("Tile {x},{z}   ·   {lod}"))
+                                                    .on_hover_text("Frame terrain chunk")
+                                                    .clicked()
+                                                {
+                                                    focus = Some(center);
+                                                }
+                                            }
+                                        }
+                                    });
+                                if let Some(center) = focus {
+                                    self.focus_terrain_chunk(center);
+                                }
+                            }
+                        }
+                    }
                     for level in 0..if layered { 2 } else { 1 } {
                         if layered {
                             let r = strip(ui, 20., PANEL);
@@ -677,6 +742,20 @@ impl Editor {
                                 .suffix("°"),
                         );
                     });
+                    for (name, value, range) in [
+                        ("Sun Intensity", &mut light.sun_strength, 0. ..=8.),
+                        ("Height Haze", &mut light.fog_density, 0. ..=0.08),
+                        ("Cloud Cover", &mut light.cloud_cover, 0. ..=1.),
+                    ] {
+                        prop(ui, name, |ui| {
+                            ui.add(
+                                DragValue::new(value)
+                                    .range(range)
+                                    .speed(0.001)
+                                    .fixed_decimals(3),
+                            );
+                        });
+                    }
                     if ui.button("Reset lighting").clicked() {
                         *light = Lighting::default();
                     }
@@ -693,6 +772,7 @@ impl Editor {
                             ("Vignette Intensity", &mut post.vignette_intensity, 0. ..=1.),
                             ("Vignette Radius", &mut post.vignette_radius, 0. ..=1.),
                             ("Vignette Softness", &mut post.vignette_softness, 0.01..=1.),
+                            ("Camera Motion Blur", &mut post.motion_blur, 0. ..=1.),
                         ] {
                             prop(ui, name, |ui| {
                                 ui.add(
@@ -707,6 +787,7 @@ impl Editor {
                     if ui.button("Reset post processing").clicked() {
                         *post = crate::stage::PostProcess::default();
                     }
+                    ui.weak("Motion blur: perspective Lit viewport, camera motion only. Zero turns it off.");
                     ui.weak("Lit view only. Tone mapping and exposure are in Color & Environment.");
                 });
             }

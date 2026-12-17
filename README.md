@@ -8,10 +8,20 @@ Build a small 3D scene on Windows, run it through Rapier physics, then open the 
 
 ## Try the first scene
 
-1. Run `r3f-engine.exe` on 64-bit Windows with an OpenGL 3.3 graphics driver. The editor is a portable, unsigned early build. It starts offline with **Drop Yard** embedded.
+1. Run `r3f-engine.exe` on 64-bit Windows with an OpenGL 3.3 graphics driver. The editor is a portable, unsigned early build. It starts offline in **Project Manager** after renderer initialization. Create a **Basic Outdoor** or **Blank** project, or open an existing scene. **Open Drop Yard** in the File menu loads the embedded demo.
 2. Press **Space** to drop the orange ball onto the stack. Press **Space** again to pause or **Step** to advance a single physics tick.
 3. Press **Esc** to restore the original layout. Select the ball, drag the green arrow upward, change **Restitution** and replay the drop.
 4. Use **File → Save Level As** to write a JSON scene. Open it in the desktop editor or drop it onto the optional web preview.
+
+## New projects and Basic Outdoor
+
+**New Project** creates a new folder with a validated `scene.json` and refuses to overwrite existing folders. **Recent Projects** remembers successful opens locally. Use **Browse** or paste a scene path to open an existing level. The executable can also open a scene or its project folder directly.
+
+The **Basic Outdoor** template is a 32 m basin with 16 independently rendered terrain chunks. Near chunks use the sculpt mesh; distant chunks and their trees use simpler geometry. Chunk edges retain the sculpt vertices to avoid gaps when detailed and proxy meshes meet. The physics and brush-picking shape stays full resolution. Expand **Landscape / HLOD Chunks** in the Outliner to frame a piece and see the active detail tier; Landscape Mode lets you tune the HLOD threshold. This is in-memory, distance-based terrain/foliage LOD, not Unreal-style world streaming or GPU-instanced HLOD actors.
+
+In **World Settings → Color & Environment**, adjust sun intensity, azimuth/elevation, sky fill, height haze, cloud cover, exposure and tone mapping. Clouds are procedural sky shading, not volumetric. **Post Processing → Camera Motion Blur** is opt-in and only blurs opaque geometry during perspective camera movement; it uses the viewport depth and does not blur independent object or character motion.
+
+Hold **RMB** and use **WASD** to fly, **Q/E** to descend/ascend, and **Shift** to boost. Right-drag looks around, left-drag orbits, and middle-drag pans. Fly controls are for the perspective editor.
 
 ## How it works
 

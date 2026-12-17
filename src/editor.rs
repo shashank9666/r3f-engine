@@ -113,12 +113,20 @@ impl Editor {
         };
         let selected = (!scene.objects.is_empty()).then_some(0);
         let landscape_panel = scene.landscape.is_some();
+        let outdoor = scene
+            .landscape
+            .as_ref()
+            .is_some_and(|land| land.hlod_distance.is_some());
         Self {
             workspace: Default::default(),
             renderer: Arc::new(renderer),
             saved: scene.clone(),
             doc: Snapshot { scene, selected },
-            camera: Camera::default(),
+            camera: if outdoor {
+                Self::outdoor_camera()
+            } else {
+                Camera::default()
+            },
             sim: None,
             free_camera: None,
             pilot_moving: false,
@@ -127,7 +135,7 @@ impl Editor {
             animation_preview: false,
             animation_playing: false,
             animation_frame: 0.,
-            grid: true,
+            grid: !outdoor,
             dragging: None,
             snap: None,
             shading: Shading::Lit,
@@ -136,7 +144,7 @@ impl Editor {
             undo: vec![],
             redo: vec![],
             last_edit: f64::NEG_INFINITY,
-            landscape_panel,
+            landscape_panel: landscape_panel && !outdoor,
             brush: Brush::Off,
             brush_radius: 2.8,
             brush_strength: 1.5,
@@ -165,10 +173,24 @@ impl Editor {
                 == MessageDialogResult::Yes
     }
 
+    fn outdoor_camera() -> Camera {
+        Camera {
+            focus: Vec3::new(0., 1.0, 0.),
+            pitch: 0.22,
+            radius: 29.,
+            ..Camera::default()
+        }
+    }
+
     fn load(&mut self, scene: Scene, path: Option<PathBuf>) {
         self.workspace.reset_scene();
         self.dope = crate::dope::Sheet::default();
-        self.landscape_panel = scene.landscape.is_some();
+        let outdoor = scene
+            .landscape
+            .as_ref()
+            .is_some_and(|land| land.hlod_distance.is_some());
+        self.landscape_panel = scene.landscape.is_some() && !outdoor;
+        self.grid = !outdoor;
         self.brush = Brush::Off;
         self.landscape_cache = None;
         self.landscape_stroke = None;
@@ -176,7 +198,11 @@ impl Editor {
         self.saved = scene.clone();
         self.doc = Snapshot { scene, selected };
         self.path = path;
-        self.camera = Camera::default();
+        self.camera = if outdoor {
+            Self::outdoor_camera()
+        } else {
+            Camera::default()
+        };
         self.sim = None;
         self.free_camera = None;
         self.pilot_moving = false;
@@ -222,6 +248,11 @@ impl Editor {
 
     pub fn preview_frame(&self) -> Option<f32> {
         (self.sim.is_none() && self.animation_preview).then_some(self.animation_frame)
+    }
+
+    pub fn load_basic_template(&mut self) {
+        self.load(Scene::basic_template(), None);
+        self.landscape_panel = false;
     }
 
     pub fn load_animation_lab(&mut self) {
@@ -279,6 +310,14 @@ impl Editor {
                 self.eject();
             }
         }
+    }
+
+    pub fn focus_terrain_chunk(&mut self, center: Vec3) {
+        self.eject();
+        self.animation_playing = false;
+        self.animation_preview = false;
+        self.camera.focus = center;
+        self.camera.radius = 13.;
     }
 
     pub fn landscape_mesh(&mut self) -> Option<Arc<LandscapeMesh>> {
@@ -748,6 +787,16 @@ impl eframe::App for Editor {
         if let Some(file) = std::env::var_os("R3F_CAPTURE") {
             use eframe::icon_data::IconDataExt;
             ctx.request_repaint();
+            if let Ok(setting) = std::env::var("R3F_CAPTURE_BLUR_TEST") {
+                if let Ok(amount) = setting.parse::<f32>() {
+                    self.doc.scene.lighting.post.motion_blur = amount.clamp(0., 1.);
+                    self.saved.lighting.post.motion_blur = self.doc.scene.lighting.post.motion_blur;
+                    let pass = ctx.cumulative_pass_nr();
+                    if pass >= 3 && std::env::var_os("R3F_CAPTURE_STATIONARY").is_none() {
+                        self.camera.yaw += 0.022;
+                    }
+                }
+            }
             if ctx.cumulative_pass_nr() == 8 {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
             }
@@ -785,8 +834,7 @@ impl eframe::App for Editor {
                 ctx.request_repaint();
             }
         }
-        let navigating_shot =
-            self.free_camera.is_some() && ctx.input(|i| i.pointer.secondary_down());
+        let navigating_shot = ctx.input(|i| i.pointer.secondary_down());
         let mut action = if navigating_shot {
             None
         } else {

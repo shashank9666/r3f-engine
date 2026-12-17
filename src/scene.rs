@@ -223,6 +223,42 @@ impl Scene {
         scene
     }
 
+    pub fn basic_template() -> Self {
+        use glam::{vec3, Vec2};
+        let mut scene = Self::example();
+        scene.name = "Basic Outdoor".into();
+        scene.objects.clear();
+        let mut land = crate::landscape::Landscape::outdoor();
+        for point in [
+            Vec2::new(-11., -9.),
+            Vec2::new(11., -8.),
+            Vec2::new(-12., 6.),
+            Vec2::new(12., 6.),
+        ] {
+            land.dab(crate::landscape::Brush::PaintTrees, point, 3.0, 1., 0.);
+        }
+        let mut marker = Object::new(
+            Shape::Box,
+            0,
+            vec3(0., land.height(Vec2::ZERO).unwrap() + 0.32, 0.),
+        );
+        marker.name = "Player Start Marker".into();
+        marker.size = [0.9, 0.64, 0.9];
+        marker.dynamic = false;
+        marker.color = [210, 151, 75];
+        scene.objects.push(marker);
+        scene.landscape = Some(land);
+        scene.lighting.tone_mapping = crate::stage::ToneMap::Aces;
+        scene.lighting.exposure_ev = 0.3;
+        scene.lighting.sky_brightness = 0.86;
+        scene.lighting.sun_azimuth = -45.;
+        scene.lighting.sun_elevation = 28.;
+        scene.lighting.sun_strength = 1.22;
+        scene.lighting.fog_density = 0.006;
+        scene.lighting.cloud_cover = 0.42;
+        scene
+    }
+
     pub fn landscape_lab() -> Self {
         Self::parse(include_str!("../scenes/landscape-lab.json"))
             .expect("embedded Landscape Lab must be valid")

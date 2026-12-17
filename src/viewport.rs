@@ -1,4 +1,5 @@
 use crate::{
+    camera::{Camera, FlyMotion, Projection},
     editor::Editor,
     landscape::Brush,
     render::{Item, View},
@@ -31,6 +32,52 @@ fn screen(point: Vec3, vp: glam::Mat4, rect: Rect) -> Option<Pos2> {
     Some(rect.center() + vec2(pos.x * rect.width(), -pos.y * rect.height()) * (0.5 / pos.w))
 }
 
+fn fly_controls(ui: &Ui, res: &Response, camera: &mut Camera, speed: f32, allowed: bool) -> bool {
+    // Store the capture independently of egui's drag threshold so holding
+    // RMB with a stationary pointer still starts flying with WASD.
+    let fly_id = Id::new("r3f_viewport_fly_navigation");
+    let (rmb_pressed, rmb_down, focused, dt, look, axis, sprint) = ui.input(|i| {
+        let axis = |positive, negative| {
+            i.key_down(positive) as i32 as f32 - i.key_down(negative) as i32 as f32
+        };
+        (
+            i.pointer.secondary_pressed(),
+            i.pointer.secondary_down(),
+            i.focused,
+            i.stable_dt,
+            i.pointer.delta(),
+            glam::vec3(
+                axis(Key::D, Key::A),
+                axis(Key::E, Key::Q),
+                axis(Key::W, Key::S),
+            ),
+            i.modifiers.shift,
+        )
+    });
+    let fly_allowed =
+        allowed && camera.projection == Projection::Perspective && focused && rmb_down;
+    let mut fly = ui.data_mut(|data| data.get_temp::<FlyMotion>(fly_id));
+    if rmb_pressed {
+        fly = (fly_allowed && res.contains_pointer()).then(FlyMotion::default);
+    }
+    let flying = fly_allowed && fly.is_some();
+    if flying {
+        let flight = fly.as_mut().unwrap();
+        // Ignore the pointer travel that brought the cursor into the viewport
+        // just before this press. Subsequent deltas turn about the camera eye.
+        if !rmb_pressed && look != Vec2::ZERO {
+            camera.pilot_look(glam::vec2(look.x, look.y) * speed);
+        }
+        flight.step(camera, axis, 7. * speed * if sprint { 2.5 } else { 1. }, dt);
+        ui.data_mut(|data| data.insert_temp(fly_id, *flight));
+        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        ui.ctx().request_repaint();
+    } else {
+        ui.data_mut(|data| data.remove::<FlyMotion>(fly_id));
+    }
+    flying
+}
+
 impl Editor {
     pub fn viewport(&mut self, ui: &mut Ui) {
         let available = ui.available_rect_before_wrap().intersect(ui.clip_rect());
@@ -46,6 +93,13 @@ impl Editor {
             .map(crate::camera::Camera::from);
         let piloting = self.free_camera.is_some() || shot_preview.is_some();
         let speed = self.workspace.speed;
+        let flying = fly_controls(
+            ui,
+            &res,
+            &mut self.camera,
+            speed,
+            !piloting && self.dragging.is_none(),
+        );
         if res.dragged_by(PointerButton::Secondary)
             && (self.free_camera.is_some() || self.pilot_moving)
             && shot_preview.is_none()
@@ -95,8 +149,9 @@ impl Editor {
             None
         };
         if let Some(point) = hit {
-            if res.dragged_by(PointerButton::Primary)
-                || res.hovered() && ui.input(|i| i.pointer.primary_pressed())
+            if !flying
+                && (res.dragged_by(PointerButton::Primary)
+                    || res.hovered() && ui.input(|i| i.pointer.primary_pressed()))
             {
                 self.landscape_dab(point, ui.input(|i| i.stable_dt.clamp(1. / 120., 1. / 30.)));
                 ui.ctx().request_repaint();
@@ -105,7 +160,7 @@ impl Editor {
         let tool = self.workspace.tool;
         let mut paths = Vec::new();
         let mut active = None;
-        let drag_start = res.drag_started_by(PointerButton::Primary);
+        let drag_start = !flying && res.drag_started_by(PointerButton::Primary);
         let cursor = if drag_start {
             ui.input(|i| i.pointer.press_origin())
         } else {
@@ -117,6 +172,7 @@ impl Editor {
                 && preview.is_none()
                 && !piloting
                 && !brushing
+                && !flying
                 && !game_view
                 && tool != Tool::Select
                 && !self.workspace.hidden.contains(i)
@@ -209,7 +265,7 @@ impl Editor {
         if res.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
             self.dragging = None;
         }
-        if res.clicked() && active.is_none() && self.sim.is_none() && !brushing {
+        if res.clicked() && active.is_none() && self.sim.is_none() && !brushing && !flying {
             if let Some(point) = pointer {
                 let uv = (point - rect.center()) / rect.size();
                 let (origin, ray) = view_camera.ray(glam::vec2(uv.x * 2., -uv.y * 2.), aspect);
@@ -225,14 +281,14 @@ impl Editor {
                     .map(|(index, _)| index);
             }
         }
-        if res.hovered() && !piloting {
+        if res.hovered() && !piloting && !flying {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             self.camera.radius = (self.camera.radius
                 * (-scroll * 0.0025 * self.workspace.speed).exp())
             .clamp(0.4, 750.);
         }
         let drag = res.drag_delta();
-        if !piloting && res.dragged_by(PointerButton::Middle) {
+        if !piloting && !flying && res.dragged_by(PointerButton::Middle) {
             self.camera
                 .pan(glam::vec2(drag.x, drag.y) * speed / rect.width());
         } else if let (Some(handle), Some(i)) = (&mut self.dragging, self.doc.selected) {
@@ -256,7 +312,7 @@ impl Editor {
                     }
                 }
             }
-        } else if !piloting && !brushing && res.dragged_by(PointerButton::Primary) {
+        } else if !piloting && !brushing && !flying && res.dragged_by(PointerButton::Primary) {
             if self.camera.projection == crate::camera::Projection::Perspective {
                 self.camera.orbit(glam::vec2(drag.x, drag.y) * speed);
             } else {
@@ -455,6 +511,71 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stationary_right_press_captures_wasd_until_release() {
+        let ctx = Context::default();
+        let cursor = pos2(100., 100.);
+        let mut camera = Camera::default();
+        let initial = camera;
+        let mut time = 0.0;
+        let mut frame = |camera: &mut Camera, events, focused| {
+            time += 1. / 60.;
+            let mut flying = false;
+            let _ = ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400., 300.))),
+                    time: Some(time),
+                    focused,
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    CentralPanel::default()
+                        .show(ctx, |ui| {
+                            let (_, response) =
+                                ui.allocate_exact_size(vec2(240., 180.), Sense::click_and_drag());
+                            flying = fly_controls(ui, &response, camera, 1., true);
+                        })
+                        .inner
+                },
+            );
+            flying
+        };
+        let button = |pressed| Event::PointerButton {
+            pos: cursor,
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let move_key = Event::Key {
+            key: Key::W,
+            physical_key: Some(Key::W),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        assert!(!frame(&mut camera, vec![Event::PointerMoved(cursor)], true));
+        assert!(frame(
+            &mut camera,
+            vec![button(true), move_key.clone()],
+            true
+        ));
+        assert!(frame(&mut camera, vec![], true));
+        assert!(camera.eye().distance(initial.eye()) > 0.01);
+        assert_eq!(camera.yaw, initial.yaw);
+        let release = camera;
+        assert!(!frame(&mut camera, vec![button(false)], true));
+        assert_eq!(release, camera);
+        assert!(!frame(&mut camera, vec![], true));
+        assert_eq!(release, camera);
+        assert!(frame(&mut camera, vec![button(true), move_key], true));
+        let blur = camera;
+        assert!(!frame(&mut camera, vec![], false));
+        assert_eq!(blur, camera);
+        assert!(!frame(&mut camera, vec![], true));
+        assert_eq!(blur, camera);
+    }
+
     #[test]
     fn snapping_accumulates_small_mouse_deltas() {
         let mut h = AxisDrag {

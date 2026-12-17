@@ -74,17 +74,22 @@ export const schema = z.strictObject({
     sky_brightness: z.number().min(0).max(4).optional(),
     sun_azimuth: z.number().min(-180).max(180).optional(),
     sun_elevation: z.number().min(-90).max(90).optional(),
+    sun_strength: z.number().min(0).max(8).optional(),
+    fog_density: z.number().min(0).max(0.08).optional(),
+    cloud_cover: z.number().min(0).max(1).optional(),
     post: z.strictObject({
       enabled: z.boolean().optional(),
       saturation: z.number().min(0).max(2).optional(),
       contrast: z.number().min(0).max(2).optional(),
       vignette_intensity: z.number().min(0).max(1).optional(),
       vignette_radius: z.number().min(0).max(1).optional(),
+      motion_blur: z.number().min(0).max(1).optional(),
       vignette_softness: z.number().min(0.01).max(1).optional(),
     }).optional(),
   }).optional(),
   landscape: z.strictObject({
     heights: z.array(z.number().min(-8).max(14)).length(1089),
+    hlod_distance: z.number().min(10).max(200).nullable().optional(),
     trees: z.array(z.int().min(0).max(575))
       .refine((ids) => ids.every((id, i) => i === 0 || id > ids[i - 1]), "Foliage cells must be sorted and unique")
       .optional(),

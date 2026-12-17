@@ -140,6 +140,31 @@ impl From<SavedCamera> for Camera {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FlyMotion {
+    velocity: Vec3,
+}
+
+impl FlyMotion {
+    /// Camera-relative flight with world-up rise. Integrate the velocity filter
+    /// analytically so distance is consistent across normal viewport frame rates.
+    pub fn step(&mut self, camera: &mut Camera, axis: Vec3, speed: f32, dt: f32) {
+        if camera.projection != Projection::Perspective || !dt.is_finite() {
+            return;
+        }
+        let dt = dt.clamp(0., 0.05);
+        let forward = (camera.focus - camera.eye()).normalize_or_zero();
+        let right = forward.cross(Vec3::Y).normalize_or_zero();
+        let direction = (right * axis.x + Vec3::Y * axis.y + forward * axis.z).clamp_length_max(1.);
+        let desired = direction * speed;
+        const RESPONSE: f32 = 14.;
+        let previous_offset = self.velocity - desired;
+        let blend = -(-RESPONSE * dt).exp_m1();
+        camera.focus += desired * dt + previous_offset * (blend / RESPONSE);
+        self.velocity -= previous_offset * blend;
+    }
+}
+
 impl Camera {
     pub fn eye(&self) -> Vec3 {
         if let Some((axis, _)) = self.projection.axes() {
@@ -241,6 +266,59 @@ mod tests {
         let stored = c.saved();
         assert!(stored.valid());
         assert!((Camera::from(stored).eye() - eye).length() < 1e-5);
+    }
+
+    #[test]
+    fn fly_ramps_without_mouse_motion_and_is_frame_rate_independent() {
+        let initial = Camera::default();
+        let run = |rate: u32| {
+            let mut camera = initial;
+            let mut fly = FlyMotion::default();
+            let dt = 1. / rate as f32;
+            fly.step(&mut camera, Vec3::Z, 7., dt);
+            assert!(camera.eye().distance(initial.eye()) > 0.);
+            assert!(camera.eye().distance(initial.eye()) < 7. * dt);
+            for _ in 1..rate {
+                fly.step(&mut camera, Vec3::Z, 7., dt);
+            }
+            let forward = (initial.focus - initial.eye()).normalize();
+            assert!(camera.eye().distance(initial.eye()) > 6.);
+            assert!((camera.eye() - initial.eye()).normalize().dot(forward) > 0.99999);
+            assert_eq!(camera.radius, initial.radius);
+            camera.eye()
+        };
+        assert!(run(30).distance(run(120)) < 1e-4);
+    }
+
+    #[test]
+    fn fly_uses_world_up_caps_hitches_and_resets_on_new_press() {
+        let initial = Camera::default();
+        let mut camera = initial;
+        let mut fly = FlyMotion::default();
+        fly.step(&mut camera, Vec3::Y, 7., 30.);
+        let offset = camera.eye() - initial.eye();
+        assert!(offset.abs_diff_eq(Vec3::Y * offset.y, 1e-5));
+        assert!(offset.y > 0. && offset.y < 0.35);
+        let last = camera;
+        FlyMotion::default().step(&mut camera, Vec3::ZERO, 7., 1. / 60.);
+        assert_eq!(camera, last);
+        camera.projection = Projection::Top;
+        let last = camera;
+        fly.step(&mut camera, Vec3::X, 7., 1. / 60.);
+        assert_eq!(camera, last);
+    }
+
+    #[test]
+    fn orbit_keeps_its_pivot_while_free_look_keeps_its_eye() {
+        let initial = Camera::default();
+        let mut camera = initial;
+        camera.orbit(Vec2::new(60., 12.));
+        assert_eq!(camera.focus, initial.focus);
+        assert_eq!(camera.radius, initial.radius);
+        assert!(camera.eye().distance(initial.eye()) > 1.);
+        let eye = camera.eye();
+        camera.pilot_look(Vec2::new(-22., 16.));
+        assert!(camera.eye().distance(eye) < 1e-5);
     }
 
     #[test]

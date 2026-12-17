@@ -5,7 +5,17 @@ uniform vec3 eye;
 uniform int grid;
 uniform int projection;
 out vec4 result;
-uniform float sky_brightness;
+uniform float sky_brightness, cloud_cover, fog_density, sun_strength;
+uniform vec3 sun;
+float hash2(vec2 v) {
+    return fract(sin(dot(v,vec2(127.1,311.7))) * 43758.5453);
+}
+float cloud_noise(vec2 p) {
+    vec2 i=floor(p), f=fract(p);
+    f=f*f*(3.-2.*f);
+    return mix(mix(hash2(i),hash2(i+vec2(1,0)),f.x),
+        mix(hash2(i+vec2(0,1)),hash2(i+vec2(1,1)),f.x),f.y);
+}
 // DISPLAY_COLOR
 void main() {
     vec4 world=inv_vp*vec4(uv,.96,1.);
@@ -23,6 +33,17 @@ void main() {
     }
     vec3 rd=normalize(world.xyz/world.w-eye);
     vec3 sky=mix(vec3(.54,.67,.76),vec3(.14,.23,.35),smoothstep(-.05,.67,rd.y));
+    if (cloud_cover > 0. && rd.y > .02) {
+        vec2 p = rd.xz / (rd.y + .24) * 4.1 + vec2(4.8,8.6);
+        float n = .56*cloud_noise(p) + .25*cloud_noise(p*2.13)
+            + .125*cloud_noise(p*4.43) + .065*cloud_noise(p*8.75);
+        float cloud = smoothstep(.78-cloud_cover*.51,.94-cloud_cover*.51,n)
+            * smoothstep(.025,.19,rd.y);
+        vec3 cloud_light = mix(vec3(.59,.66,.75),vec3(.97,.95,.87),smoothstep(.42,.72,n));
+        sky = mix(sky,cloud_light,cloud*.94);
+    }
+    sky += vec3(1.,.74,.42)*pow(max(dot(rd,sun),0.),96.)*.17*sun_strength
+        * step(0.001, cloud_cover);
     vec3 floorColor=mix(vec3(.47,.59,.69),vec3(.13,.18,.245),smoothstep(-.045,.79,-rd.y));
     float t=(-.68-eye.y)/min(rd.y,-.0001);
     vec2 p=eye.xz+rd.xz*t;
@@ -37,5 +58,9 @@ void main() {
     float is_sky = smoothstep(-.16,.08,rd.y);
     vec3 linear_sky = pow(max(rgb, vec3(0.0)), vec3(2.2));
     linear_sky *= mix(1.0, sky_brightness, is_sky);
+    if (fog_density > 0.) {
+        float horizon = (1. - smoothstep(.0,.65,abs(rd.y))) * clamp(fog_density*25.,0.,.78);
+        linear_sky = mix(linear_sky,vec3(.36,.49,.65)*sky_brightness,horizon);
+    }
     result=vec4(display_color(linear_sky),1.);
 }

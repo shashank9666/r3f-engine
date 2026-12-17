@@ -158,7 +158,7 @@ impl Editor {
             ui.weak("Return to Edit to use brushes.");
         }
         ui.add_enabled_ui(can_edit, |ui| {
-            let Some(land) = &self.doc.scene.landscape else {
+            let Some(land) = &mut self.doc.scene.landscape else {
                 if ui.button("Create Landscape").clicked() {
                     *action = Some(Action::CreateLandscape);
                 }
@@ -188,6 +188,17 @@ impl Editor {
                 );
             });
             if mode == Mode::Landscape {
+                if let Some(distance) = &mut land.hlod_distance {
+                    ui.horizontal(|ui| {
+                        ui.label("HLOD distance");
+                        ui.add(
+                            DragValue::new(distance)
+                                .range(10. ..=200.)
+                                .speed(0.4)
+                                .suffix(" m"),
+                        );
+                    });
+                }
                 ui.horizontal(|ui| {
                     ui.label("Strength");
                     ui.add(

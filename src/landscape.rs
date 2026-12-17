@@ -4,6 +4,8 @@ use std::ops::Range;
 
 pub const SIDE: usize = 33;
 const CELLS: usize = SIDE - 1;
+pub const TILE_COUNT: usize = 4;
+const TILE_CELLS: usize = CELLS / TILE_COUNT;
 const HALF: f32 = 16.;
 const BASE: f32 = -0.55;
 const MIN: f32 = -8.;
@@ -43,6 +45,8 @@ pub struct Landscape {
     pub heights: Vec<f32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trees: Vec<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hlod_distance: Option<f32>,
 }
 
 impl Default for Landscape {
@@ -50,6 +54,7 @@ impl Default for Landscape {
         Self {
             heights: vec![BASE; SIDE * SIDE],
             trees: Vec::new(),
+            hlod_distance: None,
         }
     }
 }
@@ -57,11 +62,58 @@ impl Default for Landscape {
 pub struct LandscapeMesh {
     pub vertices: Vec<f32>,
     pub sections: [(Range<i32>, [u8; 3]); 3],
+    pub chunks: Vec<TerrainChunk>,
+    pub lod_distance: f32,
+}
+
+pub struct TerrainChunk {
+    pub center: Vec3,
+    pub near: [(Range<i32>, [u8; 3]); 3],
+    pub far: [(Range<i32>, [u8; 3]); 3],
+}
+
+impl TerrainChunk {
+    pub fn sections(&self, eye: Vec3, threshold: f32) -> &[(Range<i32>, [u8; 3]); 3] {
+        let horizontal = Vec2::new(eye.x - self.center.x, eye.z - self.center.z).length();
+        if horizontal > threshold {
+            &self.far
+        } else {
+            &self.near
+        }
+    }
 }
 
 impl Landscape {
+    pub fn outdoor() -> Self {
+        let mut landscape = Self {
+            hlod_distance: Some(25.),
+            ..Self::default()
+        };
+        for z in 0..SIDE {
+            for x in 0..SIDE {
+                let p = Vec2::new(x as f32 - HALF, z as f32 - HALF);
+                let ridge = ((p.length() - 5.) / 9.).clamp(0., 1.);
+                let broad = 0.48
+                    + 0.22 * (p.x * 0.29 + p.y * 0.18).sin()
+                    + 0.17 * (p.x * 0.37 - p.y * 0.45).cos();
+                let small = 0.19 * (p.x * 0.81).sin() * (p.y * 0.66 + 0.7).cos();
+                landscape.heights[z * SIDE + x] = BASE + ridge * ridge * (5.1 * broad + small);
+            }
+        }
+        landscape
+    }
+
+    pub fn tile_center(&self, x: usize, z: usize) -> Vec3 {
+        self.point(
+            x * TILE_CELLS + TILE_CELLS / 2,
+            z * TILE_CELLS + TILE_CELLS / 2,
+        )
+    }
+
     pub fn valid(&self) -> bool {
-        self.heights.len() == SIDE * SIDE
+        self.hlod_distance
+            .is_none_or(|d| (10. ..=200.).contains(&d))
+            && self.heights.len() == SIDE * SIDE
             && self
                 .heights
                 .iter()
@@ -212,6 +264,9 @@ impl Landscape {
     }
 
     pub fn mesh(&self) -> LandscapeMesh {
+        if let Some(distance) = self.hlod_distance {
+            return self.chunked_mesh(distance);
+        }
         let points = self.points();
         let normals: Vec<_> = (0..SIDE)
             .flat_map(|z| (0..SIDE).map(move |x| self.normal(x, z)))
@@ -255,12 +310,130 @@ impl Landscape {
         let leaves_end = (vertices.len() / 6) as i32;
         LandscapeMesh {
             vertices,
+            chunks: Vec::new(),
+            lod_distance: 0.,
             sections: [
                 (0..terrain_end, [109, 139, 80]),
                 (terrain_end..trunks_end, [113, 78, 48]),
                 (trunks_end..leaves_end, [47, 114, 75]),
             ],
         }
+    }
+    fn chunked_mesh(&self, distance: f32) -> LandscapeMesh {
+        let mut mesh = LandscapeMesh {
+            vertices: Vec::new(),
+            sections: [(0..0, [0; 3]), (0..0, [0; 3]), (0..0, [0; 3])],
+            chunks: Vec::new(),
+            lod_distance: distance,
+        };
+        let normals: Vec<_> = (0..SIDE)
+            .flat_map(|z| (0..SIDE).map(move |x| self.normal(x, z)))
+            .collect();
+        let draw_tri = |vertices: &mut Vec<f32>, tri: [(usize, usize); 3]| {
+            for (x, z) in tri {
+                vertices.extend(self.point(x, z).to_array());
+                vertices.extend(normals[z * SIDE + x].to_array());
+            }
+        };
+        for zt in 0..TILE_COUNT {
+            for xt in 0..TILE_COUNT {
+                let (x0, z0) = (xt * TILE_CELLS, zt * TILE_CELLS);
+                let (x1, z1) = (x0 + TILE_CELLS, z0 + TILE_CELLS);
+                let trees: Vec<_> = self
+                    .trees
+                    .iter()
+                    .filter_map(|&id| {
+                        let (p, h) = Self::tree_cell(id);
+                        let c = p + Vec2::splat(HALF);
+                        if c.x >= x0 as f32
+                            && c.x < x1 as f32
+                            && c.y >= z0 as f32
+                            && c.y < z1 as f32
+                        {
+                            Some((vec3(p.x, self.height(p).unwrap_or(BASE), p.y), h))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                let mut make_sections = |coarse: bool| {
+                    let vertices = &mut mesh.vertices;
+                    let start = (vertices.len() / 6) as i32;
+                    let step = if coarse { 2 } else { 1 };
+                    for z in (z0..z1).step_by(step) {
+                        for x in (x0..x1).step_by(step) {
+                            let (xe, ze) = (x + step, z + step);
+                            let (a, b, c, d) = ((x, z), (xe, z), (x, ze), (xe, ze));
+                            if coarse && (x == x0 || xe == x1 || z == z0 || ze == z1) {
+                                // Keep full-resolution positions on tile boundaries.
+                                // Triangulate a center fan only where the perimeter has midpoints.
+                                let mut edge = vec![a];
+                                if x == x0 {
+                                    edge.push((x, z + 1));
+                                }
+                                edge.push(c);
+                                if ze == z1 {
+                                    edge.push((x + 1, ze));
+                                }
+                                edge.push(d);
+                                if xe == x1 {
+                                    edge.push((xe, z + 1));
+                                }
+                                edge.push(b);
+                                if z == z0 {
+                                    edge.push((x + 1, z));
+                                }
+                                for i in 0..edge.len() {
+                                    draw_tri(
+                                        vertices,
+                                        [(x + 1, z + 1), edge[i], edge[(i + 1) % edge.len()]],
+                                    );
+                                }
+                            } else {
+                                draw_tri(vertices, [a, c, b]);
+                                draw_tri(vertices, [b, c, d]);
+                            }
+                        }
+                    }
+                    let ground = (vertices.len() / 6) as i32;
+                    for &(p, h) in &trees {
+                        cone(vertices, p, h * 0.065, h * 0.7, if coarse { 4 } else { 6 });
+                    }
+                    let trunk = (vertices.len() / 6) as i32;
+                    for &(p, h) in &trees {
+                        if coarse {
+                            cone(vertices, p + Vec3::Y * h * 0.25, h * 0.29, h * 0.89, 5);
+                        } else {
+                            for (offset, radius, height) in
+                                [(0.27, 0.30, 0.55), (0.50, 0.245, 0.52), (0.72, 0.17, 0.42)]
+                            {
+                                cone(
+                                    vertices,
+                                    p + Vec3::Y * (offset * h),
+                                    radius * h,
+                                    height * h,
+                                    7,
+                                );
+                            }
+                        }
+                    }
+                    let leaves = (vertices.len() / 6) as i32;
+                    [
+                        (start..ground, [157, 144, 105]),
+                        (ground..trunk, [113, 78, 48]),
+                        (trunk..leaves, [47, 114, 75]),
+                    ]
+                };
+                let near = make_sections(false);
+                let far = make_sections(true);
+                mesh.chunks.push(TerrainChunk {
+                    center: self.tile_center(xt, zt),
+                    near,
+                    far,
+                });
+            }
+        }
+        mesh
     }
 }
 
@@ -312,5 +485,30 @@ mod tests {
         land.dab(Brush::EraseTrees, Vec2::ZERO, 4., 1., 0.);
         assert!(!land.trees.is_empty() && land.trees.len() < painted.trees.len());
         assert!(land.valid());
+    }
+
+    #[test]
+    fn outdoor_chunks_reduce_geometry_and_keep_every_high_detail_edge_vertex() {
+        let land = Landscape::outdoor();
+        let mesh = land.mesh();
+        assert_eq!(mesh.chunks.len(), TILE_COUNT * TILE_COUNT);
+        let tile = &mesh.chunks[0];
+        assert_eq!(tile.near[0].0.len(), TILE_CELLS * TILE_CELLS * 6);
+        assert!(tile.far[0].0.len() < tile.near[0].0.len());
+        let has = |sections: &[(Range<i32>, [u8; 3]); 3], point: Vec3| {
+            sections[0]
+                .0
+                .clone()
+                .any(|i| mesh.vertices[i as usize * 6..i as usize * 6 + 3] == point.to_array())
+        };
+        for z in 0..=TILE_CELLS {
+            let point = land.point(TILE_CELLS, z);
+            assert!(has(&mesh.chunks[0].far, point) && has(&mesh.chunks[1].near, point));
+        }
+        assert_eq!(tile.sections(tile.center, 25.)[0], tile.near[0]);
+        assert_eq!(
+            tile.sections(tile.center + Vec3::X * 100., 25.)[0],
+            tile.far[0]
+        );
     }
 }

@@ -34,6 +34,7 @@ pub struct PostProcess {
     pub vignette_intensity: f32,
     pub vignette_radius: f32,
     pub vignette_softness: f32,
+    pub motion_blur: f32,
 }
 
 impl Default for PostProcess {
@@ -45,6 +46,7 @@ impl Default for PostProcess {
             vignette_intensity: 0.,
             vignette_radius: 0.55,
             vignette_softness: 0.45,
+            motion_blur: 0.,
         }
     }
 }
@@ -60,6 +62,7 @@ impl PostProcess {
             && (0. ..=1.).contains(&self.vignette_intensity)
             && (0. ..=1.).contains(&self.vignette_radius)
             && (0.01..=1.).contains(&self.vignette_softness)
+            && (0. ..=1.).contains(&self.motion_blur)
     }
 
     pub fn active(self) -> bool {
@@ -76,6 +79,9 @@ pub struct Lighting {
     pub sky_brightness: f32,
     pub sun_azimuth: f32,
     pub sun_elevation: f32,
+    pub sun_strength: f32,
+    pub fog_density: f32,
+    pub cloud_cover: f32,
     #[serde(skip_serializing_if = "PostProcess::is_default")]
     pub post: PostProcess,
 }
@@ -89,6 +95,9 @@ impl Default for Lighting {
             sky_brightness: 1.,
             sun_azimuth: sun.x.atan2(sun.z).to_degrees(),
             sun_elevation: sun.y.asin().to_degrees(),
+            sun_strength: 1.,
+            fog_density: 0.,
+            cloud_cover: 0.,
             post: PostProcess::default(),
         }
     }
@@ -104,6 +113,9 @@ impl Lighting {
             && (0. ..=4.).contains(&self.sky_brightness)
             && (-180. ..=180.).contains(&self.sun_azimuth)
             && (-90. ..=90.).contains(&self.sun_elevation)
+            && (0. ..=8.).contains(&self.sun_strength)
+            && (0. ..=0.08).contains(&self.fog_density)
+            && (0. ..=1.).contains(&self.cloud_cover)
             && self.post.valid()
     }
 

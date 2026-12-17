@@ -1,3 +1,6 @@
+#[path = "motion_blur.rs"]
+mod motion_blur;
+
 use crate::landscape::LandscapeMesh;
 use crate::{camera::Camera, scene::Shape, stage::Lighting};
 use eframe::glow::{self, HasContext};
@@ -46,6 +49,8 @@ pub struct Renderer {
     landscape_vao: glow::VertexArray,
     landscape_vbo: glow::Buffer,
     uploaded_landscape: Mutex<Weak<LandscapeMesh>>,
+    motion: Mutex<motion_blur::MotionBlur>,
+    blur_program: Option<glow::Program>,
     map: glow::Texture,
     fbo: glow::Framebuffer,
     cube: Range<i32>,
@@ -197,6 +202,14 @@ impl Renderer {
             landscape_vao,
             landscape_vbo,
             uploaded_landscape: Mutex::new(Weak::new()),
+            motion: Mutex::default(),
+            blur_program: compile(
+                gl,
+                include_str!("sky.vert"),
+                include_str!("motion_blur.glsl"),
+            )
+            .map_err(|e| eprintln!("Camera motion blur disabled: {e}"))
+            .ok(),
             map,
             fbo,
             cube,
@@ -263,7 +276,16 @@ impl Renderer {
             gl.uniform_3_i32(loc("flags").as_ref(), 0, 0, 0);
         }
         let color = loc("color");
-        for (range, rgb) in &mesh.sections {
+        let eye = view.camera.eye();
+        let batches = std::iter::once(&mesh.sections).chain(
+            mesh.chunks
+                .iter()
+                .map(|chunk| chunk.sections(eye, mesh.lod_distance)),
+        );
+        for (range, rgb) in batches.flatten() {
+            if range.is_empty() {
+                continue;
+            }
             if program == self.program {
                 let [r, g, b] = rgb.map(|v| v as f32 / 255.);
                 gl.uniform_3_f32(color.as_ref(), r, g, b);
@@ -308,11 +330,33 @@ impl Renderer {
         } else {
             0
         };
+        let mut motion = self.motion.lock().unwrap_or_else(|e| e.into_inner());
+        let intensity =
+            if lit && view.show_post && view.lighting.post.enabled && self.blur_program.is_some() {
+                view.lighting.post.motion_blur
+            } else {
+                0.
+            };
+        let blur = motion.prepare(gl, view.camera, vp, rect, intensity);
+        let [draw_x, draw_y] = if blur.is_some() { [0, 0] } else { [x, y] };
         let display_uniforms = |program| {
             let loc = |name| gl.get_uniform_location(program, name);
             gl.uniform_1_f32(loc("exposure").as_ref(), gain);
             gl.uniform_1_f32(loc("sky_brightness").as_ref(), sky_brightness);
             gl.uniform_1_i32(loc("tone_mapping").as_ref(), tone_mapping);
+            gl.uniform_1_f32(
+                loc("sun_strength").as_ref(),
+                if lit { view.lighting.sun_strength } else { 1. },
+            );
+            gl.uniform_1_f32(
+                loc("fog_density").as_ref(),
+                if lit { view.lighting.fog_density } else { 0. },
+            );
+            gl.uniform_1_f32(
+                loc("cloud_cover").as_ref(),
+                if lit { view.lighting.cloud_cover } else { 0. },
+            );
+            gl.uniform_3_f32_slice(loc("sun").as_ref(), &light.to_array());
             let post = view.lighting.post;
             gl.uniform_1_i32(
                 loc("apply_post").as_ref(),
@@ -320,8 +364,8 @@ impl Renderer {
             );
             gl.uniform_4_f32(
                 loc("post_frame").as_ref(),
-                x as f32,
-                y as f32,
+                draw_x as f32,
+                draw_y as f32,
                 w as f32,
                 h as f32,
             );
@@ -352,10 +396,13 @@ impl Renderer {
             self.draw_landscape(gl, view, self.shadow);
             gl.disable(glow::POLYGON_OFFSET_FILL);
         }
-        gl.bind_framebuffer(glow::FRAMEBUFFER, target);
-        gl.viewport(x, y, w, h);
+        gl.bind_framebuffer(
+            glow::FRAMEBUFFER,
+            blur.as_ref().map(|plan| plan.target).or(target),
+        );
+        gl.viewport(draw_x, draw_y, w, h);
         gl.enable(glow::SCISSOR_TEST);
-        gl.scissor(x, y, w, h);
+        gl.scissor(draw_x, draw_y, w, h);
         gl.clear(glow::DEPTH_BUFFER_BIT);
         gl.disable(glow::DEPTH_TEST);
         gl.use_program(Some(self.sky));
@@ -397,11 +444,24 @@ impl Renderer {
             gl.polygon_mode(glow::FRONT_AND_BACK, glow::FILL);
         }
         gl.bind_texture(glow::TEXTURE_2D, None);
-        gl.bind_vertex_array(None);
         gl.disable(glow::DEPTH_TEST);
+        if let (Some(plan), Some(program)) = (blur, self.blur_program) {
+            gl.bind_framebuffer(glow::FRAMEBUFFER, target);
+            gl.viewport(x, y, w, h);
+            gl.scissor(x, y, w, h);
+            motion.resolve(gl, program, plan);
+        }
+        gl.bind_vertex_array(None);
     }
 
     pub unsafe fn destroy(&self, gl: &glow::Context) {
+        self.motion
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .destroy_target(gl);
+        if let Some(p) = self.blur_program {
+            gl.delete_program(p);
+        }
         for p in [self.program, self.sky, self.shadow] {
             gl.delete_program(p);
         }
