@@ -1,6 +1,7 @@
 mod bars;
 mod dock;
 mod dope_sheet;
+mod fracture;
 mod icons;
 mod modes;
 mod trays;
@@ -62,6 +63,7 @@ pub struct Workspace {
     pub show_post: bool,
     pub show_view_toolbar: bool,
     pub game_view: bool,
+    pub(crate) fracture: fracture::Workspace,
     tray: Tray,
     mode: modes::Mode,
     log: VecDeque<String>,
@@ -92,6 +94,7 @@ impl Default for Workspace {
             show_post: true,
             show_view_toolbar: true,
             game_view: false,
+            fracture: Default::default(),
             tray: Tray::Closed,
             mode: modes::Mode::Selection,
             log: VecDeque::from(["R3F Engine 0.2.0  |  Native OpenGL renderer ready".to_owned()]),
@@ -123,6 +126,7 @@ impl Workspace {
 
     pub fn reset_scene(&mut self) {
         self.mode = modes::Mode::Selection;
+        self.fracture = Default::default();
         self.game_view = false;
         self.hidden.clear();
         self.query.clear();

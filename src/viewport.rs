@@ -109,6 +109,7 @@ impl Editor {
         }
         let game_view = self.workspace.game_view;
         let preview = self.preview_frame();
+        let fracture_active = !game_view && self.fracture_draft_active();
         let shot_preview = preview
             .filter(|_| self.dope.preview_shot)
             .and_then(|frame| self.doc.scene.camera_at(frame))
@@ -206,6 +207,7 @@ impl Editor {
                 && !brushing
                 && !flying
                 && !game_view
+                && !fracture_active
                 && tool != Tool::Select
                 && !self.workspace.hidden.contains(i)
         }) {
@@ -305,16 +307,33 @@ impl Editor {
                     lens_source(glam::vec2(uv.x * 2., -uv.y * 2.), distortion),
                     aspect,
                 );
-                self.doc.selected = self
-                    .doc
-                    .scene
-                    .objects
-                    .iter()
-                    .enumerate()
-                    .filter(|(n, _)| !self.workspace.hidden.contains(n))
-                    .filter_map(|(n, o)| o.hit(origin, ray, preview).map(|distance| (n, distance)))
-                    .min_by(|a, b| a.1.total_cmp(&b.1))
-                    .map(|(index, _)| index);
+                if fracture_active {
+                    let picked = self
+                        .fracture_preview()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|(n, o, _)| {
+                            o.hit(origin, ray, None).map(|distance| (n, distance))
+                        })
+                        .min_by(|a, b| a.1.total_cmp(&b.1))
+                        .map(|(n, _)| n);
+                    self.workspace
+                        .fracture
+                        .pick(picked, ui.input(|i| i.modifiers.command));
+                } else {
+                    self.doc.selected = self
+                        .doc
+                        .scene
+                        .objects
+                        .iter()
+                        .enumerate()
+                        .filter(|(n, _)| !self.workspace.hidden.contains(n))
+                        .filter_map(|(n, o)| {
+                            o.hit(origin, ray, preview).map(|distance| (n, distance))
+                        })
+                        .min_by(|a, b| a.1.total_cmp(&b.1))
+                        .map(|(index, _)| index);
+                }
             }
         }
         if res.hovered() && !piloting && !flying {
@@ -359,6 +378,11 @@ impl Editor {
         if self.dragging.is_some() || active.is_some() {
             ui.ctx().set_cursor_icon(CursorIcon::Grab);
         }
+        let shards = if fracture_active {
+            self.fracture_preview()
+        } else {
+            None
+        };
         let mut view = View {
             show_post: self.workspace.show_post,
             camera: shot_preview.unwrap_or(self.camera),
@@ -372,7 +396,10 @@ impl Editor {
                 .objects
                 .iter()
                 .enumerate()
-                .filter(|(n, _)| !self.workspace.hidden.contains(n))
+                .filter(|(n, _)| {
+                    !self.workspace.hidden.contains(n)
+                        && !(shards.is_some() && self.doc.selected == Some(*n))
+                })
                 .map(|(i, o)| Item {
                     model: match &self.sim {
                         Some(sim) => sim.model(i),
@@ -392,6 +419,15 @@ impl Editor {
                 })
                 .collect(),
         };
+        if let Some(shards) = shards {
+            view.items
+                .extend(shards.into_iter().map(|(_, o, selected)| Item {
+                    model: o.model(),
+                    color: o.color,
+                    shape: o.shape,
+                    selected,
+                }));
+        }
         if let Some(rig) = &self.doc.scene.rig {
             for (i, joint) in rig.evaluate(preview).into_iter().enumerate() {
                 view.items.push(Item {

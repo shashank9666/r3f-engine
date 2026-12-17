@@ -63,6 +63,7 @@ pub enum Action {
     SplitBox(usize),
     MirrorObject(usize),
     Fracture([u8; 3]),
+    ApplyFracture(crate::mesh_ops::Pattern),
     Save,
     SaveAs,
     Undo,
@@ -621,7 +622,14 @@ impl Editor {
                 self.landscape_panel = true;
                 self.start_terrain_tool();
             }
-            SplitBox(_) | MirrorObject(_) | Fracture(_) => {
+            SplitBox(_) | MirrorObject(_) | Fracture(_) | ApplyFracture(_) => {
+                if matches!(action, ApplyFracture(_))
+                    && (!self.fracture_draft_active()
+                        || self.animation_preview
+                        || self.free_camera.is_some())
+                {
+                    return;
+                }
                 let Some(index) = self.doc.selected else {
                     return;
                 };
@@ -639,6 +647,7 @@ impl Editor {
                         Shape::Sphere => Err("Sphere fracture uses the 8-piece curved split."),
                         _ => Err("These are already fracture pieces."),
                     },
+                    ApplyFracture(pattern) => pattern.generate(object),
                     _ => unreachable!(),
                 };
                 let pieces = match result {
@@ -664,6 +673,9 @@ impl Editor {
                     self.workspace.object_removed(index);
                 }
                 self.doc.scene.objects.extend(pieces);
+                if matches!(action, ApplyFracture(_)) {
+                    self.workspace.fracture.close();
+                }
                 self.doc.selected = Some(first);
                 self.animation_playing = false;
                 self.animation_preview = false;
@@ -815,6 +827,18 @@ impl eframe::App for Editor {
             use eframe::icon_data::IconDataExt;
             ctx.request_repaint();
             if ctx.cumulative_pass_nr() == 0 {
+                if std::env::var_os("R3F_CAPTURE_FRACTURE_MODE").is_some() {
+                    let pattern = self.capture_fracture_workspace();
+                    let source = self.doc.scene.objects[0].clone();
+                    let expected = pattern.generate(&source).unwrap();
+                    self.action(Action::ApplyFracture(pattern));
+                    assert_eq!(self.doc.scene.objects, expected);
+                    self.action(Action::Undo);
+                    assert_eq!(self.doc.scene.objects, vec![source]);
+                    self.redo.clear();
+                    self.capture_fracture_workspace();
+                    self.saved = self.doc.scene.clone();
+                }
                 if std::env::var_os("R3F_CAPTURE_POST_PANEL").is_some() {
                     self.workspace.capture_post_tab();
                 }

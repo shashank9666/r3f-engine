@@ -177,6 +177,78 @@ pub fn fracture_box(source: &Object, cells: [u8; 3]) -> Result<Vec<Object>, &'st
     Ok(pieces)
 }
 
+/// The shape-specific authoring choices available in Fracture Mode.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pattern {
+    Grid([u8; 3]),
+    Plane { axis: usize, fraction: f32 },
+    Brick([u8; 3]),
+    Octants,
+}
+
+impl Pattern {
+    pub fn generate(self, source: &Object) -> Result<Vec<Object>, &'static str> {
+        match self {
+            Self::Grid(cells) => fracture_box(source, cells),
+            Self::Plane { axis, fraction } => {
+                let mut pieces = split_box(source, axis, fraction)?;
+                for p in &mut pieces {
+                    p.dynamic = true;
+                }
+                Ok(pieces.into())
+            }
+            Self::Brick(cells) => brick_box(source, cells),
+            Self::Octants => fracture_sphere(source),
+        }
+    }
+}
+
+fn brick_box(source: &Object, [nx, ny, nz]: [u8; 3]) -> Result<Vec<Object>, &'static str> {
+    require_box(source)?;
+    if !(2..=4).contains(&nx) || !(2..=4).contains(&ny) || !(1..=4).contains(&nz) {
+        return Err("Choose at least two bricks across and two rows, up to four per axis.");
+    }
+    let d = Vec3::from(source.size);
+    let step = d / Vec3::new(nx.into(), ny.into(), nz.into());
+    let seam = (step.min_element() * 0.005).min(0.002);
+    let mut pieces = Vec::new();
+    for z in 0..nz {
+        for y in 0..ny {
+            let mut cuts = vec![0.];
+            if y % 2 == 0 {
+                cuts.extend((1..nx).map(f32::from));
+            } else {
+                cuts.extend((0..nx).map(|x| f32::from(x) + 0.5));
+            }
+            cuts.push(f32::from(nx));
+            for bounds in cuts.windows(2) {
+                let lo = Vec3::new(bounds[0], y.into(), z.into()) * step;
+                let hi = Vec3::new(bounds[1], f32::from(y + 1), f32::from(z + 1)) * step;
+                let trim_lo = Vec3::new(
+                    (bounds[0] > 0.) as u8 as f32,
+                    (y > 0) as u8 as f32,
+                    (z > 0) as u8 as f32,
+                ) * seam;
+                let trim_hi = Vec3::new(
+                    (bounds[1] < f32::from(nx)) as u8 as f32,
+                    (y + 1 < ny) as u8 as f32,
+                    (z + 1 < nz) as u8 as f32,
+                ) * seam;
+                let lo = lo + trim_lo;
+                let hi = hi - trim_hi;
+                pieces.push(piece(
+                    source,
+                    &format!(" - Brick {:02}", pieces.len() + 1),
+                    (lo + hi - d) * 0.5,
+                    hi - lo,
+                    true,
+                )?);
+            }
+        }
+    }
+    Ok(pieces)
+}
+
 /// Fracture into eight capped curved octants around the actor's local axes.
 /// Each shard has its own centered body and a tiny outward seam for collision.
 pub fn fracture_sphere(source: &Object) -> Result<Vec<Object>, &'static str> {
@@ -391,6 +463,62 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&scene).unwrap()).unwrap();
         reopened.validate().unwrap();
         assert_eq!(reopened, scene);
+    }
+
+    #[test]
+    fn brick_staggers_adjacent_rows_and_keeps_pieces_in_the_source_bounds() {
+        let mut source = Object::new(Shape::Box, 1, Vec3::new(-6., 8., 5.));
+        source.size = [4., 3., 5.];
+        source.rotation = [30., -45., 10.];
+        let pattern = Pattern::Brick([3, 2, 2]);
+        let pieces = pattern.generate(&source).unwrap();
+        assert_eq!(pieces.len(), 14);
+        assert_eq!(pieces, pattern.generate(&source).unwrap());
+        let local = |p: &Object| {
+            source.orientation().inverse() * (Vec3::from(p.position) - Vec3::from(source.position))
+        };
+        let half = Vec3::from(source.size) * 0.5;
+        for p in &pieces {
+            let margin = local(p).abs() + Vec3::from(p.size) * 0.5 - half;
+            assert!(margin.max_element() < 1e-5 && p.dynamic);
+        }
+        assert!(pieces[3].size[0] < pieces[0].size[0] * 0.51);
+        assert!(local(&pieces[3]).y > local(&pieces[0]).y);
+        for (i, a) in pieces.iter().enumerate() {
+            for b in &pieces[i + 1..] {
+                let separation =
+                    (local(a) - local(b)).abs() - (Vec3::from(a.size) + Vec3::from(b.size)) * 0.5;
+                assert!(separation.max_element() >= -1e-5);
+            }
+        }
+    }
+
+    #[test]
+    fn planar_cut_uses_local_axis_and_authored_fraction() {
+        let mut source = Object::new(Shape::Box, 1, Vec3::new(1., 4., 3.));
+        source.rotation = [22., 12., -9.];
+        source.size = [8., 12., 6.];
+        source.dynamic = false;
+        let pieces = Pattern::Plane {
+            axis: 1,
+            fraction: 0.25,
+        }
+        .generate(&source)
+        .unwrap();
+        assert_eq!(pieces.len(), 2);
+        assert_eq!(pieces[0].size, [8., 3., 6.]);
+        assert_eq!(pieces[1].size, [8., 9., 6.]);
+        assert!(pieces
+            .iter()
+            .all(|p| p.dynamic && p.rotation == source.rotation));
+        let step = Vec3::from(pieces[1].position) - Vec3::from(pieces[0].position);
+        assert!((step - source.orientation() * (Vec3::Y * 6.)).length() < 1e-5);
+        assert!(Pattern::Plane {
+            axis: 8,
+            fraction: 0.25
+        }
+        .generate(&source)
+        .is_err());
     }
 
     #[test]

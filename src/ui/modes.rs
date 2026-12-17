@@ -74,6 +74,9 @@ impl Editor {
         if self.editor_mode() != mode || !mode.brush_modes().contains(&self.brush) {
             self.brush = Brush::Off;
         }
+        if mode != Mode::Fracture {
+            self.workspace.fracture.close();
+        }
         self.workspace.mode = mode;
         self.landscape_panel = !mode.brush_modes().is_empty();
         if mode == Mode::Animation {
@@ -111,6 +114,10 @@ impl Editor {
         if mode == Mode::Selection {
             return;
         }
+        if mode == Mode::Fracture {
+            self.fracture_panel(ctx, action);
+            return;
+        }
         SidePanel::left("editor-mode-dock")
             .frame(Frame::NONE.fill(STRIP).inner_margin(10))
             .resizable(true)
@@ -133,7 +140,7 @@ impl Editor {
                     ui.set_width(ui.available_width());
                     match mode {
                         Mode::Landscape | Mode::Foliage => self.terrain_tools(ui, mode, action),
-                        Mode::Modeling | Mode::Fracture => self.mesh_tools(ui, mode, action),
+                        Mode::Modeling => self.mesh_tools(ui, action),
                         Mode::Animation => {
                             ui.strong("Transform and rig animation");
                             ui.weak("Select an actor or rig joint, then set and retime keys in Sequencer.");
@@ -146,7 +153,7 @@ impl Editor {
                                 *action = Some(Action::AddPracticeRig);
                             }
                         }
-                        Mode::Selection => {}
+                        Mode::Selection | Mode::Fracture => {}
                     }
                 });
             });
@@ -327,7 +334,7 @@ impl Editor {
         }
     }
 
-    fn mesh_tools(&self, ui: &mut Ui, mode: Mode, action: &mut Option<Action>) {
+    fn mesh_tools(&self, ui: &mut Ui, action: &mut Option<Action>) {
         let selected = self
             .doc
             .selected
@@ -350,39 +357,14 @@ impl Editor {
                 *action = Some(command);
             }
         };
-        if mode == Mode::Fracture {
-            let sphere = selected.is_some_and(|o| o.shape == Primitive::Sphere);
-            ui.strong("Geometry Fracture");
-            ui.weak(match selected.map(|o| o.shape) {
-                Some(Primitive::Sphere) => "Split into 8 curved, capped pieces.",
-                Some(Primitive::Box) => "Split into dynamic box pieces.",
-                Some(_) => "These pieces are already fractured.",
-                None => "Choose a box or sphere.",
-            });
-            button(
-                ui,
-                "Fracture into 8 pieces",
-                can_split || sphere,
-                Action::Fracture([2; 3]),
-            );
-            if can_split {
-                button(
-                    ui,
-                    "Fracture into 12 pieces",
-                    true,
-                    Action::Fracture([3, 2, 2]),
-                );
-            }
-        } else {
-            ui.strong("Split Box (Local)");
-            for (axis, name) in ["Split X", "Split Y", "Split Z"].into_iter().enumerate() {
-                button(ui, name, can_split, Action::SplitBox(axis));
-            }
-            ui.separator();
-            ui.strong("Mirror Duplicate (World)");
-            for (axis, name) in ["Mirror X", "Mirror Y", "Mirror Z"].into_iter().enumerate() {
-                button(ui, name, selected.is_some(), Action::MirrorObject(axis));
-            }
+        ui.strong("Split Box (Local)");
+        for (axis, name) in ["Split X", "Split Y", "Split Z"].into_iter().enumerate() {
+            button(ui, name, can_split, Action::SplitBox(axis));
+        }
+        ui.separator();
+        ui.strong("Mirror Duplicate (World)");
+        for (axis, name) in ["Mirror X", "Mirror Y", "Mirror Z"].into_iter().enumerate() {
+            button(ui, name, selected.is_some(), Action::MirrorObject(axis));
         }
     }
 }
