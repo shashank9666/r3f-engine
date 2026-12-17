@@ -6,7 +6,7 @@ Use one fitting helper per job, keep diagnostics and presentation effects opt-in
 
 ## Used by this build
 
-The browser preview mounts Drei **OrbitControls** for camera navigation, **Grid** for viewport guides, and **GizmoHelper + GizmoViewport** for the clickable orientation control. It still uses Rapier for physics and the React postprocessing composer for image effects, rather than mounting an overlapping Drei Effects composer. Other pages below are tracked as references, not mounted in the preview by default.
+The browser preview mounts Drei **OrbitControls** for camera navigation, **Grid** for viewport guides, and **GizmoHelper + GizmoViewport** for the clickable orientation control. It still uses Rapier for physics and the React postprocessing composer for image effects, rather than mounting an overlapping Drei Effects composer. Optional browser staging uses Sky, Cloud/Clouds, AccumulativeShadows, and RandomizedLight. Open GLB uses useGLTF and useAnimations for self-contained browser model preview. Other pages below are tracked as references, not mounted in the preview by default.
 
 ## getting-started
 

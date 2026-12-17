@@ -8,6 +8,7 @@ import {
   Depth,
   DotScreen,
   Glitch,
+  GodRays,
   Grid,
   LUT,
   Outline,
@@ -15,6 +16,8 @@ import {
   Scanline,
   Sepia,
   SMAA,
+  SelectiveBloom,
+  Texture as TextureOverlay,
   TiltShift,
   BrightnessContrast,
   ChromaticAberration,
@@ -29,10 +32,11 @@ import {
   SSAO,
   ToneMapping,
 } from "@react-three/postprocessing";
-import { useEffect, useMemo } from "react";
-import { BokehEffect, BlendFunction, Effect, EffectAttribute, GammaCorrectionEffect, GlitchMode, RealisticBokehEffect, SMAAPreset, ShockWaveEffect, ToneMappingMode } from "postprocessing";
-import { HalfFloatType, Texture, Uniform, UnsignedByteType, Vector3 } from "three";
+import { useEffect, useMemo, type RefObject } from "react";
+import { BokehEffect, BlendFunction, Effect, EffectAttribute, GammaCorrectionEffect, GlitchMode, LUT1DEffect, RealisticBokehEffect, SMAAPreset, ShockWaveEffect, ToneMappingMode } from "postprocessing";
+import { HalfFloatType, type Texture, type Mesh, type Object3D, Uniform, UnsignedByteType, Vector3 } from "three";
 import type { Scene } from "./scene";
+import type { PreviewLut } from "./PreviewLut";
 
 const vignetteShader =
   "uniform float intensity;\n" +
@@ -66,10 +70,18 @@ function SceneVignette({ intensity, radius, softness }: { intensity: number; rad
 export type BrowserEffects = {
   ascii: boolean; grid: boolean; glitch: boolean; smaa: boolean;
   bokeh: "off" | "simple" | "realistic"; outline: boolean;
+  godRays: boolean; selectiveBloom: boolean; overlayOpacity: number;
 };
 export const defaultBrowserEffects: BrowserEffects = {
   ascii: false, grid: false, glitch: false, smaa: false, bokeh: "off", outline: false,
+  godRays: false, selectiveBloom: false, overlayOpacity: 0.45,
 };
+
+function CurveLut({ texture }: { texture: Texture }) {
+  const effect = useMemo(() => new LUT1DEffect(texture), [texture]);
+  useEffect(() => () => effect.dispose(), [effect]);
+  return <primitive object={effect} />;
+}
 
 function Gamma({ value }: { value: number }) {
   const effect = useMemo(() => new GammaCorrectionEffect({ gamma: value }), [value]);
@@ -109,13 +121,14 @@ function DepthEdges({ opacity }: { opacity: number }) {
   return <primitive object={effect} />;
 }
 
-export function ScenePostEffects({ lighting, browser = defaultBrowserEffects, lut, pulse = 0, displayTone = !!lighting }: {
-  lighting: Scene["lighting"]; browser?: BrowserEffects; lut?: Texture | null; pulse?: number; displayTone?: boolean;
+export function ScenePostEffects({ lighting, browser = defaultBrowserEffects, lut, overlay, sun, lights, hasSelection, pulse = 0, displayTone = !!lighting }: {
+  lighting: Scene["lighting"]; browser?: BrowserEffects; lut?: PreviewLut | null; pulse?: number; displayTone?: boolean;
+  overlay?: Texture | null; sun?: Mesh | null; lights?: RefObject<Object3D | null>[]; hasSelection?: boolean;
 }) {
   const gl = useThree((state) => state.gl);
   const bypass = lighting?.post?.enabled === false;
   const settings = bypass ? undefined : lighting?.post;
-  if (bypass) { browser = defaultBrowserEffects; lut = null; pulse = 0; }
+  if (bypass) { browser = defaultBrowserEffects; lut = null; overlay = null; pulse = 0; }
   const depthAvailable = "drawBuffers" in gl.getContext();
   const hdrAvailable = depthAvailable && gl.extensions.has("EXT_color_buffer_float");
   const ao = hdrAvailable ? (settings?.ambient_occlusion ?? 0) : 0;
@@ -169,6 +182,10 @@ export function ScenePostEffects({ lighting, browser = defaultBrowserEffects, lu
         <Bloom intensity={bloom} luminanceThreshold={settings?.bloom_threshold ?? 1}
           luminanceSmoothing={0.2} mipmapBlur />
       )}
+      {browser.godRays && sun && hdrAvailable && <GodRays sun={sun} samples={32} resolutionScale={0.5}
+        density={0.9} decay={0.93} weight={0.65} exposure={0.34} />}
+      {browser.selectiveBloom && hasSelection && hdrAvailable && <SelectiveBloom lights={lights}
+        intensity={1.65} luminanceThreshold={0.25} luminanceSmoothing={0.2} ignoreBackground mipmapBlur />}
       {(displayTone || saturation !== 0 || hue !== 0 || contrast !== 0 || brightness !== 0 || vignette > 0) && (
         <EffectGroup>
           {/* Display tone mapping remains in place even when cosmetic post-processing is bypassed. */}
@@ -188,11 +205,14 @@ export function ScenePostEffects({ lighting, browser = defaultBrowserEffects, lu
       {sepia > 0 && <Sepia opacity={sepia} />}
       {gamma !== 1 && <Gamma value={gamma} />}
       {bits < 8 && <ColorDepth bits={bits * 4} />}
-      {lut && hdrAvailable && <LUT lut={lut} />}
+      {lut?.kind === "cube" && hdrAvailable && <LUT lut={lut.texture} />}
+      {lut?.kind === "curve" && <CurveLut texture={lut.texture} />}
       {edges > 0 && <DepthEdges opacity={edges} />}
       {browser.outline && <Outline visibleEdgeColor={0x56e0b9} hiddenEdgeColor={0x213d32}
         edgeStrength={3} blur xRay={false} resolutionScale={0.75} />}
       {depth > 0 && <Depth opacity={depth} />}
+      {overlay && browser.overlayOpacity > 0 && <TextureOverlay texture={overlay}
+        opacity={browser.overlayOpacity} blendFunction={BlendFunction.NORMAL} />}
       {pixels > 1 && <Pixelation granularity={pixels} />}
       {scans > 0 && <Scanline opacity={scans} density={0.55} />}
       {dots > 0 && <DotScreen opacity={dots} scale={0.8} />}

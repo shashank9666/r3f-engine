@@ -1,5 +1,7 @@
 #[path = "motion_blur.rs"]
 mod motion_blur;
+#[path = "render_export.rs"]
+mod render_export;
 
 use crate::landscape::LandscapeMesh;
 use crate::{camera::Camera, scene::Shape, stage::Lighting};
@@ -349,15 +351,16 @@ impl Renderer {
         rect: [i32; 4],
         target: Option<glow::Framebuffer>,
     ) {
-        self.paint_impl(gl, view, rect, target, true);
+        let mut motion = self.motion.lock().unwrap_or_else(|e| e.into_inner());
+        self.paint_impl(gl, view, rect, target, Some(&mut motion));
     }
 
     /// Inspector previews share the scene shaders but never mutate viewport motion history.
     pub unsafe fn paint_inspector(&self, gl: &glow::Context, view: &View, rect: [i32; 4], target: Option<glow::Framebuffer>) {
-        self.paint_impl(gl, view, rect, target, false);
+        self.paint_impl(gl, view, rect, target, None);
     }
 
-    unsafe fn paint_impl(&self, gl: &glow::Context, view: &View, rect: [i32; 4], target: Option<glow::Framebuffer>, history: bool) {
+    unsafe fn paint_impl(&self, gl: &glow::Context, view: &View, rect: [i32; 4], target: Option<glow::Framebuffer>, mut motion: Option<&mut motion_blur::MotionBlur>) {
         let [x, y, w, h] = rect;
         if w <= 0 || h <= 0 {
             return;
@@ -387,7 +390,6 @@ impl Renderer {
         } else {
             0
         };
-        let mut motion = history.then(|| self.motion.lock().unwrap_or_else(|e| e.into_inner()));
         let intensity =
             if lit && view.show_post && view.lighting.post.enabled && self.blur_program.is_some() {
                 view.lighting.post.motion_blur

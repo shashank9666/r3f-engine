@@ -12,6 +12,7 @@ use glam::{Vec2, Vec3};
 use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult};
 use std::{path::PathBuf, sync::Arc};
 
+pub(crate) mod files;
 #[derive(Clone, PartialEq)]
 pub struct Snapshot {
     pub scene: Scene,
@@ -37,6 +38,7 @@ pub struct Editor {
     pub snap: Option<f32>,
     pub shading: Shading,
     pub immersive: bool,
+    pub(super) files: files::Workspace,
     pub path: Option<PathBuf>,
     saved: Scene,
     undo: Vec<Snapshot>,
@@ -58,6 +60,13 @@ pub struct Editor {
 
 #[derive(Clone, Copy, Debug)]
 pub enum Action {
+    ExportLevel(bool),
+    RecentLevel(u8),
+    RecentProject(u8),
+    RecentImport(u8),
+    NewProject,
+    OpenProject,
+    OpenProjectDirectory,
     New,
     Open,
     Sample,
@@ -76,6 +85,13 @@ pub enum Action {
     SaveAs,
     Undo,
     Redo,
+    Cut,
+    Copy,
+    Paste,
+    RestoreHistory(i16),
+    OpenEditPreferences,
+    OpenEditShortcuts,
+    OpenEditProjectSettings,
     Duplicate,
     Delete,
     Add(Shape),
@@ -88,6 +104,7 @@ pub enum Action {
     SaveShotCamera,
     StorePlacementCamera,
     OpenContentDrawer,
+    RunBuild(crate::ui::workspace_menus::BuildJob),
     ImportNativeContent,
     OpenPlacementTool(crate::ui::placement::ToolPage),
     OpenPlacementPanel,
@@ -141,6 +158,7 @@ impl Editor {
             .is_some_and(|land| land.hlod_distance.is_some());
         let grid = !scene.landscape.as_ref().is_some_and(|land| land.pale_basin);
         Self {
+            files: files::Workspace::new(path.as_deref()),
             workspace: Default::default(),
             renderer: Arc::new(renderer),
             saved: scene.clone(),
@@ -190,6 +208,10 @@ impl Editor {
     }
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
+    }
+
+    pub(crate) fn history(&self) -> (&[Snapshot], &[Snapshot]) {
+        (&self.undo, &self.redo)
     }
 
     fn confirm_discard(&self) -> bool {
@@ -263,6 +285,7 @@ impl Editor {
         if let Some(path) = path {
             match self.doc.scene.save(&path) {
                 Ok(()) => {
+                    self.files.level.note(path.clone());
                     self.path = Some(path);
                     self.saved = self.doc.scene.clone();
                 }
@@ -353,6 +376,11 @@ impl Editor {
         self.camera.radius = self.doc.scene.landscape.as_ref().map_or(13., |land| {
             (land.size_m / land.tile_count() as f32 * 1.55).clamp(3., 550.)
         });
+    }
+
+    pub(crate) fn rebuild_landscape_mesh(&mut self) -> Option<Arc<LandscapeMesh>> {
+        self.landscape_cache = None;
+        self.landscape_mesh()
     }
 
     pub fn landscape_mesh(&mut self) -> Option<Arc<LandscapeMesh>> {
@@ -507,7 +535,11 @@ impl Editor {
             }
             OpenPlacementPanel => self.open_placement(),
             OpenContentDrawer => self.content_from_placement(),
+            RunBuild(job) => self.build_report(job),
             OpenPlacementTool(page) => self.open_placement_tool(page),
+            OpenEditPreferences => self.workspace.open_edit_preferences(),
+            OpenEditShortcuts => self.workspace.open_edit_shortcuts(),
+            OpenEditProjectSettings => self.workspace.open_edit_project_settings(),
             _ if self.sim.is_some() => {}
             Save | SaveAs => self.save(matches!(action, SaveAs)),
             SaveBookmark(slot) => {
@@ -541,19 +573,33 @@ impl Editor {
                 }
             }
             ImportNativeContent => {
-                let Some(path) = FileDialog::new().add_filter("R3F Level JSON", &["json"]).pick_file() else { return; };
-                match Scene::load(&path).and_then(|source| crate::content_merge::merge_actors(&self.doc.scene,source)) {
-                    Ok(merged) => {
-                        let before = self.doc.clone();
-                        let first = self.doc.scene.objects.len();
-                        self.doc.scene = merged;
-                        self.doc.selected = Some(first);
-                        self.remember_sheet_edit(before);
-                        self.workspace.log(format!("Imported {} actors.",self.doc.scene.objects.len()-first));
-                    }
-                    Err(message) => error(message),
+                if let Some(path) = FileDialog::new().add_filter("R3F Level JSON", &["json"]).pick_file() {
+                    self.import_actors_path(path);
                 }
             }
+            ExportLevel(selected) => self.export_level(selected),
+            RecentLevel(slot) => {
+                if let Some(path) = self.files.level.get(slot) {
+                    self.open_level_path(path, false);
+                }
+            }
+            RecentProject(slot) => {
+                if let Some(path) = self.files.projects.paths.get(usize::from(slot)).cloned() {
+                    self.open_level_path(path, true);
+                }
+            }
+            RecentImport(slot) => {
+                if let Some(path) = self.files.imports.get(slot) {
+                    self.import_actors_path(path);
+                }
+            }
+            NewProject => self.spawn_project_manager(),
+            OpenProject => {
+                if let Some(folder) = FileDialog::new().set_title("Open R3F project folder").pick_folder() {
+                    self.open_level_path(crate::projects::scene_path(&folder), true);
+                }
+            }
+            OpenProjectDirectory => self.open_project_directory(),
             OpenLevelSequence => self.open_animation_workspace(),
             OpenCameraMove(motion) => self.queue_camera_motion(motion),
             BakeCameraMove(motion) => self.place_on_timeline(motion),
@@ -632,14 +678,7 @@ impl Editor {
                     .add_filter("R3F scene", &["json"])
                     .pick_file()
                 {
-                    match Scene::load(&path) {
-                        Ok(scene) => {
-                            if self.confirm_discard() {
-                                self.load(scene, Some(path));
-                            }
-                        }
-                        Err(e) => error(e),
-                    }
+                    self.open_level_path(path, false);
                 }
             }
             New => {
@@ -668,6 +707,37 @@ impl Editor {
                         },
                         None,
                     );
+                }
+            }
+            RestoreHistory(steps) => {
+                if self.sim.is_none() {
+                    for _ in 0..steps.unsigned_abs() {
+                        self.action(if steps < 0 { Undo } else { Redo });
+                    }
+                }
+            }
+            Cut | Copy => {
+                if self.sim.is_none() {
+                    if let Some(actor) = self
+                        .doc
+                        .selected
+                        .and_then(|i| self.doc.scene.objects.get(i))
+                    {
+                        self.workspace.edit.copy_actor(actor, matches!(action, Cut));
+                        if matches!(action, Cut) {
+                            self.action(Delete);
+                        }
+                    }
+                }
+            }
+            Paste => {
+                if self.sim.is_none() && self.doc.scene.objects.len() < LIMIT {
+                    if let Some(actor) = self.workspace.edit.paste_actor(&self.doc.scene) {
+                        let old = self.doc.clone();
+                        self.doc.selected = Some(self.doc.scene.objects.len());
+                        self.doc.scene.objects.push(actor);
+                        self.remember(old);
+                    }
                 }
             }
             Undo => {
@@ -826,6 +896,9 @@ impl Editor {
         }
         use Action::*;
         ctx.input(|i| {
+            if self.workspace.edit.dialog_open() && !i.modifiers.command {
+                return None;
+            }
             if self.workspace.mesh_inspector.open {
                 if !i.modifiers.command { return None; }
                 return if i.key_pressed(Key::S) {
@@ -881,13 +954,27 @@ impl Editor {
                     }
                 }
             }
+            if self.sim.is_none() {
+                if let Some(action) = crate::ui::edit_clipboard_action(i) {
+                    return Some(action);
+                }
+            }
             if i.modifiers.command {
+                if i.modifiers.alt {
+                    return match () {
+                        _ if i.key_pressed(Key::E) => Some(Action::OpenEditPreferences),
+                        _ if i.key_pressed(Key::K) => Some(Action::OpenEditShortcuts),
+                        _ if i.key_pressed(Key::P) => Some(Action::OpenEditProjectSettings),
+                        _ => None,
+                    };
+                }
                 if i.modifiers.shift && i.key_pressed(Key::T) {
                     return Some(ViewToolbar);
                 }
                 for (key, action) in [
                     (Key::N, New),
                     (Key::O, Open),
+                    (Key::P, OpenContentDrawer),
                     (Key::S, if i.modifiers.shift { SaveAs } else { Save }),
                     (Key::D, Duplicate),
                     (Key::Z, if i.modifiers.shift { Redo } else { Undo }),
@@ -931,6 +1018,23 @@ impl eframe::App for Editor {
             use eframe::icon_data::IconDataExt;
             ctx.request_repaint();
             if ctx.cumulative_pass_nr() == 0 {
+                if std::env::var_os("R3F_CAPTURE_EDIT").is_some() {
+                    let initial = self.doc.clone();
+                    assert!(initial.selected.is_some());
+                    self.action(Action::Copy);
+                    self.action(Action::Paste);
+                    let pasted = self.doc.clone();
+                    assert_eq!(pasted.scene.objects.len(), initial.scene.objects.len() + 1);
+                    self.action(Action::Cut);
+                    assert_eq!(self.doc.scene.objects, initial.scene.objects);
+                    self.action(Action::RestoreHistory(-2));
+                    assert!(self.doc == initial);
+                    self.action(Action::RestoreHistory(1));
+                    assert!(self.doc == pasted);
+                    self.action(Action::Undo);
+                    assert!(self.doc == initial);
+                    self.redo.clear();
+                }
                 if std::env::var_os("R3F_CAPTURE_BLUEPRINT").is_some() {
                     self.capture_blueprint_graph();
                     self.action(Action::Play);
@@ -979,6 +1083,15 @@ impl eframe::App for Editor {
                         _ => {}
                     }
                     self.saved = self.doc.scene.clone();
+                }
+                if std::env::var_os("R3F_CAPTURE_WORKSPACE_MENUS").is_some() {
+                    let before = self.doc.scene.clone();
+                    let original = self.landscape_mesh().expect("Basic Outdoor fixture");
+                    self.action(Action::RunBuild(crate::ui::workspace_menus::BuildJob::Level));
+                    let rebuilt = self.landscape_mesh().expect("Rebuilt landscape");
+                    assert!(!Arc::ptr_eq(&original, &rebuilt));
+                    assert_eq!(self.doc.scene, before);
+                    self.capture_light_mixer();
                 }
                 if std::env::var_os("R3F_CAPTURE_POST_PANEL").is_some() {
                     self.workspace.capture_post_tab();
@@ -1115,7 +1228,7 @@ impl eframe::App for Editor {
         } else {
             self.shortcut(ctx)
         };
-        if !ctx.wants_keyboard_input() && !navigating_shot {
+        if !ctx.wants_keyboard_input() && !navigating_shot && !self.workspace.edit.dialog_open() {
             self.workspace.shortcuts(ctx, &mut action);
         }
         let before = self.doc.clone();

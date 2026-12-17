@@ -1,40 +1,44 @@
-import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { createRoot } from "react-dom/client";
 import { Canvas, useThree } from "@react-three/fiber";
 import { Physics, RigidBody, BallCollider, CuboidCollider, ConvexHullCollider } from "@react-three/rapier";
-import { BufferGeometry, Float32BufferAttribute, Color, MathUtils, Vector3 } from "three";
+import { BufferGeometry, Float32BufferAttribute, Color, MathUtils, Vector3, SRGBColorSpace, TextureLoader, type Texture, type Mesh, type HemisphereLight, type DirectionalLight } from "three";
+import { OutdoorSky, StudioShadows, previewSun } from "./DreiEnvironment";
+import { inspectLocalGlb, releaseLocalGlb, LocalGlbModel, ModelBoundary } from "./LocalGlbModel";
 import { DreiViewport } from "./DreiViewport";
 import { ScenePostEffects, defaultBrowserEffects, type BrowserEffects } from "./PostEffects";
 import { Select, Selection } from "@react-three/postprocessing";
-import { LUTCubeLoader, type LookupTexture } from "postprocessing";
+import { parsePreviewLut, type PreviewLut } from "./PreviewLut";
 import { PostPanel, type PostOverrides } from "./PostPanel";
 import example from "../../scenes/drop-yard.json";
 import { materialSurface, schema, type SceneObject, type Scene } from "./scene";
 import "./style.css";
 
-function StageLight({ settings }: { settings: Scene["lighting"] }) {
+function StageLight({ settings, skyActive, hemi, beam, rays, setSun }: {
+  settings: Scene["lighting"]; skyActive: boolean; hemi: RefObject<HemisphereLight | null>;
+  beam: RefObject<DirectionalLight | null>; rays: boolean; setSun: (sun:Mesh|null)=>void;
+}) {
   const { gl } = useThree();
   const brightness = settings?.sky_brightness ?? 1;
   const ev = settings?.exposure_ev ?? 0;
-  const baseSun = new Vector3(-0.56, 0.86, 0.35).normalize();
-  const az = settings?.sun_azimuth === undefined
-    ? Math.atan2(baseSun.x, baseSun.z) : MathUtils.degToRad(settings.sun_azimuth);
-  const el = settings?.sun_elevation === undefined
-    ? Math.asin(baseSun.y) : MathUtils.degToRad(settings.sun_elevation);
-  const sun = new Vector3(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el)).multiplyScalar(16);
+  const sun = previewSun(settings).multiplyScalar(16);
   // Match the native Y-up sun direction; the browser's material/sky model remains independent.
   const background = new Color("#576f86").multiplyScalar(brightness);
   useEffect(() => { gl.toneMappingExposure = 2 ** ev; }, [gl, ev]);
   return <>
     <color attach="background" args={[background]} />
-    <fog attach="fog" args={[background, 23, 65]} />
-    <hemisphereLight args={["#e0eeff", "#787680", 1.75 * brightness]} />
-    <directionalLight
+    <fog attach="fog" args={[background, skyActive ? 55 : 23, skyActive ? 145 : 65]} />
+    <hemisphereLight ref={hemi} args={["#e0eeff", "#787680", 1.75 * brightness]} />
+    <directionalLight ref={beam}
       position={sun} intensity={sun.y > 0 ? 2.45 : 0} color="#fff3dd" castShadow={sun.y > 0}
       shadow-mapSize={[2048, 2048]} shadow-bias={-0.0002} shadow-normalBias={0.015}
       shadow-camera-left={-12} shadow-camera-right={12}
       shadow-camera-top={12} shadow-camera-bottom={-12}
     />
+    {rays && sun.y > 0 && <mesh ref={setSun} position={sun.clone().multiplyScalar(3.75)}>
+      <sphereGeometry args={[0.85, 24, 16]} />
+      <meshBasicMaterial color="#fff1bc" toneMapped={false} depthWrite={false} transparent fog={false} />
+    </mesh>}
   </>;
 }
 
@@ -132,37 +136,81 @@ function Preview() {
   const [revision, reload] = useState(0);
   const [camera, home] = useState(0);
   const [playing, play] = useState(false);
+  const [environment, setEnvironment] = useState<"scene" | "off" | "sky" | "clouds" | "studio">("scene");
+  const outdoor = environment === "sky" || environment === "clouds"
+    || (environment === "scene" && scene.lighting?.cloud_cover !== undefined);
+  const clouds = environment !== "sky";
+  const studio = environment === "studio" && !playing;
   const [error, showError] = useState("");
   const input = useRef<HTMLInputElement>(null);
+  const modelInput = useRef<HTMLInputElement>(null);
+  const [model, setModel] = useState<{url: string; name: string} | null>(null);
+  const [clips, setClips] = useState<string[]>([]);
+  const [clip, setClip] = useState(0);
+  const modelGeneration = useRef(0);
+  useEffect(() => () => { if (model) releaseLocalGlb(model.url); }, [model]);
   const [openPost, setOpenPost] = useState(false);
   const [overrides, setOverrides] = useState<PostOverrides>({});
   const [browser, setBrowser] = useState<BrowserEffects>(defaultBrowserEffects);
   const [outlined, setOutlined] = useState(-1);
   const [pulse, setPulse] = useState(0);
-  const [lut, setLut] = useState<LookupTexture | null>(null);
+  const [lut, setLut] = useState<PreviewLut | null>(null);
   const [lutName, setLutName] = useState("");
   const lutRequest = useRef(0);
-  useEffect(() => () => { lut?.dispose(); }, [lut]);
+  const [overlay, setOverlay] = useState<Texture | null>(null);
+  const [overlayName, setOverlayName] = useState("");
+  const overlayRequest = useRef(0);
+  const [sun, setSun] = useState<Mesh | null>(null);
+  const hemi = useRef<HemisphereLight>(null);
+  const beam = useRef<DirectionalLight>(null);
+  const lights = useMemo(() => [hemi, beam], []);
+  useEffect(() => () => { overlay?.dispose(); }, [overlay]);
+  useEffect(() => () => { lut?.texture.dispose(); }, [lut]);
   const post = Object.keys(overrides).length ? { ...scene.lighting?.post, ...overrides } : scene.lighting?.post;
   const previewLighting = post === scene.lighting?.post ? scene.lighting : { ...scene.lighting, post };
 
   function resetPost() {
     setOverrides({}); setBrowser(defaultBrowserEffects); setOutlined(-1); setPulse(0);
     lutRequest.current++; setLut(null); setLutName("");
+    clearOverlay();
   }
 
   async function openLut(file: File) {
     const request = ++lutRequest.current;
     try {
       if (file.size > 10 * 1024 * 1024) throw Error("Choose a LUT file no larger than 10 MiB.");
-      const source = await file.text();
-      const edge = Number(/^\s*LUT_3D_SIZE[ \t]+(\d+)[ \t]*(?:\r?$)/m.exec(source)?.[1]);
-      if (!Number.isInteger(edge) || edge < 2 || edge > 64) throw Error("Choose a 3D .cube LUT with 2–64 entries per axis.");
-      const lookup = new LUTCubeLoader().parse(source);
-      if (request !== lutRequest.current) { lookup.dispose(); return; }
+      const lookup = parsePreviewLut(await file.text());
+      if (request !== lutRequest.current) { lookup.texture.dispose(); return; }
       setLut(lookup); setLutName(file.name); showError("");
     } catch (e) {
       if (request === lutRequest.current) showError(e instanceof Error ? e.message : "Invalid CUBE LUT.");
+    }
+  }
+
+  function clearOverlay() {
+    overlayRequest.current++; setOverlay(null); setOverlayName("");
+  }
+
+  async function openOverlay(file: File) {
+    if (!["image/png", "image/jpeg", "image/webp"].includes(file.type) || file.size > 10 * 1024 * 1024) {
+      showError("Choose a PNG, JPEG or WebP image no larger than 10 MiB.");
+      return;
+    }
+    const request = ++overlayRequest.current;
+    const url = URL.createObjectURL(file);
+    try {
+      const image = await new TextureLoader().loadAsync(url);
+      if (request !== overlayRequest.current) { image.dispose(); return; }
+      if (Math.max(image.image.width, image.image.height) > 4096) {
+        image.dispose();
+        throw Error("Choose an overlay no larger than 4096 pixels per side.");
+      }
+      image.colorSpace = SRGBColorSpace;
+      setOverlay(image); setOverlayName(file.name); showError("");
+    } catch (e) {
+      if (request === overlayRequest.current) showError(e instanceof Error ? e.message : "Could not load the overlay image.");
+    } finally {
+      URL.revokeObjectURL(url);
     }
   }
 
@@ -171,21 +219,41 @@ function Preview() {
     reload((n) => n + 1);
   }
 
+  function closeModel() {
+    modelGeneration.current++;
+    setModel(null);
+    setClips([]);
+    setClip(0);
+    stop();
+    home(n => n + 1);
+  }
+
   async function open(file: File) {
+    const request = ++modelGeneration.current;
     try {
+      if (/\.glb$/i.test(file.name)) {
+        const url = await inspectLocalGlb(file);
+        if (modelGeneration.current !== request) { releaseLocalGlb(url); return; }
+        setModel({url, name: file.name}); setClips([]); setClip(0);
+        stop(); home(n => n + 1); showError("");
+        return;
+      }
       if (file.size > 1024 * 1024) throw Error("Scene files must be 1 MiB or smaller.");
       const parsed = schema.safeParse(JSON.parse(await file.text()));
       if (!parsed.success) {
         const issue = parsed.error.issues[0];
         throw Error(issue.path.join(".") + " · " + issue.message);
       }
+      if (modelGeneration.current !== request) return;
+      closeModel();
       setScene(parsed.data);
+      setEnvironment("scene");
       resetPost();
       stop();
       home((n) => n + 1);
       showError("");
     } catch (e) {
-      showError(e instanceof Error ? e.message : "Could not read this scene.");
+      if (modelGeneration.current === request) showError(e instanceof Error ? e.message : "Could not open this file.");
     }
   }
 
@@ -207,7 +275,7 @@ function Preview() {
           </svg>
           R3F <span>ENGINE</span>
         </div>
-        <strong>{scene.name}</strong>
+        <strong>{model?.name ?? scene.name}</strong>
         {(scene.blueprints || scene.objects.some((o) => o.volume && o.volume.kind !== "blocking")) && <small>Blueprints and volume effects run in the native editor only.</small>}
         <nav>
           <input type="file" ref={input} hidden accept=".json" onChange={(event) => {
@@ -216,10 +284,26 @@ function Preview() {
             event.currentTarget.value = "";
           }} />
           <button onClick={() => input.current?.click()}>Open scene</button>
+          <input type="file" ref={modelInput} aria-label="Local GLB file" hidden accept=".glb" onChange={event => {
+            const file = event.currentTarget.files?.[0];
+            if (file) void open(file);
+            event.currentTarget.value = "";
+          }} />
+          <button onClick={() => modelInput.current?.click()}>Open GLB</button>
+          {model && <button onClick={closeModel}>Close GLB</button>}
           <button onClick={() => home((n) => n + 1)}>Home</button>
           <button onClick={() => setOpenPost(!openPost)} aria-expanded={openPost}>Post Effects</button>
           <button className="play" onClick={() => play(!playing)}>{playing ? "Pause" : "Play"}</button>
           <button onClick={stop}>Stop</button>
+          <select aria-label="Viewport environment" value={environment}
+            title="Viewport environment. Studio shadows accumulate while paused."
+            onChange={e => setEnvironment(e.currentTarget.value as typeof environment)}>
+            <option value="scene">Scene environment</option>
+            <option value="off">Plain background</option>
+            <option value="sky">Drei Sky</option>
+            <option value="clouds">Drei Sky + Clouds</option>
+            <option value="studio">Drei Studio Shadows</option>
+          </select>
         </nav>
       </header>
       {error && <aside role="alert">{error} <button onClick={() => showError("")}>Dismiss</button></aside>}
@@ -227,29 +311,43 @@ function Preview() {
         {openPost && <PostPanel scene={scene} post={post} setPost={patch => setOverrides(prev => ({...prev, ...patch}))}
           browser={browser} setBrowser={setBrowser} outlined={outlined} setOutlined={setOutlined}
           lutName={lutName} openLut={file => void openLut(file)} clearLut={() => { lutRequest.current++; setLut(null); setLutName(""); }}
+          actorChoices={!model} overlayName={overlayName} openOverlay={file => void openOverlay(file)} clearOverlay={clearOverlay}
           wave={() => setPulse(n => n + 1)} reset={resetPost} />}
         <Canvas shadows dpr={[1, 1.5]} camera={{ near: 0.03, far: 3000 }}>
-          <StageLight settings={scene.lighting} />
-          <DreiViewport reset={camera} shot={scene.shot_camera} />
-          <Selection enabled={browser.outline && post?.enabled !== false}>
+          <StageLight settings={scene.lighting} skyActive={outdoor} hemi={hemi} beam={beam}
+            rays={browser.godRays && post?.enabled !== false} setSun={setSun} />
+          {outdoor && <OutdoorSky settings={scene.lighting} withClouds={clouds} />}
+          <DreiViewport reset={camera} shot={model ? undefined : scene.shot_camera} />
+          <Selection enabled={!model && (browser.outline || browser.selectiveBloom) && post?.enabled !== false}>
           <Suspense fallback={null}>
-            <Physics key={revision} paused={!playing} timeStep={1 / 60} gravity={[0, scene.gravity_y ?? -9.81, 0]}>
+            {model ? <ModelBoundary key={model.url} report={showError}>
+              <LocalGlbModel url={model.url} clip={clip} playing={playing} revision={revision} publish={setClips} />
+            </ModelBoundary> : <Physics key={revision} paused={!playing} timeStep={1 / 60} gravity={[0, scene.gravity_y ?? -9.81, 0]}>
               {scene.objects.map((o, index) => <Select key={index} enabled={index === outlined}>
                 <Body object={o} />
               </Select>)}
-            </Physics>
+            </Physics>}
           </Suspense>
           <Suspense fallback={null}>
             <ScenePostEffects lighting={previewLighting} displayTone={!!scene.lighting}
-              browser={browser} lut={lut} pulse={pulse} />
+              browser={model ? {...browser, outline:false, selectiveBloom:false} : browser} lut={lut} overlay={overlay} sun={sun} lights={lights}
+              hasSelection={!model && outlined >= 0} pulse={pulse} />
           </Suspense>
           </Selection>
+          {studio && !model && <StudioShadows key={revision} scene={scene} />}
         </Canvas>
       </section>
       <footer>
         <b>{playing ? "Playing" : "Preview"} · {scene.objects.length} objects</b>
         <span>Drag to orbit · Right drag to pan · Scroll to zoom</span>
-        <span>Drop a scene JSON here</span>
+        {model
+          ? <label> {clips.length ? "Animation clip " : "No animation clips"}
+            {!!clips.length && <select aria-label="Animation clip" value={clip}
+              onChange={e => setClip(Number(e.currentTarget.value))}>
+              {clips.map((name, index) => <option key={index} value={index}>{name}</option>)}
+            </select>}
+          </label>
+          : <span>Drop a scene JSON or GLB here</span>}
       </footer>
     </main>
   );

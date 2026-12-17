@@ -22,7 +22,8 @@ mod viewport;
 mod volumes;
 
 fn main() {
-    let startup = std::env::args_os().len() == 1 && std::env::var_os("R3F_CAPTURE").is_none();
+    let new_project = std::env::args_os().nth(1).is_some_and(|arg| arg == "--new-project");
+    let startup = new_project || (std::env::args_os().len() == 1 && std::env::var_os("R3F_CAPTURE").is_none());
     let options = eframe::NativeOptions {
         centered: startup,
         viewport: eframe::egui::ViewportBuilder::default()
@@ -83,6 +84,7 @@ fn main() {
             if startup {
                 return Ok(Box::new(Startup {
                     gl: gl.clone(),
+                    new_project,
                     stage: StartupStage::Splash(false),
                 }));
             }
@@ -148,6 +150,7 @@ fn main() {
 }
 
 struct Startup {
+    new_project: bool,
     gl: std::sync::Arc<eframe::glow::Context>,
     stage: StartupStage,
 }
@@ -212,7 +215,11 @@ impl eframe::App for Startup {
                         std::mem::replace(&mut self.stage, next)
                     {
                         self.stage =
-                            StartupStage::Manager(renderer, Box::new(projects::Manager::new()));
+                            StartupStage::Manager(renderer, Box::new(if self.new_project {
+                                projects::Manager::new_project()
+                            } else {
+                                projects::Manager::new()
+                            }));
                     }
                 } else {
                     *shown = true;

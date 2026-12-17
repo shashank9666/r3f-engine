@@ -1,13 +1,18 @@
 mod bars;
+mod render_menu;
 mod blueprints;
 mod dock;
+mod edit;
+pub(crate) use edit::clipboard_action as edit_clipboard_action;
 mod dope_sheet;
+mod files;
 mod fracture;
 mod icons;
 mod modes;
 mod materials;
 pub(crate) mod placement;
 mod trays;
+pub(crate) mod workspace_menus;
 mod static_mesh;
 
 use crate::{
@@ -58,8 +63,11 @@ enum Tray {
 }
 
 pub struct Workspace {
+    render_queue: render_menu::Queue,
     pub tool: Tool,
+    pub(crate) edit: edit::Workspace,
     placement: bool,
+    light_mixer: bool,
     camera_move: Option<placement::CameraMove>,
     pub(crate) mesh_inspector: static_mesh::MeshInspector,
     pub hidden: HashSet<usize>,
@@ -97,7 +105,10 @@ impl Default for Workspace {
     fn default() -> Self {
         Self {
             tool: Tool::Move,
+            render_queue: Default::default(),
+            edit: Default::default(),
             placement: false,
+            light_mixer: false,
             camera_move: None,
             mesh_inspector: Default::default(),
             hidden: HashSet::new(),
@@ -144,6 +155,7 @@ impl Workspace {
 
     pub fn reset_scene(&mut self) {
         self.material_editor = Default::default();
+        self.edit = Default::default();
         self.mode = modes::Mode::Selection;
         self.fracture = Default::default();
         self.blueprints = Default::default();
@@ -409,10 +421,15 @@ fn search(ui: &mut Ui, query: &mut String, width: f32) {
 
 impl Editor {
     pub fn panels(&mut self, ctx: &Context, action: &mut Option<Action>) {
+        self.render_queue_tick(ctx);
         self.window_chrome(ctx, action);
+        self.edit_dialog(ctx, action);
         self.blueprint_dialog(ctx);
         self.material_window(ctx);
-        if !self.immersive { self.placement_windows(ctx, action); }
+        if !self.immersive {
+            self.placement_windows(ctx, action);
+            self.mixer_window(ctx);
+        }
         if self.mesh_inspector_panel(ctx, action) {
             bars::window_resize(ctx);
             return;

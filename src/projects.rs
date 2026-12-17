@@ -120,8 +120,8 @@ fn validated_path(raw: &Path) -> Result<PathBuf, String> {
 }
 
 #[derive(Default, Serialize, Deserialize)]
-struct Recent {
-    paths: Vec<PathBuf>,
+pub(crate) struct Recent {
+    pub(crate) paths: Vec<PathBuf>,
 }
 
 impl Recent {
@@ -141,7 +141,7 @@ impl Recent {
         )
     }
 
-    fn load() -> Self {
+    pub(crate) fn load() -> Self {
         Self::path()
             .and_then(|path| {
                 (std::fs::metadata(&path).ok()?.len() <= 256 * 1024)
@@ -152,7 +152,7 @@ impl Recent {
             .unwrap_or_default()
     }
 
-    fn note(&mut self, path: PathBuf) {
+    pub(crate) fn note(&mut self, path: PathBuf) {
         self.paths.retain(|p| p != &path);
         self.paths.insert(0, path);
         self.paths.truncate(24);
@@ -240,6 +240,10 @@ impl Manager {
             selected: None,
             error: None,
         }
+    }
+
+    pub(crate) fn new_project() -> Self {
+        Self { create: true, ..Self::new() }
     }
 
     pub(crate) fn show(&mut self, ctx: &egui::Context) -> Option<PathBuf> {

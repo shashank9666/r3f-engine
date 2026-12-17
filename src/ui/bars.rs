@@ -105,99 +105,9 @@ impl Editor {
         let picked = self.doc.selected.is_some();
         menu::bar(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 10.;
-            ui.menu_button("File", |ui| {
-                item(ui, q, "New Level       Ctrl+N", New, edit);
-                item(ui, q, "Open Level     Ctrl+O", Open, edit);
-                item(ui, q, "Open Drop Yard", Sample, edit);
-                item(ui, q, "Open Motion Lab", MotionLab, edit);
-                item(ui, q, "Open Landscape Lab", LandscapeLab, edit);
-                item(ui, q, "Open Animation Lab", AnimationLab, edit);
-                ui.separator();
-                item(ui, q, "Save Level      Ctrl+S", Save, edit);
-                item(ui, q, "Save Level As...", SaveAs, edit);
-                ui.separator();
-                if ui.button("Exit").clicked() {
-                    ui.ctx().send_viewport_cmd(ViewportCommand::Close);
-                    ui.close_menu();
-                }
-            });
-            ui.menu_button("Edit", |ui| {
-                item(ui, q, "Undo     Ctrl+Z", Undo, edit && self.can_undo());
-                item(ui, q, "Redo     Ctrl+Y", Redo, edit && self.can_redo());
-                ui.separator();
-                item(
-                    ui,
-                    q,
-                    "Duplicate     Ctrl+D",
-                    Duplicate,
-                    edit && picked && self.doc.scene.objects.len() < LIMIT,
-                );
-                item(ui, q, "Delete           Del", Delete, edit && picked);
-            });
-            ui.menu_button("Window", |ui| {
-                if ui.add_enabled(self.doc.selected.is_some_and(|i| self.doc.scene.objects[i].volume.is_none()) && self.sim.is_none(), Button::new("Material Graph…")).clicked() {
-                    *q = Some(Action::OpenMaterial);
-                    ui.close_menu();
-                }
-                ui.checkbox(&mut self.workspace.show_dock, "Right dock");
-                if ui
-                    .checkbox(&mut self.workspace.show_tree, "Outliner")
-                    .changed()
-                {
-                    self.workspace.show_dock = true;
-                }
-                if ui
-                    .checkbox(&mut self.workspace.show_details, "Details")
-                    .changed()
-                {
-                    self.workspace.show_dock = true;
-                }
-                if ui
-                    .selectable_label(
-                        self.workspace.show_dock
-                            && self.workspace.show_details
-                            && self.workspace.post_tab,
-                        "Post Processing",
-                    )
-                    .clicked()
-                {
-                    self.workspace.show_dock = true;
-                    self.workspace.show_details = true;
-                    self.workspace.world = false;
-                    self.workspace.post_tab = true;
-                    ui.close_menu();
-                }
-                for (t, name) in [
-                    (Tray::Content, "Content Drawer"),
-                    (Tray::Log, "Output Log"),
-                    (Tray::Diagnostics, "Diagnostics"),
-                ] {
-                    if ui
-                        .selectable_label(self.workspace.tray == t, name)
-                        .clicked()
-                    {
-                        self.workspace.toggle(t);
-                        ui.close_menu();
-                    }
-                }
-                ui.checkbox(&mut self.timeline_open, "Sequencer");
-                if ui
-                    .selectable_label(
-                        self.workspace.show_view_toolbar,
-                        "Show Viewport Toolbar    Ctrl+Shift+T",
-                    )
-                    .clicked()
-                {
-                    *q = Some(ViewToolbar);
-                }
-                if ui
-                    .selectable_label(self.workspace.game_view, "Game View")
-                    .clicked()
-                {
-                    *q = Some(GameView);
-                }
-                item(ui, q, "Immersive     F11", Immersive, true);
-            });
+            ui.menu_button("File", |ui| self.file_menu(ui, q));
+            ui.menu_button("Edit", |ui| self.edit_menu(ui, q));
+            ui.menu_button("Window", |ui| self.window_menu(ui, q));
             ui.menu_button("Tools", |ui| {
                 self.add_menu(ui, q);
                 if ui.button("Landscape & Foliage").clicked() {
@@ -269,22 +179,10 @@ impl Editor {
                     }
                 }
             });
-            ui.menu_button("Build", |ui| {
-                if ui.button("Validate Level").clicked() {
-                    self.workspace.log(
-                        self.doc
-                            .scene
-                            .validate()
-                            .map_or_else(|e| e, |_| "Level validation passed".to_owned()),
-                    );
-                    self.workspace.tray = Tray::Log;
-                    ui.close_menu();
-                }
-                item(ui, q, "Run simulation", Play, edit);
-            });
+            ui.menu_button("Build", |ui| self.build_menu(ui, q));
             ui.menu_button("Platforms", |ui| {
                 ui.label("Windows 64-bit");
-                item(ui, q, "Save JSON for Web Preview", SaveAs, edit);
+                item(ui, q, "Export Scene JSON for Web Preview", ExportLevel(false), edit);
             });
             ui.menu_button("Select", |ui| {
                 if ui.button("Deselect All").clicked() {
@@ -496,6 +394,7 @@ impl Editor {
         );
         popup(ui, add, |ui| self.add_menu(ui, q));
         self.blueprint_toolbar(ui);
+        self.render_toolbar(ui);
         let tree =
             control(ui, Icon::Tree, "", 34., TEXT, PANEL).on_hover_text("Outliner and layers");
         glyph(

@@ -25,5 +25,5 @@ The browser uses [React Three Postprocessing](https://react-postprocessing.docs.
 | --- | --- |
 | ASCII, Glitch, Screen Grid, SMAA, Shock Wave, additional Bokeh modes, selection Outline, 3D LUT | Browser preview only. |
 | Vignette, Tone Mapping, Brightness/Contrast, Hue/Saturation, FXAA, Bloom, DoF, SSAO, Noise, Chromatic Aberration, Lens Distortion, Color Average, Sepia, Gamma, Color Depth, Pixelation, Scanline, Dot Screen, Tilt Shift, Depth | Browser and native controls; algorithms and option ranges can differ. |
-| God Rays, Selective Bloom, Texture overlays, 1D LUTs | Not implemented in this build. |
+| God Rays, Selective Bloom, Texture overlays, 1D LUTs | Browser only. God Rays use the staged sun. Selective Bloom uses the selected scene actor. Texture overlays use a local image. 1D `.cube` LUTs support a single curve applied equally to R/G/B. |
 | Native lens flares, temporal AA, auto exposure, per-object motion vectors | Not implemented in this build. |
