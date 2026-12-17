@@ -6,6 +6,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 const SCENE_FILE: &str = "scene.json";
+const DEFAULT_PROJECT_NAME: &str = "My Project";
+const DEFAULT_PROJECTS_FOLDER: &str = "R3F Projects";
 const ACCENT: Color32 = Color32::from_rgb(52, 129, 215);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +27,21 @@ impl Template {
             }
         }
     }
+}
+
+fn create_from_launcher(
+    parent: &Path,
+    default_root: &Path,
+    name: &str,
+    template: Template,
+) -> Result<PathBuf, String> {
+    if parent == default_root && !parent.exists() {
+        // The default root is created lazily; never invent a custom location.
+        std::fs::create_dir(parent)
+            .or_else(|err| if parent.is_dir() { Ok(()) } else { Err(err) })
+            .map_err(|err| format!("Could not create the R3F Projects folder: {err}"))?;
+    }
+    create_project(parent, name, template)
 }
 
 fn create_project(parent: &Path, name: &str, template: Template) -> Result<PathBuf, String> {
@@ -195,6 +212,7 @@ pub(crate) struct Manager {
     create: bool,
     name: String,
     parent: String,
+    default_root: PathBuf,
     template: Template,
     filter: String,
     open_path: String,
@@ -209,11 +227,13 @@ impl Manager {
             .filter(|p| p.is_dir())
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_default();
+        let default_root = parent.join(DEFAULT_PROJECTS_FOLDER);
         Self {
             recent: Recent::load(),
             create: false,
-            name: String::new(),
-            parent: parent.display().to_string(),
+            name: DEFAULT_PROJECT_NAME.into(),
+            parent: default_root.to_string_lossy().into_owned(),
+            default_root,
             template: Template::Basic,
             filter: String::new(),
             open_path: String::new(),
@@ -321,7 +341,10 @@ impl Manager {
                     });
                     ui.add_space(17.);
                     ui.label("Project name");
-                    ui.add(egui::TextEdit::singleline(&mut self.name).hint_text("My Project"));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.name)
+                            .hint_text("Enter a project name"),
+                    );
                     ui.label("Project location");
                     ui.horizontal(|ui| {
                         ui.add(
@@ -345,8 +368,9 @@ impl Manager {
                         )
                         .clicked()
                     {
-                        match create_project(
+                        match create_from_launcher(
                             Path::new(self.parent.trim()),
+                            &self.default_root,
                             &self.name,
                             self.template,
                         ) {
@@ -464,6 +488,26 @@ impl Manager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn launcher_prefills_the_default_name_and_root_and_creates_on_first_use() {
+        let manager = Manager::new();
+        assert_eq!(manager.name, "My Project");
+        assert_eq!(
+            Path::new(&manager.parent).file_name().unwrap(),
+            "R3F Projects"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(DEFAULT_PROJECTS_FOLDER);
+        assert!(!root.exists());
+        let scene = create_from_launcher(&root, &root, &manager.name, manager.template).unwrap();
+        assert_eq!(scene, root.join(DEFAULT_PROJECT_NAME).join(SCENE_FILE));
+        assert_eq!(Scene::load(&scene).unwrap().name, "My Project");
+        let custom = dir.path().join("not-created");
+        assert!(create_from_launcher(&custom, &root, &manager.name, Template::Basic).is_err());
+        assert!(!custom.exists());
+        assert!(create_from_launcher(&root, &root, &manager.name, Template::Basic).is_err());
+    }
+
     #[test]
     fn blank_project_can_reopen_and_creation_never_overwrites() {
         let dir = tempfile::tempdir().unwrap();
