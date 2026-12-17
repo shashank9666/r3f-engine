@@ -1,4 +1,4 @@
-import { AccumulativeShadows, Cloud, Clouds, RandomizedLight, Sky } from "@react-three/drei";
+import { AccumulativeShadows, Cloud, Clouds, ContactShadows, RandomizedLight, Sky } from "@react-three/drei";
 import { Suspense, useMemo } from "react";
 import { MathUtils, MeshBasicMaterial, Vector3 } from "three";
 import type { Scene } from "./scene";
@@ -52,6 +52,18 @@ export function OutdoorSky({ settings, withClouds }: { settings: Scene["lighting
       </Clouds>
     </Suspense>}
   </>;
+}
+
+/** Planar studio contact only: not per-light contact shadows on arbitrary meshes. */
+export function GroundContactShadows({ scene }: { scene: Scene }) {
+  const floor = scene.objects.find(o => !o.dynamic && !o.volume && o.shape === "box"
+    && o.size[0] >= 4 && o.size[2] >= 4 && o.rotation.every(r => r === 0));
+  if (!floor) return null;
+  const [x, y, z] = floor.position;
+  return <ContactShadows position={[x, y + floor.size[1] * .5 + .015, z]}
+    width={floor.size[0]} height={floor.size[2]} scale={1}
+    far={1.65} resolution={256} blur={1.8} color="#101721" opacity={0.66}
+    frames={2} smooth={false} />;
 }
 
 export function StudioShadows({ scene }: { scene: Scene }) {

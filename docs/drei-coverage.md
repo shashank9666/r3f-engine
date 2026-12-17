@@ -6,7 +6,7 @@ Use one fitting helper per job, keep diagnostics and presentation effects opt-in
 
 ## Used by this build
 
-The browser preview mounts Drei **OrbitControls** for camera navigation, **Grid** for viewport guides, and **GizmoHelper + GizmoViewport** for the clickable orientation control. It still uses Rapier for physics and the React postprocessing composer for image effects, rather than mounting an overlapping Drei Effects composer. Optional browser staging uses Sky, Cloud/Clouds, AccumulativeShadows, and RandomizedLight. Open GLB uses useGLTF and useAnimations for self-contained browser model preview. Other pages below are tracked as references, not mounted in the preview by default.
+The browser preview mounts Drei **OrbitControls** for camera navigation, **Grid** for viewport guides, and **GizmoHelper + GizmoViewport** for the clickable orientation control. It still uses Rapier for physics and the React postprocessing composer for image effects, rather than mounting an overlapping Drei Effects composer. Optional browser staging uses Sky, Cloud/Clouds, AccumulativeShadows, and RandomizedLight. Open GLB uses useGLTF and useAnimations for self-contained browser model preview. Paused GLBs can opt out of the default cached shadow maps powered by BakeShadows; animation resumes live updates. Camera movement does not rebake the map. This caches depth in memory, not baked lighting. **Drei Floor Contact Shadows** is a separate two-frame planar contact mode for scenes with a flat authored floor; it is not offered for arbitrary GLBs. Other pages below are tracked as references, not mounted in the preview by default.
 
 ## getting-started
 

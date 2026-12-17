@@ -1,15 +1,16 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { createRoot } from "react-dom/client";
 import { Canvas, useThree } from "@react-three/fiber";
+import { BakeShadows } from "@react-three/drei";
 import { Physics, RigidBody, BallCollider, CuboidCollider, ConvexHullCollider } from "@react-three/rapier";
 import { BufferGeometry, Float32BufferAttribute, Color, MathUtils, Vector3, SRGBColorSpace, TextureLoader, type Texture, type Mesh, type HemisphereLight, type DirectionalLight } from "three";
-import { OutdoorSky, StudioShadows, previewSun } from "./DreiEnvironment";
+import { OutdoorSky, StudioShadows, GroundContactShadows, previewSun } from "./DreiEnvironment";
 import { inspectLocalGlb, releaseLocalGlb, LocalGlbModel, ModelBoundary } from "./LocalGlbModel";
 import { DreiViewport } from "./DreiViewport";
 import { ScenePostEffects, defaultBrowserEffects, type BrowserEffects } from "./PostEffects";
 import { Select, Selection } from "@react-three/postprocessing";
 import { parsePreviewLut, type PreviewLut } from "./PreviewLut";
-import { PostPanel, type PostOverrides } from "./PostPanel";
+import { PostPanel, type DisplayOverrides, type PostOverrides } from "./PostPanel";
 import example from "../../scenes/drop-yard.json";
 import { materialSurface, schema, type SceneObject, type Scene } from "./scene";
 import "./style.css";
@@ -139,7 +140,7 @@ function Preview() {
   const [camera, home] = useState(0);
   const [playing, play] = useState(false);
   const [vfxLab, setVfxLab] = useState(false);
-  const [environment, setEnvironment] = useState<"scene" | "off" | "sky" | "clouds" | "studio">("scene");
+  const [environment, setEnvironment] = useState<"scene" | "off" | "sky" | "clouds" | "studio" | "contact">("scene");
   const outdoor = environment === "sky" || environment === "clouds"
     || (environment === "scene" && scene.lighting?.cloud_cover !== undefined);
   const clouds = environment !== "sky";
@@ -148,11 +149,15 @@ function Preview() {
   const input = useRef<HTMLInputElement>(null);
   const modelInput = useRef<HTMLInputElement>(null);
   const [model, setModel] = useState<{url: string; name: string} | null>(null);
+  const [shadowMode, setShadowMode] = useState<"live" | "cached" | "off">("cached");
   const [clips, setClips] = useState<string[]>([]);
   const [clip, setClip] = useState(0);
   const modelGeneration = useRef(0);
   useEffect(() => () => { if (model) releaseLocalGlb(model.url); }, [model]);
   const [openPost, setOpenPost] = useState(false);
+  const [display, setDisplay] = useState<DisplayOverrides>({});
+  const [renderScale, setRenderScale] = useState(0);
+  const contactShadows = environment === "contact" && !model && !playing && !vfxLab;
   const [overrides, setOverrides] = useState<PostOverrides>({});
   const [browser, setBrowser] = useState<BrowserEffects>(defaultBrowserEffects);
   const [outlined, setOutlined] = useState(-1);
@@ -170,10 +175,12 @@ function Preview() {
   useEffect(() => () => { overlay?.dispose(); }, [overlay]);
   useEffect(() => () => { lut?.texture.dispose(); }, [lut]);
   const post = Object.keys(overrides).length ? { ...scene.lighting?.post, ...overrides } : scene.lighting?.post;
-  const previewLighting = post === scene.lighting?.post ? scene.lighting : { ...scene.lighting, post };
+  const hasDisplayOverride = Object.keys(display).length > 0;
+  const previewLighting = useMemo(() => !hasDisplayOverride && post === scene.lighting?.post
+    ? scene.lighting : { ...scene.lighting, ...display, post }, [display, hasDisplayOverride, post, scene.lighting]);
 
   function resetPost() {
-    setOverrides({}); setBrowser(defaultBrowserEffects); setOutlined(-1); setPulse(0);
+    setOverrides({}); setDisplay({}); setBrowser(defaultBrowserEffects); setOutlined(-1); setPulse(0);
     lutRequest.current++; setLut(null); setLutName("");
     clearOverlay();
   }
@@ -294,7 +301,16 @@ function Preview() {
             event.currentTarget.value = "";
           }} />
           <button onClick={() => modelInput.current?.click()}>Open GLB</button>
-          {model && <button onClick={closeModel}>Close GLB</button>}
+          {model && <>
+            <select aria-label="Shadow maps" value={shadowMode}
+              title="Cached maps reuse the last static shadow; animated playback switches back to live updates."
+              onChange={e => setShadowMode(e.currentTarget.value as typeof shadowMode)}>
+              <option value="cached">{playing && shadowMode === "cached" ? "Cached (live during playback)" : "Cached shadow maps"}</option>
+              <option value="live">Live shadow maps</option>
+              <option value="off">Shadows off</option>
+            </select>
+            <button onClick={closeModel}>Close GLB</button>
+          </>}
           <button onClick={() => home((n) => n + 1)}>Home</button>
           <button onClick={() => setOpenPost(!openPost)} aria-expanded={openPost}>Post Effects</button>
           <button className="play" onClick={() => play(!playing)}>{playing ? "Pause" : "Play"}</button>
@@ -308,19 +324,28 @@ function Preview() {
             <option value="off">Plain background</option>
             <option value="sky">Drei Sky</option>
             <option value="clouds">Drei Sky + Clouds</option>
-            <option value="studio">Drei Studio Shadows</option>
+            <option value="studio" disabled={!!model}>Drei Studio Shadows</option>
+            <option value="contact" disabled={!!model}>Drei Floor Contact Shadows</option>
+          </select>
+          <select aria-label="Render scale" title="Preview resolution multiplier" value={renderScale}
+            onChange={e=>setRenderScale(Number(e.currentTarget.value))}>
+            <option value={0}>Auto Scale</option><option value={0.75}>75% Scale</option>
+            <option value={1}>100% Scale</option><option value={1.5}>150% Scale</option>
           </select>
         </nav>
       </header>
       {error && <aside role="alert">{error} <button onClick={() => showError("")}>Dismiss</button></aside>}
       <section aria-label="3D viewport">
         {openPost && <PostPanel scene={scene} post={post} setPost={patch => setOverrides(prev => ({...prev, ...patch}))}
+          display={previewLighting ?? {}} setDisplay={patch => setDisplay(prev => ({...prev, ...patch}))}
           browser={browser} setBrowser={setBrowser} outlined={outlined} setOutlined={setOutlined}
           lutName={lutName} openLut={file => void openLut(file)} clearLut={() => { lutRequest.current++; setLut(null); setLutName(""); }}
           actorChoices={!model} overlayName={overlayName} openOverlay={file => void openOverlay(file)} clearOverlay={clearOverlay}
           wave={() => setPulse(n => n + 1)} reset={resetPost} />}
-        <Canvas shadows dpr={[1, 1.5]} camera={{ near: 0.03, far: 3000 }}>
-          <StageLight settings={scene.lighting} skyActive={outdoor} hemi={hemi} beam={beam}
+        <Canvas shadows={!model || shadowMode !== "off"} dpr={renderScale || [1, 1.5]} camera={{ near: 0.03, far: 3000 }}>
+          {model && !playing && shadowMode === "cached" &&
+            <BakeShadows key={model.url + ":" + revision + ":" + clip} />}
+          <StageLight settings={previewLighting} skyActive={outdoor} hemi={hemi} beam={beam}
             rays={browser.godRays && post?.enabled !== false} setSun={setSun} />
           {outdoor && <OutdoorSky settings={scene.lighting} withClouds={clouds} />}
           <DreiViewport reset={camera} shot={model ? undefined : scene.shot_camera} />
@@ -332,10 +357,11 @@ function Preview() {
               {scene.objects.map((o, index) => <Select key={index} enabled={index === outlined}>
                 <Body object={o} />
               </Select>)}
+              {contactShadows && <GroundContactShadows key={revision} scene={scene} />}
             </Physics>}
           </Suspense>
           <Suspense fallback={null}>
-            <ScenePostEffects lighting={previewLighting} displayTone={!!scene.lighting}
+            <ScenePostEffects lighting={previewLighting} displayTone={!!scene.lighting || hasDisplayOverride}
               browser={model ? {...browser, outline:false, selectiveBloom:false} : browser} lut={lut} overlay={overlay} sun={sun} lights={lights}
               hasSelection={!model && outlined >= 0} pulse={pulse} />
           </Suspense>

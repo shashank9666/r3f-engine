@@ -19,11 +19,14 @@ Bypass and neutral defaults preserve the old render path. Depth options depend o
 
 ## Browser preview
 
-The browser uses [React Three Postprocessing](https://react-postprocessing.docs.pmnd.rs/) and pmndrs effects where available. It reads the shared effect values from a level JSON. The browser also has session-only controls for ASCII, Screen Grid, Glitch, SMAA, simple/realistic bokeh, actor outlines, and a Shock Wave preview. Import a local `.cube` file for a 3D LUT where the preview supports it. These browser extras are not written into native scene settings.
+The browser uses [React Three Postprocessing](https://react-postprocessing.docs.pmnd.rs/) and pmndrs effects where available. It reads the shared effect values from a level JSON. Open **Post Effects** for display exposure and tone mapping, then expand the lighting, lens, grade, stylization, and quality groups. All shared post fields have a preview control. Prefer 75% render scale for heavy combinations and 100% for shot review. Browser-specific effects and overrides are session-only; they do not edit the source scene.
 
 | Catalog item | Status |
 | --- | --- |
 | ASCII, Glitch, Screen Grid, SMAA, Shock Wave, additional Bokeh modes, selection Outline, 3D LUT | Browser preview only. |
 | Vignette, Tone Mapping, Brightness/Contrast, Hue/Saturation, FXAA, Bloom, DoF, SSAO, Noise, Chromatic Aberration, Lens Distortion, Color Average, Sepia, Gamma, Color Depth, Pixelation, Scanline, Dot Screen, Tilt Shift, Depth | Browser and native controls; algorithms and option ranges can differ. |
 | God Rays, Selective Bloom, Texture overlays, 1D LUTs | Browser only. God Rays use the staged sun. Selective Bloom uses the selected scene actor. Texture overlays use a local image. 1D `.cube` LUTs support a single curve applied equally to R/G/B. |
-| Native lens flares, temporal AA, auto exposure, per-object motion vectors | Not implemented in this build. |
+| N8AO, Pointer Autofocus, Sun Lens Flare | Raster-only browser options. Choose SSAO or N8AO, not both. Autofocus uses the pointer and requires Scene DOF. Lens flare is tied to the procedural sun, not placed lights. |
+| Halftone, Linocut, Kuwahara, Ramp and Water | Adjustable browser stylization. The selector runs one of these filters at a time. |
+| Camera Motion Blur | Browser and native camera-only reprojection; resets on cuts and projection or render-size changes. No moving-object blur. |
+| Native lens flares, temporal AA, auto exposure, per-object motion vectors | Not implemented in R3F. |

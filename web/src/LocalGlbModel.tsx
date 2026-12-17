@@ -1,4 +1,5 @@
 import { useAnimations, useGLTF } from "@react-three/drei";
+import { useThree } from "@react-three/fiber";
 import { Component, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { Box3, LoadingManager, Mesh, Vector3, type Group } from "three";
 import type { GLTFLoader } from "three-stdlib";
@@ -62,6 +63,7 @@ export function LocalGlbModel({ url, clip, playing, revision, publish }: {
   url: string; clip: number; playing: boolean; revision: number; publish: (names: string[]) => void;
 }) {
   const { scene, animations } = useGLTF(url, false, true, localOnly);
+  const gl = useThree(state => state.gl);
   const root = useRef<Group>(null);
   const { mixer } = useAnimations(animations, root);
   const fit = useMemo(() => {
@@ -82,5 +84,8 @@ export function LocalGlbModel({ url, clip, playing, revision, publish }: {
     return () => { action?.stop(); };
   }, [animations, clip, mixer, revision]);
   useEffect(() => { mixer.timeScale = playing ? 1 : 0; }, [mixer, playing]);
+  // The GLB can resolve after the cache has initialized; refresh after the real
+  // model or its preview pose mounts, but not for camera/effect changes.
+  useEffect(() => { gl.shadowMap.needsUpdate = true; }, [gl, scene, clip, playing, revision]);
   return <group position={fit.offset} scale={fit.scale}><group ref={root}><primitive object={scene} /></group></group>;
 }

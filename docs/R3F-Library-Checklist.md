@@ -23,7 +23,7 @@ The native Rust/OpenGL EXE does not import npm packages. The native-equivalent c
 | `AsciiRenderer` | Not wired |
 | `BBAnchor` | Not wired |
 | `Backdrop` | Not wired |
-| `BakeShadows` | Not wired |
+| `BakeShadows` | Cached shadow maps for paused GLBs |
 | `Billboard` | Not wired |
 | `Bounds` | Not wired |
 | `Box` | Not wired |
@@ -42,7 +42,7 @@ The native Rust/OpenGL EXE does not import npm packages. The native-equivalent c
 | `Clouds` | Wired |
 | `ComputedAttribute` | Building block; no standalone toggle |
 | `Cone` | Not wired |
-| `ContactShadows` | Not wired |
+| `ContactShadows` | Planar contact option for authored browser floors |
 | `CubeCamera` | Not wired |
 | `CubeTexture` | Not wired |
 | `CubicBezierLine` | Not wired |
@@ -372,7 +372,7 @@ The native Rust/OpenGL EXE does not import npm packages. The native-equivalent c
 | Export | Status |
 | --- | --- |
 | `ASCII` | Wired |
-| `Autofocus` | Not wired |
+| `Autofocus` | Wired in the browser preview |
 | `Bloom` | Wired |
 | `BrightnessContrast` | Wired |
 | `ChromaticAberration` | Wired |
@@ -390,24 +390,24 @@ The native Rust/OpenGL EXE does not import npm packages. The native-equivalent c
 | `Glitch` | Wired |
 | `GodRays` | Wired |
 | `Grid` | Wired |
-| `Halftone` | Not wired |
-| `HalftoneEffect` | Not wired |
+| `Halftone` | Wired in the browser preview |
+| `HalftoneEffect` | Wired in the browser preview |
 | `HalftoneShape` | Not wired |
 | `HueSaturation` | Wired |
-| `Kuwahara` | Not wired |
-| `KuwaharaEffect` | Not wired |
+| `Kuwahara` | Wired in the browser preview |
+| `KuwaharaEffect` | Wired in the browser preview |
 | `LUT` | Wired |
 | `LensDistortion` | Wired |
-| `LensFlare` | Not wired |
-| `LensFlareEffect` | Not wired |
-| `Linocut` | Not wired |
-| `LinocutEffect` | Not wired |
-| `N8AO` | Not wired |
+| `LensFlare` | Wired in the browser preview |
+| `LensFlareEffect` | Wired in the browser preview |
+| `Linocut` | Wired in the browser preview |
+| `LinocutEffect` | Wired in the browser preview |
+| `N8AO` | Wired in the browser preview |
 | `Noise` | Wired |
 | `Outline` | Wired |
 | `Pixelation` | Wired |
-| `Ramp` | Not wired |
-| `RampEffect` | Not wired |
+| `Ramp` | Wired in the browser preview |
+| `RampEffect` | Wired in the browser preview |
 | `RampType` | Building block; no standalone toggle |
 | `SMAA` | Wired |
 | `SSAO` | Wired |
@@ -425,8 +425,8 @@ The native Rust/OpenGL EXE does not import npm packages. The native-equivalent c
 | `TiltShiftEffect` | Not wired |
 | `ToneMapping` | Wired |
 | `Vignette` | Not wired |
-| `WaterEffect` | Not wired |
-| `WaterEffectImpl` | Not wired |
+| `WaterEffect` | Wired in the browser preview |
+| `WaterEffectImpl` | Wired in the browser preview |
 | `applyPierced` | Building block; no standalone toggle |
 | `createEffectComponent` | Building block; no standalone toggle |
 | `disposePassWithoutEffects` | Not wired |
