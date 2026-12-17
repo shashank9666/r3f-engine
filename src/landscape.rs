@@ -24,15 +24,6 @@ pub enum Brush {
 }
 
 impl Brush {
-    pub const ALL: [Self; 7] = [
-        Self::Off,
-        Self::Raise,
-        Self::Lower,
-        Self::Smooth,
-        Self::Flatten,
-        Self::PaintTrees,
-        Self::EraseTrees,
-    ];
     pub fn label(self) -> &'static str {
         match self {
             Self::Off => "Select",

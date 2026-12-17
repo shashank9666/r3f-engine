@@ -21,7 +21,7 @@ The optional web preview uses Three.js, `@react-three/fiber`, `@react-three/rapi
 
 ## Editor layout
 
-The viewport fills the left side. Use the **Outliner** on the right to search actors, toggle visibility with the eye or double-click a row to frame it. **Layers** groups objects by mobility. Hidden actors still participate in physics.
+The viewport fills the center. The toolbar mode picker opens a resizable tools panel on the left for Landscape, Foliage, Modeling, Fracture, or Animation. Selection Mode returns the space to the viewport. Toggle the bottom Sequencer independently from the toolbar or Window menu. Use the **Outliner** on the right to search actors, toggle visibility with the eye or double-click a row to frame it. **Layers** groups objects by mobility. Hidden actors still participate in physics.
 
 The **Details** tab edits the selected actor. Select **World Settings** to rename the level, change camera speed or show the grid. Drag the divider to resize the dock. Reopen closed panels from **Window**.
 
@@ -41,16 +41,15 @@ In an actor's **Details → Physics**, enable **Animate in Physics** to run posi
 
 ## Landscape, foliage, modeling, and fracture
 
-1. Open **File → Open Landscape Lab**. Or choose **Tools → Landscape & Foliage → Create landscape** in an existing level. The landscape is a 32 m square and uses the same triangles for picking, rendering, and physics.
-2. Choose **Raise**, **Lower**, **Smooth**, or **Flatten**, then drag on the landscape. Flatten levels to the height at the start of the stroke. Choose **Paint Trees** or **Erase Trees** for procedural foliage. Trees follow the terrain when you sculpt; they are visual instances and do not have colliders.
-3. Select **Fracture Block**. Under **Tools → Modeling**, split the box on a local axis or mirror-duplicate across a world plane. Under **Tools → Fracture**, turn it into 8 or 12 dynamic box pieces. Press **Space** to simulate. These tools edit primitives, not imported polygon meshes. Splitting and fracturing replace one actor; the new pieces do not inherit that actor's transform track or contact signal.
-4. **Tools → Animation Timeline** opens the timeline. Use **Prev Key** and **Next Key** to jump between the selected actor's keys. A key's outgoing interpolation can be **Linear**, **Smooth**, or **Hold**.
+1. Open **File → Open Landscape Lab**, or enter **Landscape Mode → Create Landscape**. The landscape is a 32 m square and uses the same triangles for picking, rendering, and physics.
+2. In **Landscape Mode**, choose **Raise**, **Lower**, **Smooth**, or **Flatten**, then drag on the landscape. Flatten levels to the height at the start of the stroke. Switch to **Foliage Mode** for **Paint Trees** and **Erase Trees**. Trees follow the terrain when you sculpt; they do not have colliders.
+3. Select **Fracture Block**. In **Modeling Mode**, split the box on a local axis or mirror-duplicate across a world plane. In **Fracture Mode**, turn it into 8 or 12 dynamic box pieces. Press **Space** to simulate. These tools edit primitives, not imported polygon meshes. Splitting and fracturing replace one actor; the new pieces do not inherit that actor's transform track or contact signal.
 
 Landscape strokes and primitive operations undo as single edits and persist in level saves. Sculpting and trees are native features; the browser preview can open the scene but does not currently show or simulate the landscape.
 
 ## Animation Dope Sheet
 
-Open **File → Open Animation Lab** for an object, shot camera, and articulated practice rig with sample keys. **Tools → Animation Dope Sheet** toggles it in any level. Click a diamond to select that key or Shift/Ctrl-click to select more. Drag the selection to move it in time without overwriting other keys. Use the ruler to scrub, and the inspector to type values or set the selected keys' outgoing easing: Linear, Smooth, Hold, Ease In, Ease Out, or Ease In/Out.
+Open **File → Open Animation Lab** for an object, shot camera, and articulated practice rig with sample keys. **Animation Mode** opens the bottom Sequencer with the Dope Sheet. Click a diamond to select that key or Shift/Ctrl-click to select more. Drag the selection to move it in time without overwriting other keys. Use the ruler to scrub, and the inspector to type values or set the selected keys' outgoing easing: Linear, Smooth, Hold, Ease In, Ease Out, or Ease In/Out.
 
 Object rows edit position, XYZ rotation, and size together on each transform key. The camera row edits focus, yaw, pitch, and distance. Turn off **Preview shot** to key your current viewport or piloted camera instead. **Add Practice Rig** gives you an FK joint hierarchy, with a local rotation track for each joint. Imported skinning, IK, and per-axis key timing are not available yet.
 

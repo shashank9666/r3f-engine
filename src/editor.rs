@@ -105,6 +105,7 @@ impl Editor {
             None => (Scene::example(), None),
         };
         let selected = (!scene.objects.is_empty()).then_some(0);
+        let landscape_panel = scene.landscape.is_some();
         Self {
             workspace: Default::default(),
             renderer: Arc::new(renderer),
@@ -128,7 +129,7 @@ impl Editor {
             undo: vec![],
             redo: vec![],
             last_edit: f64::NEG_INFINITY,
-            landscape_panel: false,
+            landscape_panel,
             brush: Brush::Off,
             brush_radius: 2.8,
             brush_strength: 1.5,
@@ -218,7 +219,7 @@ impl Editor {
 
     pub fn load_animation_lab(&mut self) {
         self.load(Scene::animation_lab(), None);
-        self.timeline_open = true;
+        self.open_animation_workspace();
         self.dope.preview_shot = true;
         self.animation_preview = true;
         self.dope.span = self.animation_end();
@@ -491,7 +492,7 @@ impl Editor {
                     self.remember(before);
                 }
                 self.landscape_panel = true;
-                self.brush = Brush::Raise;
+                self.start_terrain_tool();
             }
             SplitBox(_) | MirrorObject(_) | FractureBox(_) => {
                 let Some(index) = self.doc.selected else {

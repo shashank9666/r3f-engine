@@ -164,11 +164,15 @@ impl Editor {
                         ui.close_menu();
                     }
                 }
+                ui.checkbox(&mut self.timeline_open, "Sequencer");
                 item(ui, q, "Immersive     F11", Immersive, true);
             });
             ui.menu_button("Tools", |ui| {
                 self.add_menu(ui, q);
-                ui.checkbox(&mut self.landscape_panel, "Landscape & Foliage");
+                if ui.button("Landscape & Foliage").clicked() {
+                    self.set_editor_mode(modes::Mode::Landscape);
+                    ui.close_menu();
+                }
                 ui.checkbox(&mut self.timeline_open, "Animation Dope Sheet");
                 item(
                     ui,
@@ -423,22 +427,29 @@ impl Editor {
             self.workspace.toggle(Tray::Content);
         }
         divide(ui);
-        let res = dropdown(ui, Icon::Select, "Selection Mode", 134., TEXT, BLACK);
+        let mode = self.editor_mode();
+        let res = dropdown(ui, mode.icon(), mode.label(), 148., TEXT, BLACK);
         popup(ui, res, |ui| {
-            for (tool, title) in [
-                (Tool::Select, "Select   Q"),
-                (Tool::Move, "Translate   W"),
-                (Tool::Rotate, "Rotate   E"),
-                (Tool::Scale, "Scale   R"),
-            ] {
-                if ui
-                    .selectable_value(&mut self.workspace.tool, tool, title)
-                    .clicked()
-                {
+            for next in modes::Mode::ALL {
+                if ui.selectable_label(mode == next, next.label()).clicked() {
+                    self.set_editor_mode(next);
                     ui.memory_mut(|m| m.close_popup());
                 }
             }
         });
+        if control(
+            ui,
+            Icon::Graph,
+            "",
+            29.,
+            TEXT,
+            if self.timeline_open { ACTIVE } else { PANEL },
+        )
+        .on_hover_text("Toggle Sequencer")
+        .clicked()
+        {
+            self.timeline_open = !self.timeline_open;
+        }
         divide(ui);
         let add =
             control(ui, Icon::Add, "", 34., TEXT, PANEL).on_hover_text("Quickly add an actor");

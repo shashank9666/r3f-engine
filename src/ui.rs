@@ -2,6 +2,7 @@ mod bars;
 mod dock;
 mod dope_sheet;
 mod icons;
+mod modes;
 mod trays;
 
 use crate::{
@@ -59,6 +60,7 @@ pub struct Workspace {
     pub speed: f32,
     pub show_axes: bool,
     tray: Tray,
+    mode: modes::Mode,
     log: VecDeque<String>,
     console: String,
     query: String,
@@ -84,6 +86,7 @@ impl Default for Workspace {
             speed: 1.,
             show_axes: true,
             tray: Tray::Closed,
+            mode: modes::Mode::Selection,
             log: VecDeque::from(["R3F Engine 0.2.0  |  Native OpenGL renderer ready".to_owned()]),
             console: String::new(),
             query: String::new(),
@@ -103,6 +106,7 @@ impl Default for Workspace {
 
 impl Workspace {
     pub fn reset_scene(&mut self) {
+        self.mode = modes::Mode::Selection;
         self.hidden.clear();
         self.query.clear();
         self.details_query.clear();
@@ -362,61 +366,34 @@ impl Editor {
             if self.workspace.show_dock {
                 self.dock(ctx, action);
             }
+            self.mode_panel(ctx, action);
+            if self.timeline_open {
+                TopBottomPanel::bottom("sequencer-dock")
+                    .frame(
+                        Frame::NONE
+                            .fill(STRIP)
+                            .inner_margin(Margin::symmetric(10, 7)),
+                    )
+                    .resizable(true)
+                    .default_height(245.)
+                    .height_range(120.0..=(ctx.screen_rect().height() * 0.55).max(120.))
+                    .show(ctx, |ui| {
+                        ScrollArea::vertical()
+                            .id_salt("sequencer-dock-scroll")
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                self.dope_sheet(ui, action);
+                            });
+                    });
+            }
         }
         CentralPanel::default()
             .frame(Frame::NONE.fill(BLACK).inner_margin(3))
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.;
                 self.view_bar(ui, action);
-                if self.timeline_open && !self.immersive {
-                    self.dope_sheet(ui, action);
-                }
-                if self.landscape_panel && !self.immersive {
-                    self.landscape_bar(ui, action);
-                }
                 self.viewport(ui);
             });
         bars::window_resize(ctx);
-    }
-}
-
-impl Editor {
-    fn landscape_bar(&mut self, ui: &mut Ui, action: &mut Option<Action>) {
-        use crate::landscape::Brush;
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Landscape").strong());
-            let can_edit =
-                self.sim.is_none() && !self.animation_preview && self.free_camera.is_none();
-            ui.add_enabled_ui(can_edit, |ui| {
-                if let Some(land) = &self.doc.scene.landscape {
-                    for brush in Brush::ALL {
-                        ui.selectable_value(&mut self.brush, brush, brush.label());
-                    }
-                    ui.add(
-                        DragValue::new(&mut self.brush_radius)
-                            .range(1.0..=12.0)
-                            .speed(0.1)
-                            .prefix("Radius ")
-                            .suffix(" m"),
-                    );
-                    ui.add(
-                        DragValue::new(&mut self.brush_strength)
-                            .range(0.1..=24.0)
-                            .speed(0.1)
-                            .prefix("Strength "),
-                    );
-                    ui.weak(format!("{} trees", land.trees.len()));
-                } else if ui.button("Create landscape").clicked() {
-                    *action = Some(Action::CreateLandscape);
-                }
-            });
-            if !can_edit {
-                ui.weak("Return to Edit to sculpt.");
-            }
-            if ui.small_button("Close").clicked() {
-                self.landscape_panel = false;
-                self.brush = Brush::Off;
-            }
-        });
     }
 }

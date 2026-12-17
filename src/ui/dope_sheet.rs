@@ -207,7 +207,10 @@ impl Editor {
         let end = self.animation_end();
         let frame = self.animation_frame.round().clamp(0., MAX_FRAME as f32) as u32;
         ui.horizontal_wrapped(|ui| {
-            ui.strong("Dope Sheet");
+            ui.strong("Sequencer");
+            ui.separator();
+            ui.weak("Dope Sheet");
+            ui.add_space(4.);
             if ui
                 .button(if self.animation_playing {
                     "Pause"
