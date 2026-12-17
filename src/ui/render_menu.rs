@@ -110,6 +110,7 @@ impl Job {
             }));
         }
         View {
+            weather_time: preview.unwrap_or(0.) / 24.,
             camera,
             items,
             grid: false,

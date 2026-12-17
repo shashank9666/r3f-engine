@@ -87,7 +87,7 @@ vec4 cloud_layer(vec3 origin, vec3 ray, float max_t, float ray_width,
         float height=clamp((pos.y-bottom)/thickness,0.,1.);
         float envelope=smoothstep(0.,.27,height)*(1.-smoothstep(.73,1.,height));
         float attenuation=1.-smoothstep(range*.32,range,t);
-        vec2 p=pos.xz*scale+offset+vec2(.42,-.31)*height;
+        vec2 p=(pos.xz-weather_motion.xy*weather_params.x*.20)*scale+offset+vec2(.42,-.31)*height;
         vec2 field=cloud_field(p, max(.0001,t*ray_width*scale),cover,plane_sun);
         float tau=field.x*envelope*attenuation*weight;
         float alpha=1.-exp(-tau*1.9);

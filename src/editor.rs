@@ -1108,6 +1108,25 @@ impl eframe::App for Editor {
                     self.capture_mesh_inspector();
                     self.saved = self.doc.scene.clone();
                 }
+                if let Ok(preset) = std::env::var("R3F_CAPTURE_WEATHER") {
+                    use crate::weather::Preset;
+                    let p = Preset::ALL.into_iter().find(|p| p.label().eq_ignore_ascii_case(&preset)).expect("weather preset");
+                    p.apply(&mut self.doc.scene.lighting);
+                    if std::env::var_os("R3F_CAPTURE_WEATHER_MUTE").is_some() {
+                        self.doc.scene.lighting.weather.precipitation = crate::weather::Precipitation::Off;
+                        self.doc.scene.lighting.weather.tornado = 0.;
+                    }
+                    if let Ok(elevation) = std::env::var("R3F_CAPTURE_WEATHER_SUN") {
+                        self.doc.scene.lighting.sun_elevation = elevation.parse().unwrap();
+                        self.doc.scene.lighting.sun_azimuth = 25.;
+                        self.doc.scene.lighting.sun_disk = true;
+                    }
+                    self.capture_weather_panel(std::env::var_os("R3F_CAPTURE_WEATHER_PANEL").is_some());
+                    self.camera.focus = Vec3::new(0., 8., 0.);
+                    self.camera.radius = 43.;
+                    self.camera.pitch = 0.09;
+                    self.saved = self.doc.scene.clone();
+                }
                 if std::env::var_os("R3F_CAPTURE_ORBIT_PREFS").is_some() {
                     self.workspace.open_edit_preferences();
                 }

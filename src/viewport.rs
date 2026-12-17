@@ -127,6 +127,15 @@ impl Editor {
             .and_then(|frame| self.doc.scene.camera_at(frame))
             .map(crate::camera::Camera::from);
         let piloting = self.free_camera.is_some() || shot_preview.is_some();
+        let aiming_sun = self.sim.is_none() && !piloting && res.hovered()
+            && ui.input(|i| i.modifiers.ctrl && i.key_down(Key::L));
+        if aiming_sun {
+            let delta = ui.input(|i| i.pointer.delta());
+            let light = &mut self.doc.scene.lighting;
+            light.sun_azimuth = (light.sun_azimuth + delta.x*0.24 + 180.).rem_euclid(360.) - 180.;
+            light.sun_elevation = (light.sun_elevation - delta.y*0.24).clamp(-90., 90.);
+            ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+        }
         let start_eye = self.camera.eye();
         let speed = self.workspace.speed;
         let flying = fly_controls(
@@ -134,7 +143,7 @@ impl Editor {
             &res,
             &mut self.camera,
             speed,
-            !piloting && self.dragging.is_none(),
+            !piloting && !aiming_sun && self.dragging.is_none(),
         );
         if res.dragged_by(PointerButton::Secondary)
             && (self.free_camera.is_some() || self.pilot_moving)
@@ -196,7 +205,7 @@ impl Editor {
         if !down {
             ui.data_mut(|d| d.remove::<bool>(orbit_id));
         }
-        let brushing = !alt_orbit && !game_view
+        let brushing = !aiming_sun && !alt_orbit && !game_view
             && self.brush != Brush::Off
             && self.landscape_panel
             && self.sim.is_none()
@@ -233,7 +242,7 @@ impl Editor {
         let tool = self.workspace.tool;
         let mut paths = Vec::new();
         let mut active = None;
-        let drag_start = !alt_orbit && !flying && res.drag_started_by(PointerButton::Primary);
+        let drag_start = !aiming_sun && !alt_orbit && !flying && res.drag_started_by(PointerButton::Primary);
         let cursor = if drag_start {
             ui.input(|i| i.pointer.press_origin())
         } else {
@@ -340,7 +349,7 @@ impl Editor {
         if res.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
             self.dragging = None;
         }
-        if res.clicked() && active.is_none() && self.sim.is_none() && !alt_orbit && !brushing && !flying {
+        if !aiming_sun && res.clicked() && active.is_none() && self.sim.is_none() && !alt_orbit && !brushing && !flying {
             if let Some(point) = pointer {
                 let uv = (point - rect.center()) / rect.size();
                 let (origin, ray) = view_camera.ray(
@@ -425,7 +434,7 @@ impl Editor {
                     }
                 }
             }
-        } else if !piloting && !brushing && !flying && res.dragged_by(PointerButton::Primary) {
+        } else if !aiming_sun && !piloting && !brushing && !flying && res.dragged_by(PointerButton::Primary) {
             if self.camera.projection == crate::camera::Projection::Perspective {
                 self.camera.orbit_with_sensitivity(glam::vec2(drag.x, drag.y), self.workspace.orbit_speed);
             } else {
@@ -447,7 +456,18 @@ impl Editor {
         } else {
             None
         };
+        let weather_time = if let Some(frame) = preview {
+            frame / 24.
+        } else if let Ok(t) = std::env::var("R3F_CAPTURE_WEATHER_TIME") {
+            if cfg!(feature = "capture") { t.parse().unwrap_or(0.) } else { ui.input(|i| i.time) as f32 }
+        } else {
+            ui.input(|i| i.time) as f32
+        };
+        if lighting.weather.animates() && preview.is_none() && self.shading == crate::render::Shading::Lit {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+        }
         let mut view = View {
+            weather_time,
             show_post: self.workspace.show_post,
             camera: shot_preview.unwrap_or(self.camera),
             grid: self.grid && !game_view,

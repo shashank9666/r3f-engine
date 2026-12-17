@@ -8,6 +8,7 @@ out vec4 result;
 uniform float sky_brightness, fog_density, sun_strength;
 uniform vec3 sun, sun_tint;
 uniform float sun_radius;
+// WEATHER
 // CLOUDS
 // DISPLAY_COLOR
 void main() {
@@ -26,12 +27,19 @@ void main() {
     }
     vec3 rd=normalize(world.xyz/world.w-eye);
     vec3 sky=mix(vec3(.54,.67,.76),vec3(.14,.23,.35),smoothstep(-.05,.67,rd.y));
+    float daylight=smoothstep(-.22,.04,sun.y);
+    sky=mix(vec3(.048,.072,.133),sky,daylight);
+    float twilight=(1.-smoothstep(.03,.26,abs(sun.y))) *
+        exp(-4.6*abs(rd.y-.035)) * pow(max(dot(normalize(vec3(rd.x,.001,rd.z)),
+        normalize(vec3(sun.x,.001,sun.z))),0.),2.);
+    sky=mix(sky,vec3(.96,.52,.29),twilight*.70);
     float ray_width=length(fwidth(rd));
     float direct = dot(rd,sun);
     if (sun_radius > 0.0 && sun.y>0.) {
         sky += sun_tint*pow(max(direct,0.),120.)*.24*sun_strength;
     }
     vec3 floorColor=mix(vec3(.47,.59,.69),vec3(.13,.18,.245),smoothstep(-.045,.79,-rd.y));
+    floorColor *= mix(.38,1.,daylight);
     float t=(-.68-eye.y)/min(rd.y,-.0001);
     vec2 p=eye.xz+rd.xz*t;
     vec2 width=max(fwidth(p),vec2(.0005));
@@ -56,5 +64,8 @@ void main() {
     }
     vec4 cloud=clouds_along(eye,rd,2100.,ray_width,sun);
     linear_sky=linear_sky*(1.-cloud.a)+cloud.rgb*sky_brightness;
+    vec4 atmosphere=weather_along(eye,rd,1800.,ray_width);
+    linear_sky=linear_sky*(1.-atmosphere.a)+atmosphere.rgb;
+    linear_sky+=weather_params.w*vec3(.33,.42,.57);
     result=vec4(display_color(linear_sky),1.);
 }

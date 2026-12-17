@@ -19,6 +19,7 @@ mod stage;
 mod terrain_io;
 mod ui;
 mod viewport;
+mod weather;
 mod volumes;
 
 fn main() {

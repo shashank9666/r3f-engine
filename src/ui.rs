@@ -13,6 +13,7 @@ mod materials;
 pub(crate) mod placement;
 mod trays;
 pub(crate) mod workspace_menus;
+mod weather_panel;
 mod static_mesh;
 
 use crate::{
@@ -68,6 +69,7 @@ pub struct Workspace {
     pub(crate) edit: edit::Workspace,
     placement: bool,
     light_mixer: bool,
+    weather_open: bool,
     camera_move: Option<placement::CameraMove>,
     pub(crate) mesh_inspector: static_mesh::MeshInspector,
     pub hidden: HashSet<usize>,
@@ -110,6 +112,7 @@ impl Default for Workspace {
             edit: Default::default(),
             placement: false,
             light_mixer: false,
+            weather_open: false,
             camera_move: None,
             mesh_inspector: Default::default(),
             hidden: HashSet::new(),
@@ -422,6 +425,9 @@ fn search(ui: &mut Ui, query: &mut String, width: f32) {
 }
 
 impl Editor {
+    #[cfg(feature="capture")]
+    pub(crate) fn capture_weather_panel(&mut self, open: bool) { self.workspace.weather_open=open; }
+
     pub fn panels(&mut self, ctx: &Context, action: &mut Option<Action>) {
         self.render_queue_tick(ctx);
         self.window_chrome(ctx, action);
@@ -431,6 +437,7 @@ impl Editor {
         if !self.immersive {
             self.placement_windows(ctx, action);
             self.mixer_window(ctx);
+            self.weather_window(ctx);
         }
         if self.mesh_inspector_panel(ctx, action) {
             bars::window_resize(ctx);

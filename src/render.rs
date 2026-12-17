@@ -39,6 +39,7 @@ pub struct View {
     pub terrain_components: bool,
     pub shading: Shading,
     pub lighting: Lighting,
+    pub weather_time: f32,
     pub show_post: bool,
     pub landscape: Option<Arc<LandscapeMesh>>,
 }
@@ -145,16 +146,17 @@ impl Renderer {
         let vert = include_str!("object.vert");
         let display = include_str!("display.glsl");
         let clouds = include_str!("clouds.glsl");
+        let weather_glsl = concat!(include_str!("weather_tornado.glsl"), "\n", include_str!("weather_particles.glsl"));
         let program = compile(
             gl,
             vert,
-            &include_str!("object.frag").replace("// DISPLAY_COLOR", display).replace("// CLOUDS", clouds),
+            &include_str!("object.frag").replace("// DISPLAY_COLOR", display).replace("// CLOUDS", clouds).replace("// WEATHER", weather_glsl),
         )?;
         let shadow = compile(gl, vert, "#version 330 core\nvoid main() {}")?;
         let sky = compile(
             gl,
             include_str!("sky.vert"),
-            &include_str!("sky.frag").replace("// DISPLAY_COLOR", display).replace("// CLOUDS", clouds),
+            &include_str!("sky.frag").replace("// DISPLAY_COLOR", display).replace("// CLOUDS", clouds).replace("// WEATHER", weather_glsl),
         )?;
         let (data, cube, sphere, octants) = meshes();
         let vao = gl.create_vertex_array()?;
@@ -371,6 +373,8 @@ impl Renderer {
         let lit = view.shading == Shading::Lit;
         let light = view.lighting.sun();
         let casting = lit && light.y > 0.;
+        let weather = view.lighting.weather;
+        let flash = if lit { weather.flash(view.weather_time) } else { 0. };
         let up = if light.y.abs() > 0.98 {
             Vec3::Z
         } else {
@@ -408,6 +412,18 @@ impl Renderer {
         let sun_tint = view.lighting.sun_tint();
         let pale = view.landscape.as_ref().is_some_and(|mesh| mesh.pale_ground);
         let display_uniforms = |program, raw: bool, origin_x: i32, origin_y: i32| {
+            let [wind_x, wind_z] = weather.wind();
+            let effects = lit && perspective;
+            let (sin, cos) = view.camera.yaw.sin_cos();
+            let wloc = |name| gl.get_uniform_location(program, name);
+            gl.uniform_4_f32(wloc("weather_params").as_ref(), view.weather_time,
+                weather.rate, weather.particle_scale, flash);
+            gl.uniform_4_f32(wloc("weather_motion").as_ref(), wind_x, wind_z, weather.gust,
+                if lit { weather.wetness } else { 0. });
+            gl.uniform_3_f32(wloc("weather_funnel").as_ref(), weather.tornado_x, weather.tornado_z,
+                if effects { weather.tornado } else { 0. });
+            gl.uniform_1_i32(wloc("weather_kind").as_ref(), if effects { weather.precipitation as i32 } else { 0 });
+            gl.uniform_2_f32(wloc("weather_right").as_ref(), cos, -sin);
             let loc = |name| gl.get_uniform_location(program, name);
             gl.uniform_1_f32(loc("exposure").as_ref(), gain);
             gl.uniform_1_f32(loc("sky_brightness").as_ref(), sky_brightness);
@@ -415,7 +431,7 @@ impl Renderer {
             gl.uniform_1_i32(loc("linear_output").as_ref(), raw as i32);
             gl.uniform_1_f32(
                 loc("sun_strength").as_ref(),
-                if lit { view.lighting.sun_strength } else { 1. },
+                if lit { view.lighting.sun_strength + flash * 2.5 } else { 1. },
             );
             gl.uniform_1_f32(
                 loc("fog_density").as_ref(),

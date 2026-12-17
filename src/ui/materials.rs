@@ -197,6 +197,7 @@ fn preview(ui: &mut Ui, draft: &mut Draft, renderer: Arc<crate::render::Renderer
     }
     let surface = draft.graph.surface(draft.source.color).ok();
     let view = View {
+        weather_time: 0.,
         camera: draft.camera,
         items: vec![
             Item {

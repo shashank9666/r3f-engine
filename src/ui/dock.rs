@@ -464,10 +464,15 @@ fn environment_row(
     depth: u32,
     folder_open: Option<bool>,
 ) -> Response {
-    let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 20.), Sense::click());
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.), Sense::hover());
+    let id = ui.id().with(("outliner-row", name, kind, depth));
+    let response = ui.interact(r, id, Sense::click());
+    let selected = ui.data(|d| d.get_temp::<Id>(outliner_virtual_selection()) == Some(id));
     let p = ui.painter();
     let c = r.left_center() + vec2(72. + depth as f32 * 15., 0.);
-    if response.hovered() {
+    if selected {
+        p.rect_filled(r, 0, SELECT);
+    } else if response.hovered() {
         p.rect_filled(r, 0, HOVER);
     } else if folder_open.is_some() {
         p.rect_filled(r, 0, Color32::from_rgb(35, 38, 43));
@@ -492,6 +497,22 @@ fn environment_row(
     response
 }
 
+fn outliner_virtual_selection() -> Id {
+    Id::new("outliner-virtual-selection")
+}
+
+fn actor_outliner_cells(ui: &mut Ui, r: Rect, actor: usize) -> [Response; 4] {
+    let id = ui.id().with(("outliner-actor", actor));
+    let cell = |low: f32, high: f32| Rect::from_min_max(
+        pos2((r.left() + low).min(r.right()), r.top()),
+        pos2((r.left() + high).min(r.right()), r.bottom()),
+    );
+    [ui.interact(cell(0., 22.), id.with("visibility"), Sense::click()),
+     ui.interact(cell(22., 44.), id.with("favorite"), Sense::click()),
+     ui.interact(cell(44., 66.), id.with("pin"), Sense::click()),
+     ui.interact(cell(66., r.width()), id.with("label"), Sense::click())]
+}
+
 fn folder_row(
     ui: &mut Ui,
     name: &str,
@@ -501,13 +522,23 @@ fn folder_row(
     default_open: bool,
     searching: bool,
 ) -> bool {
+    folder_row_interaction(ui, name, kind, icon, depth, default_open, searching, false).0
+}
+
+fn folder_row_interaction(
+    ui: &mut Ui, name: &str, kind: &str, icon: Icon, depth: u32,
+    default_open: bool, searching: bool, selectable: bool,
+) -> (bool, Option<Id>) {
     let id = ui.id().with(("outliner-folder", name));
     let mut open = ui.data(|d| d.get_temp::<bool>(id).unwrap_or(default_open));
-    if environment_row(ui, name, kind, icon, depth, Some(open || searching)).clicked() && !searching {
+    let row = environment_row(ui, name, kind, icon, depth, Some(open || searching));
+    let arrow = row.interact_pointer_pos().is_some_and(|p| p.x - row.rect.left() < 69. + depth as f32 * 15.);
+    let select = selectable && row.clicked() && (!arrow || searching);
+    if row.clicked() && !select && !searching {
         open = !open;
         ui.data_mut(|d| d.insert_temp(id, open));
     }
-    open || searching
+    (open || searching, select.then_some(row.id))
 }
 
 fn matches_outliner(query: &str, name: &str, kind: &str) -> bool {
@@ -528,24 +559,20 @@ fn actor_kind(actor: &Object) -> &'static str {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ActorColumn {
-    Visibility,
-    Favorite,
-    Pin,
-    Label,
-}
-
-fn actor_column(x: Option<f32>) -> ActorColumn {
-    match x.unwrap_or(f32::INFINITY) {
-        x if x < 22. => ActorColumn::Visibility,
-        x if x < 44. => ActorColumn::Favorite,
-        x if x < 66. => ActorColumn::Pin,
-        _ => ActorColumn::Label,
-    }
-}
-
 impl Editor {
+    fn select_outliner_item(&mut self, ui: &Ui, actor: Option<usize>, row: Option<Id>) {
+        self.doc.selected = actor;
+        ui.data_mut(|d| {
+            if let Some(row) = row {
+                d.insert_temp(outliner_virtual_selection(), row);
+            } else {
+                d.remove::<Id>(outliner_virtual_selection());
+            }
+        });
+        self.workspace.world = actor.is_none();
+        self.workspace.post_tab = false;
+        self.workspace.show_details = true;
+    }
     pub(super) fn dock(&mut self, ctx: &Context, q: &mut Option<Action>) {
         if !self.workspace.show_tree && !self.workspace.show_details {
             self.workspace.show_dock = false;
@@ -586,6 +613,9 @@ impl Editor {
     fn outliner(&mut self, ui: &mut Ui, q: &mut Option<Action>) {
         ui.spacing_mut().item_spacing.y = 0.;
         ui.painter().rect_filled(ui.max_rect(), 0, PANEL);
+        if self.doc.selected.is_some() {
+            ui.data_mut(|d| d.remove::<Id>(outliner_virtual_selection()));
+        }
         #[cfg(feature = "capture")]
         if ui.ctx().cumulative_pass_nr() == 0 && std::env::var_os("R3F_CAPTURE_OUTLINER").is_some()
             && !self.doc.scene.objects.is_empty()
@@ -681,7 +711,9 @@ impl Editor {
             ui.set_min_height(h);
             ui.painter().rect_filled(ui.max_rect(), 0, STRIP);
             ScrollArea::vertical().id_salt("actor-rows").auto_shrink([false, false]).max_height(h).show(ui, |ui| {
-                let r = strip(ui, 20., Color32::from_rgb(41, 47, 54));
+                let level_id = ui.id().with("level");
+                let level_selected = ui.data(|d| d.get_temp::<Id>(outliner_virtual_selection()) == Some(level_id));
+                let r = strip(ui, 20., if level_selected { SELECT } else { Color32::from_rgb(41, 47, 54) });
                 let collapsed = self.workspace.tree_collapsed && !searching && !filtered;
                 let center = r.left_center();
                 glyph(ui.painter(), center + vec2(73., 0.),
@@ -691,8 +723,14 @@ impl Editor {
                 label(&ui.painter_at(Rect::from_min_max(r.min,r.max-vec2(109.,0.))),
                     center + vec2(100., 0.), &format!("{} ({running})", self.doc.scene.name), 11.5, TEXT);
                 label(ui.painter(), r.right_center() - vec2(104., 0.), "World", 11.5, MUTED);
-                if ui.interact(r, ui.id().with("level"), Sense::click()).clicked() && !searching && !filtered {
-                    self.workspace.tree_collapsed = !collapsed;
+                let level_row = ui.interact(r, level_id, Sense::click());
+                if level_row.clicked() {
+                    let arrow = level_row.interact_pointer_pos().is_some_and(|p| p.x - r.left() < 81.);
+                    if arrow && !searching && !filtered {
+                        self.workspace.tree_collapsed = !collapsed;
+                    } else {
+                        self.select_outliner_item(ui, None, Some(level_id));
+                    }
                 }
                 if collapsed { return; }
 
@@ -742,8 +780,10 @@ impl Editor {
         let actor = &self.doc.scene.objects[i];
         let kind = actor_kind(actor);
         let name = &actor.name;
-        let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), 20.), Sense::click());
-        let bg = if selected { SELECT } else if res.hovered() { HOVER } else if i % 2 == 0 {
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.), Sense::hover());
+        let [eye, star, pin, res] = actor_outliner_cells(ui, r, i);
+        let hovered = [&eye, &star, &pin, &res].iter().any(|cell| cell.hovered());
+        let bg = if selected { SELECT } else if hovered { HOVER } else if i % 2 == 0 {
             Color32::from_gray(28)
         } else { Color32::from_gray(32) };
         ui.painter().rect_filled(r, 0, bg);
@@ -756,7 +796,7 @@ impl Editor {
             (33., Icon::Favorite, favored, GOLD),
             (55., Icon::Pin, pinned, BLUE),
         ] {
-            if res.hovered() || active {
+            if hovered || active {
                 glyph(ui.painter(), c + vec2(x, 0.), icon, if active { on } else { MUTED });
             }
         }
@@ -769,28 +809,21 @@ impl Editor {
             c + vec2(offset + 14., 0.), name, 11.8, clr);
         label(&ui.painter_at(Rect::from_min_max(pos2(r.right() - 108., r.top()), r.max)),
             r.right_center() - vec2(104., 0.), kind, 11., MUTED);
-        let col = actor_column(res.interact_pointer_pos().map(|p| p.x - r.left()));
-        if res.clicked() {
-            let marks = match col {
-                ActorColumn::Visibility => Some(&mut self.workspace.hidden),
-                ActorColumn::Favorite => Some(&mut self.workspace.actor_favorites),
-                ActorColumn::Pin => Some(&mut self.workspace.actor_pins),
-                ActorColumn::Label => None,
-            };
-            if let Some(marks) = marks {
+        for (clicked, marks) in [
+            (eye.clicked(), &mut self.workspace.hidden),
+            (star.clicked(), &mut self.workspace.actor_favorites),
+            (pin.clicked(), &mut self.workspace.actor_pins),
+        ] {
+            if clicked {
                 if !marks.remove(&i) { marks.insert(i); }
-            } else {
-                self.doc.selected = Some(i);
-                self.workspace.world = false;
-                self.workspace.post_tab = false;
-                self.workspace.show_details = true;
             }
         }
-        if res.double_clicked() && col == ActorColumn::Label {
-            self.doc.selected = Some(i);
+        if res.clicked() || res.secondary_clicked() {
+            self.select_outliner_item(ui, Some(i), None);
+        }
+        if res.double_clicked() {
             *q = Some(Action::Focus);
         }
-        if res.secondary_clicked() { self.doc.selected = Some(i); }
         res.context_menu(|ui| {
             item(ui, q, "Focus Actor", Action::Focus, true);
             for (label, marks) in [
@@ -811,6 +844,7 @@ impl Editor {
     fn environment_tree(&mut self, ui: &mut Ui, q: &mut Option<Action>, filter: &str) {
         let searching = !filter.is_empty();
         let mut frame = None;
+        let mut select = None;
         if let Some(land) = &self.doc.scene.landscape {
             if let Some(distance) = land.hlod_distance {
                 let group = matches_outliner(filter, "HLOD Foliage Proxies", "Folder");
@@ -828,11 +862,10 @@ impl Editor {
                             let eye = self.camera.eye();
                             let far = glam::Vec2::new(eye.x-center.x,eye.z-center.z).length() > distance;
                             let tier = if far { "Foliage Proxy" } else { "Foliage Detail" };
-                            if environment_row(ui, &format!("Tile {x},{z}"), tier, Icon::Grid, 3, None)
-                                .on_hover_text("Frame this tile. Only foliage detail changes with distance; the terrain surface is shared.").clicked()
-                            {
-                                frame = Some(center);
-                            }
+                            let row = environment_row(ui, &format!("Foliage tile {x},{z}"), "Foliage LOD", Icon::Grid, 3, None)
+                                .on_hover_text(format!("{tier}. Double-click to frame this tile. Only foliage detail changes with distance."));
+                            if row.clicked() { select = Some((row.id, false)); }
+                            if row.double_clicked() { frame = Some(center); }
                         }
                     }
                 }
@@ -851,12 +884,9 @@ impl Editor {
             && folder_row(ui, "Lighting", "Folder", Icon::Folder, 1, true, searching)
         {
             for (name, kind, icon) in lights {
-                if (group || matches_outliner(filter, name, kind))
-                    && environment_row(ui, name, kind, icon, 2, None).on_hover_text("Open environment settings").clicked()
-                {
-                    self.workspace.post_tab = false;
-                    self.workspace.world = true;
-                    self.workspace.show_details = true;
+                if group || matches_outliner(filter, name, kind) {
+                    let row = environment_row(ui, name, kind, icon, 2, None).on_hover_text("Open environment settings");
+                    if row.clicked() { select = Some((row.id, false)); }
                 }
             }
         }
@@ -866,22 +896,30 @@ impl Editor {
             let tile_match = |x,z| matches_outliner(filter, &format!("Component {x},{z}"), "Landscape Tile");
             let side = land.tile_count();
             let any_tile = (0..side).any(|z| (0..side).any(|x| tile_match(x,z)));
-            if (group || manage || any_tile)
-                && folder_row(ui, "Landscape", "Landscape", Icon::Landscape, 1, false, searching)
-            {
-                if (group || manage) && environment_row(ui, "Manage Landscape", "Terrain Settings", Icon::Settings, 2, None).clicked() {
-                    *q = Some(Action::SelectWorkspace(2));
+            if group || manage || any_tile {
+                let (open, root) = folder_row_interaction(ui, "Landscape", "Landscape", Icon::Landscape, 1, false, searching, true);
+                if let Some(id) = root { select = Some((id, true)); }
+                if open {
+                if group || manage {
+                    let row = environment_row(ui, "Manage Landscape", "Terrain Settings", Icon::Settings, 2, None);
+                    if row.clicked() { select = Some((row.id, true)); }
                 }
                 for z in 0..side {
                     for x in 0..side {
-                        if (group || tile_match(x,z)) && environment_row(ui, &format!("Component {x},{z}"),
-                            "Landscape Tile", Icon::World, 2, None).clicked()
-                        {
-                            frame = Some(land.tile_center(x,z));
+                        if group || tile_match(x,z) {
+                            let row = environment_row(ui, &format!("Component {x},{z}"),
+                                "Landscape Tile", Icon::Landscape, 2, None).on_hover_text("Double-click to frame this component");
+                            if row.clicked() { select = Some((row.id, true)); }
+                            if row.double_clicked() { frame = Some(land.tile_center(x,z)); }
                         }
                     }
                 }
+                }
             }
+        }
+        if let Some((id, terrain)) = select {
+            self.select_outliner_item(ui, None, Some(id));
+            if terrain { *q = Some(Action::SelectWorkspace(2)); }
         }
         if let Some(point) = frame { self.focus_terrain_chunk(point); }
     }
@@ -1269,14 +1307,34 @@ mod outliner_tests {
     }
 
     #[test]
-    fn search_combines_label_and_type_and_column_clicks_are_disjoint() {
+    fn search_combines_label_and_type() {
         assert!(matches_outliner("player mesh", "Player Start Marker", "Static Mesh"));
         assert!(matches_outliner("1,2 tile", "Component 1,2", "Landscape Tile"));
         assert!(!matches_outliner("player audio", "Player Start Marker", "Static Mesh"));
-        for (x, col) in [(11., ActorColumn::Visibility), (33., ActorColumn::Favorite),
-            (55., ActorColumn::Pin), (99., ActorColumn::Label)] {
-            assert_eq!(actor_column(Some(x)), col);
+    }
+
+    #[test]
+    fn actor_cells_receive_real_egui_clicks_without_stealing_selection() {
+        let ctx = Context::default();
+        let run = |events| {
+            let mut clicks = [false; 4];
+            let _ = ctx.run(RawInput { events, ..Default::default() }, |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(300., 20.), Sense::hover());
+                    clicks = actor_outliner_cells(ui, r, 0).map(|res| res.clicked());
+                });
+            });
+            clicks
+        };
+        run(vec![]);
+        for (idx, x) in [11., 33., 55., 130.].into_iter().enumerate() {
+            let pos = pos2(x + 8., 18.);
+            let event = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            run(vec![Event::PointerMoved(pos)]);
+            assert_eq!(run(vec![event(true)]), [false; 4]);
+            let mut expected = [false; 4];
+            expected[idx] = true;
+            assert_eq!(run(vec![event(false)]), expected);
         }
-        assert_eq!(actor_column(None), ActorColumn::Label);
     }
 }
