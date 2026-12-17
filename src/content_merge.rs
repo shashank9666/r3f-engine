@@ -16,6 +16,7 @@ pub fn merge_actors(current: &Scene, source: Scene) -> Result<Scene, String> {
     source.validate()?;
     let mut target = current.clone();
     let mut mapping = BTreeMap::new();
+    let mut fracture_mapping = BTreeMap::new();
     for mut actor in source.objects.iter().cloned() {
         if let Some(old_id) = actor.blueprint {
             let new_id = if let Some(&id) = mapping.get(&old_id) {
@@ -52,6 +53,11 @@ pub fn merge_actors(current: &Scene, source: Scene) -> Result<Scene, String> {
                 id
             };
             actor.blueprint = Some(new_id);
+        }
+        if let Some(bond) = &mut actor.fracture_bond {
+            bond.group = *fracture_mapping
+                .entry(bond.group)
+                .or_insert_with(|| target.next_fracture_group());
         }
         target.objects.push(actor);
     }
@@ -96,4 +102,23 @@ mod tests {
         assert_eq!(merged.landscape, target.landscape);
         assert_eq!(merged.blueprints.level, target.blueprints.level);
     }
+    #[test]
+    fn importing_bonded_chunks_does_not_weld_them_to_unrelated_target_chunks() {
+        use crate::{fracture_mesh::Bond, mesh_ops::fracture_box};
+        let mut level = Scene::example();
+        let src = Object::new(Shape::Box, 1, glam::Vec3::Y * 4.);
+        level.objects = fracture_box(&src, [2, 1, 1]).unwrap();
+        for piece in &mut level.objects {
+            piece.fracture_bond = Some(Bond { group: 1, break_impulse: 3. });
+        }
+        let merged = merge_actors(&level, level.clone()).unwrap();
+        let ids: Vec<_> = merged.objects.iter().map(|o| o.fracture_bond.unwrap().group).collect();
+        assert_eq!(ids, [1, 1, 2, 2]);
+        assert_eq!(Scene::parse(&serde_json::to_string(&merged).unwrap()).unwrap(), merged);
+
+        let mut invalid = level;
+        invalid.objects[1].fracture_bond.as_mut().unwrap().break_impulse = 4.;
+        assert!(invalid.validate().is_err());
+    }
+
 }

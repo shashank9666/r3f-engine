@@ -471,6 +471,7 @@ impl Editor {
             if place {
                 if let Some(mut object) = template {
                     object.blueprint = Some(id);
+                    object.fracture_bond = None;
                     object.position = (self.camera.focus + Vec3::Y * 1.5)
                         .clamp(Vec3::splat(-1000.), Vec3::splat(1000.))
                         .to_array();

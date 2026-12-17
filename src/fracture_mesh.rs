@@ -3,6 +3,22 @@ use glam::{DVec3, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub const MIN_BREAK_IMPULSE: f32 = 0.01;
+pub const MAX_BREAK_IMPULSE: f32 = 10_000_000.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bond {
+    pub group: u32,
+    pub break_impulse: f32,
+}
+
+impl Bond {
+    pub fn valid(self) -> bool {
+        self.group != 0 && (MIN_BREAK_IMPULSE..=MAX_BREAK_IMPULSE).contains(&self.break_impulse)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Face {

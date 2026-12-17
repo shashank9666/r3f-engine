@@ -79,7 +79,7 @@ pub enum Action {
     SplitBox(usize),
     MirrorObject(usize),
     Fracture([u8; 3]),
-    ApplyFracture(crate::mesh_ops::Pattern),
+    ApplyFracture(crate::mesh_ops::Pattern, Option<f32>),
     OpenMeshInspector,
     Save,
     SaveAs,
@@ -788,8 +788,8 @@ impl Editor {
                 self.landscape_panel = true;
                 self.start_terrain_tool();
             }
-            SplitBox(_) | MirrorObject(_) | Fracture(_) | ApplyFracture(_) => {
-                if matches!(action, ApplyFracture(_))
+            SplitBox(_) | MirrorObject(_) | Fracture(_) | ApplyFracture(..) => {
+                if matches!(action, ApplyFracture(..))
                     && (!self.fracture_draft_active()
                         || self.animation_preview
                         || self.free_camera.is_some())
@@ -813,10 +813,10 @@ impl Editor {
                         Shape::Sphere => Err("Sphere fracture uses the 8-piece curved split."),
                         _ => Err("These are already fracture pieces."),
                     },
-                    ApplyFracture(pattern) => pattern.generate(object),
+                    ApplyFracture(pattern, _) => pattern.generate(object),
                     _ => unreachable!(),
                 };
-                let pieces = match result {
+                let mut pieces = match result {
                     Ok(pieces) => pieces,
                     Err(message) => {
                         self.workspace.log(message.into());
@@ -831,6 +831,14 @@ impl Editor {
                     ));
                     return;
                 }
+                if let ApplyFracture(_, Some(break_impulse)) = action {
+                    let bond = crate::fracture_mesh::Bond {
+                        group: self.doc.scene.next_fracture_group(), break_impulse,
+                    };
+                    if bond.valid() && pieces.iter().all(|piece| piece.fracture_mesh.is_some()) {
+                        for piece in &mut pieces { piece.fracture_bond = Some(bond); }
+                    }
+                }
                 let before = self.doc.clone();
                 if replacing {
                     self.dope.active = None;
@@ -839,7 +847,7 @@ impl Editor {
                     self.workspace.object_removed(index);
                 }
                 self.doc.scene.objects.extend(pieces);
-                if matches!(action, ApplyFracture(_)) {
+                if matches!(action, ApplyFracture(..)) {
                     self.workspace.fracture.close();
                 }
                 self.doc.selected = Some(first);
@@ -869,6 +877,7 @@ impl Editor {
                     Duplicate => {
                         if let Some(i) = self.doc.selected {
                             let mut copy = objects[i].clone();
+                            copy.fracture_bond = None;
                             copy.name =
                                 format!("{} copy", copy.name.chars().take(59).collect::<String>());
                             let offset = copy.size[0] + 0.2;
@@ -1060,7 +1069,7 @@ impl eframe::App for Editor {
                     let pattern = self.capture_fracture_workspace();
                     let source = self.doc.scene.objects[0].clone();
                     let expected = pattern.generate(&source).unwrap();
-                    self.action(Action::ApplyFracture(pattern));
+                    self.action(Action::ApplyFracture(pattern, None));
                     assert_eq!(self.doc.scene.objects, expected);
                     self.action(Action::Undo);
                     assert_eq!(self.doc.scene.objects, vec![source]);

@@ -34,3 +34,10 @@ test("rejects open, flat, backwards, oversized and non-box fracture data but acc
     {...actor,size:[2,2,2],shape:"sphere",fracture_mesh:{faces}},
   ]) assert.equal(schema.safeParse(scene([invalid])).success,false);
 });
+
+test("reads native bonds and rejects invalid or inconsistent group thresholds",()=>{
+  const chunk={...actor,fracture_mesh:{faces},fracture_bond:{group:2,break_impulse:30}};
+  assert.ok(schema.safeParse(scene([chunk,{...chunk,name:"Second chunk"}])).success);
+  assert.equal(schema.safeParse(scene([chunk,{...chunk,dynamic:false}])).success,false);
+  assert.equal(schema.safeParse(scene([chunk,{...chunk,fracture_bond:{group:2,break_impulse:60}}])).success,false);
+});

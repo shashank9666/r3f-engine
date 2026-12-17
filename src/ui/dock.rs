@@ -304,6 +304,7 @@ fn properties(ui: &mut Ui, o: &mut Object, search: &str, category: usize) {
                     .clicked()
                     {
                         o.dynamic = value;
+                        if !value { o.fracture_bond = None; }
                         if value {
                             o.animate_in_physics = false;
                         }
@@ -433,8 +434,9 @@ fn properties(ui: &mut Ui, o: &mut Object, search: &str, category: usize) {
     ) && header(ui, "Physics", search)
     {
         prop(ui, "Simulate Physics", |ui| {
-            if ui.checkbox(&mut o.dynamic, "").changed() && o.dynamic {
-                o.animate_in_physics = false;
+            if ui.checkbox(&mut o.dynamic, "").changed() {
+                if o.dynamic { o.animate_in_physics = false; }
+                else { o.fracture_bond = None; }
             }
         });
         prop(ui, "Animate in Physics", |ui| {
@@ -442,9 +444,18 @@ fn properties(ui: &mut Ui, o: &mut Object, search: &str, category: usize) {
             let response = ui.add_enabled(stable || o.animate_in_physics, Checkbox::new(&mut o.animate_in_physics, ""));
             if response.changed() && o.animate_in_physics {
                 o.dynamic = false;
+                o.fracture_bond = None;
             }
             response.on_disabled_hover_text("Use the same size at every transform key.");
         });
+        if let Some(bond) = o.fracture_bond {
+            prop(ui, "Fracture Bond", |ui| {
+                ui.label(format!("Group {} | {:.2} N·s", bond.group, bond.break_impulse));
+                if ui.button("Detach").on_hover_text("Make this chunk independent at the start of Play.").clicked() {
+                    o.fracture_bond = None;
+                }
+            });
+        }
         prop(ui, "Contact Signal", |ui| {
             ui.checkbox(&mut o.contact_signal, "")
                 .on_hover_text("Turns this actor green on its first physics contact until Stop.");

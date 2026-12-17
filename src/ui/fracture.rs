@@ -53,6 +53,8 @@ struct Draft {
     slices: u8,
     sites: u8,
     seed: u32,
+    bonded: bool,
+    break_impulse: f32,
     pieces: RefCell<Option<(Pattern, Result<Vec<Object>, &'static str>)>>,
 }
 
@@ -96,6 +98,8 @@ impl Workspace {
         self.close();
         self.explode = 0.35;
         self.highlight = true;
+        let break_impulse = (Vec3::from(source.size).element_product() * 1.35)
+            .clamp(crate::fracture_mesh::MIN_BREAK_IMPULSE, crate::fracture_mesh::MAX_BREAK_IMPULSE);
         self.draft = Some(Draft {
             index,
             source,
@@ -106,6 +110,8 @@ impl Workspace {
             slices: 3,
             sites: 12,
             seed: 19,
+            bonded: cutter != Cutter::Octants,
+            break_impulse,
             pieces: RefCell::default(),
         });
     }
@@ -192,7 +198,17 @@ impl Editor {
         floor.size = [38., 1., 38.];
         floor.dynamic = false;
         floor.color = [158, 168, 181];
-        self.doc.scene.objects = vec![source.clone(), floor.clone()];
+        let lab = shot == "bonded-lab";
+        let originals = if lab {
+            crate::scene::Scene::parse(include_str!("../../scenes/fracture-lab.json"))
+                .expect("bundled fracture lab").objects
+        } else {
+            vec![source, floor]
+        };
+        let source = originals[0].clone();
+        let first_piece = originals.len() - 1;
+        let indices = first_piece..first_piece + 12;
+        self.doc.scene.objects = originals.clone();
         self.doc.selected = Some(0);
         self.camera.focus = Vec3::new(0., 3.5, 0.);
         self.camera.radius = 11.5;
@@ -202,11 +218,17 @@ impl Editor {
         self.workspace.fracture.explode = 0.65;
         let draft = self.workspace.fracture.draft.as_ref().unwrap();
         let pattern = draft.pattern();
-        let expected = draft.generated().expect("valid closed cells");
+        let mut expected = draft.generated().expect("valid closed cells");
+        let bonded = shot.starts_with("bonded");
+        let threshold = bonded.then_some(draft.break_impulse);
+        if let Some(break_impulse) = threshold {
+            let bond = crate::fracture_mesh::Bond { group: self.doc.scene.next_fracture_group(), break_impulse };
+            for chunk in &mut expected { chunk.fracture_bond = Some(bond); }
+        }
         assert_eq!(expected.len(), 12);
-        self.action(Action::ApplyFracture(pattern));
-        assert_eq!(&self.doc.scene.objects[1..], &expected);
-        assert_eq!(self.doc.scene.objects[0], floor);
+        self.action(Action::ApplyFracture(pattern, threshold));
+        assert_eq!(&self.doc.scene.objects[first_piece..], &expected);
+        assert_eq!(&self.doc.scene.objects[..first_piece], &originals[1..]);
         if let Some(path) = std::env::var_os("R3F_FRACTURE_FIXTURE") {
             self.doc.scene.save(std::path::Path::new(&path)).expect("save actual editor fracture result");
         }
@@ -215,27 +237,45 @@ impl Editor {
         let first;
         {
             let sim = self.sim.as_mut().expect("real editor Play action starts simulation");
-            for _ in 0..180 { sim.tick(); }
+            for _ in 0..12 { sim.tick(); }
+            assert_eq!(sim.bonded_group_count(), usize::from(bonded));
+            let separation = sim.model(first_piece).w_axis.distance(sim.model(first_piece+1).w_axis);
+            if bonded {
+                assert!((separation - Vec3::from(expected[0].position).distance(expected[1].position.into())).abs() < 1e-4);
+            }
+            for _ in 12..180 { sim.tick(); }
+            assert_eq!(sim.bonded_group_count(), 0);
             assert!(sim.contact_starts >= 12);
-            first = (1..13).map(|i| sim.model(i)).collect::<Vec<_>>();
-            assert!(first.iter().all(|m| (0.04..2.0).contains(&m.w_axis.y)));
+            first = indices.clone().map(|i| sim.model(i)).collect::<Vec<_>>();
+            for (m, chunk) in first.iter().zip(&expected) {
+                let low = chunk.fracture_mesh.as_ref().unwrap().vertices()
+                    .map(|vertex| m.transform_point3(vertex).y).fold(f32::INFINITY, f32::min);
+                assert!(low > -0.09 && m.w_axis.y < chunk.position[1] - 0.5,
+                    "chunk {} did not land cleanly (origin {:?}, lowest vertex {low})",
+                    chunk.name, m.w_axis);
+            }
         }
         self.action(Action::Stop);
         assert_eq!(self.doc.scene, before);
         self.action(Action::Play);
         {
             let sim = self.sim.as_mut().expect("second Play action starts clean simulation");
-            for _ in 0..180 { sim.tick(); }
-            assert!((1..13).all(|i| sim.model(i) == first[i-1]));
+            let ticks = if shot == "bonded-air" { 12 } else { 180 };
+            for _ in 0..ticks { sim.tick(); }
+            if ticks == 180 {
+                assert!(indices.clone().zip(first).all(|(i, pose)| sim.model(i) == pose));
+            } else {
+                assert_eq!(sim.bonded_group_count(), 1);
+            }
             sim.paused = true;
         }
         if shot == "preview" {
             self.action(Action::Stop);
             self.action(Action::Undo);
-            assert_eq!(self.doc.scene.objects, vec![source.clone(), floor]);
+            assert_eq!(self.doc.scene.objects, originals);
             self.workspace.fracture.open(0, source, Cutter::Voronoi);
             self.workspace.fracture.explode = 0.65;
-        } else {
+        } else if shot != "bonded-air" {
             self.camera.focus.y = 1.1;
             self.camera.radius = 13.0;
         }
@@ -252,6 +292,7 @@ impl Editor {
             .filter(|i| !self.workspace.hidden.contains(i))
             .and_then(|i| self.doc.scene.objects.get(i).cloned().map(|obj| (i, obj)));
         let total = self.doc.scene.objects.len();
+        let runtime_bonds = self.sim.as_ref().map(|sim| sim.bonded_group_count());
         let applied_count = self.doc.scene.objects.iter().enumerate().filter(|(i, o)| {
             (o.fracture_mesh.is_some() || o.shape.sphere_octant_sign().is_some())
                 && !self.sim.as_ref().is_some_and(|sim| sim.is_destroyed(*i))
@@ -382,6 +423,17 @@ impl Editor {
                                 let result = draft.generated();
                                 let fits = result.as_ref().is_ok_and(|p| total - 1 + p.len() <= LIMIT);
                                 if let Err(err) = &result { ui.weak(*err); }
+                                if draft.cutter != Cutter::Octants {
+                                    ui.checkbox(&mut draft.bonded, "Keep bonded until impact");
+                                    if draft.bonded {
+                                        ui.horizontal(|ui| {
+                                            ui.label("Break impulse");
+                                            ui.add(DragValue::new(&mut draft.break_impulse)
+                                                .range(crate::fracture_mesh::MIN_BREAK_IMPULSE..=crate::fracture_mesh::MAX_BREAK_IMPULSE)
+                                                .speed(0.25).suffix(" N·s"));
+                                        });
+                                    }
+                                }
                                 if result.is_ok() && !fits {
                                     ui.weak(format!("This cut exceeds the {LIMIT}-actor scene limit."));
                                 }
@@ -389,9 +441,11 @@ impl Editor {
                                     ui.weak("The source's animation track will not be copied to the pieces.");
                                 }
                                 if ui.add_enabled(fits, Button::new("Apply Fracture").fill(ACTIVE)).clicked() {
-                                    *action = Some(Action::ApplyFracture(pattern));
+                                    let strength = (draft.cutter != Cutter::Octants && draft.bonded)
+                                        .then_some(draft.break_impulse);
+                                    *action = Some(Action::ApplyFracture(pattern, strength));
                                 }
-                                ui.weak("Apply makes independent rigid chunks. Press Play to simulate; Stop restores their authored poses.");
+                                ui.weak("Press Play to simulate; Stop restores the original arrangement.");
                             });
                             section(ui, "Level Statistics", |ui| {
                                 let pieces = state.draft.as_ref().and_then(|d| d.generated().ok()).unwrap_or_default();
@@ -408,6 +462,9 @@ impl Editor {
                                     ui.label(count.to_string());
                                     ui.end_row();
                                 });
+                                if let Some(count) = runtime_bonds {
+                                    ui.weak(format!("Bonded groups in Play: {count}"));
+                                }
                                 if !pieces.is_empty() {
                                     ui.weak(format!("{} selected · Ctrl+click to toggle", state.picked.len()));
                                     for (i, piece) in pieces.iter().enumerate() {

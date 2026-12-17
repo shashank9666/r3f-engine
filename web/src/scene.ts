@@ -164,6 +164,9 @@ const object = z.strictObject({
   animate_in_physics: z.boolean().optional(),
   collision_shape: z.enum(["automatic", "box_bounds"]).optional(),
   fracture_mesh: fractureMesh.optional(),
+  fracture_bond: z.strictObject({
+    group:z.int().min(1).max(4294967295), break_impulse:z.number().min(.01).max(10_000_000),
+  }).optional(),
   contact_signal: z.boolean().optional(),
   blueprint: z.int().min(1).max(4294967295).nullable().optional(),
   volume: volume.nullable().optional(),
@@ -173,6 +176,8 @@ const object = z.strictObject({
 }).superRefine((o, ctx) => {
   if (o.fracture_mesh && (o.shape!=="box" || o.volume))
     ctx.addIssue({code:"custom",path:["fracture_mesh"],message:"A fracture mesh needs a solid box-derived actor"});
+  if (o.fracture_bond && (!o.fracture_mesh || !o.dynamic || o.animate_in_physics))
+    ctx.addIssue({code:"custom",path:["fracture_bond"],message:"Only dynamic fracture chunks can be bonded"});
   if (!o.material) return;
   try { materialSurface(o.material, o.color); }
   catch (error) { ctx.addIssue({code: "custom", path: ["material"], message: String(error)}); }
@@ -280,6 +285,15 @@ export const schema = z.strictObject({
       (joints)=>joints.every((j,i)=>i===0 ? j.parent===null : j.parent!==null && j.parent<i),
       "Expected a single parent-first rig hierarchy"),
   }).nullable().optional(),
+}).superRefine((scene,ctx)=>{
+  const groups=new Map<number,number>();
+  scene.objects.forEach((actor,i)=>{
+    const bond=actor.fracture_bond;
+    if(!bond) return;
+    if(groups.has(bond.group) && groups.get(bond.group)!==bond.break_impulse)
+      ctx.addIssue({code:"custom",path:["objects",i,"fracture_bond"],message:"All chunks in a group need the same break impulse"});
+    groups.set(bond.group,bond.break_impulse);
+  });
 });
 
 export type Scene = z.infer<typeof schema>;

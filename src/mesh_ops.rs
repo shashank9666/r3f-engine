@@ -120,6 +120,7 @@ pub fn mirror_duplicate(source: &Object, axis: usize) -> Result<Object, &'static
         result
     };
     let mut copy = source.clone();
+    copy.fracture_bond = None;
     copy.shape = match source.shape {
         Shape::SphereOctant => Shape::SphereOctantMirrored,
         Shape::SphereOctantMirrored => Shape::SphereOctant,

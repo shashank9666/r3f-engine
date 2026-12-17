@@ -8,7 +8,7 @@ use rapier3d::{
     na::{Quaternion, UnitQuaternion},
     prelude::*,
 };
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub const TICK: f32 = 1.0 / 60.0;
 const RECENT_CONTACTS: usize = 64;
@@ -30,6 +30,25 @@ fn physics_pose(rotation: Quat, translation: Vec3) -> Isometry<f32> {
     )
 }
 
+struct BondedCluster {
+    body: RigidBodyHandle,
+    group: u32,
+    break_impulse: f32,
+    members: Vec<ClusterMember>,
+}
+
+struct ClusterMember {
+    object: usize,
+    collider: ColliderHandle,
+    collider_offset: Isometry<f32>,
+}
+
+#[derive(Clone, Copy)]
+struct ClusterLink {
+    cluster: usize,
+    offset: Isometry<f32>,
+}
+
 pub struct Simulation {
     pipeline: PhysicsPipeline,
     islands: IslandManager,
@@ -42,6 +61,8 @@ pub struct Simulation {
     ccd: CCDSolver,
     handles: Vec<RigidBodyHandle>,
     sizes: Vec<Vec3>,
+    clusters: Vec<Option<BondedCluster>>,
+    cluster_links: Vec<Option<ClusterLink>>,
     tracks: Vec<(RigidBodyHandle, Vec<TransformKey>)>,
     active_contacts: BTreeSet<(usize, usize)>,
     pub recent_contacts: VecDeque<ContactEvent>,
@@ -143,6 +164,39 @@ impl Simulation {
             }
             handles.push(handle);
         }
+        // One body owns the individual solid hulls while bonded. Colliders retain actor
+        // identity for contacts and triggers; Rapier never collides a body with itself.
+        let mut pending = BTreeMap::<u32, (f32, Vec<usize>)>::new();
+        for (index, object) in scene.objects.iter().enumerate() {
+            if let Some(bond) = object.fracture_bond.filter(|_| object.dynamic && object.fracture_mesh.is_some()) {
+                let (limit, members) = pending.entry(bond.group).or_insert((bond.break_impulse, Vec::new()));
+                *limit = limit.min(bond.break_impulse);
+                members.push(index);
+            }
+        }
+        let mut clusters = Vec::new();
+        let mut cluster_links = vec![None; scene.objects.len()];
+        for (group, (break_impulse, objects)) in pending {
+            if objects.len() < 2 {
+                continue;
+            }
+            let pivot = *bodies[handles[objects[0]]].position();
+            let body = bodies.insert(RigidBodyBuilder::dynamic().position(pivot).ccd_enabled(true).build());
+            let mut members = Vec::new();
+            for object in objects {
+                let individual = handles[object];
+                let collider = bodies[individual].colliders()[0];
+                let collider_offset = *colliders[collider].position_wrt_parent().unwrap();
+                let offset = pivot.inverse() * bodies[individual].position();
+                colliders[collider].set_position_wrt_parent(offset * collider_offset);
+                colliders.set_parent(collider, Some(body), &mut bodies);
+                bodies[individual].set_enabled(false);
+                cluster_links[object] = Some(ClusterLink { cluster: clusters.len(), offset });
+                members.push(ClusterMember { object, collider, collider_offset });
+            }
+            bodies[body].recompute_mass_properties_from_colliders(&colliders);
+            clusters.push(Some(BondedCluster { body, group, break_impulse, members }));
+        }
         if let Some(land) = &scene.landscape {
             let (points, faces) = land.collision_mesh();
             let vertices = points
@@ -166,6 +220,8 @@ impl Simulation {
             colliders,
             handles,
             sizes,
+            clusters,
+            cluster_links,
             tracks,
             active_contacts: BTreeSet::new(),
             recent_contacts: VecDeque::new(),
@@ -228,8 +284,15 @@ impl Simulation {
             }
             Op::SetGravity { y } => self.gravity_y = *y,
             Op::Impulse { xyz: [x, y, z] } => {
-                if let Some(handle) = command.actor.and_then(|i| self.handles.get(i)) {
-                    self.bodies[*handle].apply_impulse(vector![*x, *y, *z], true);
+                if let Some(actor) = command.actor.filter(|&i| i < self.handles.len()) {
+                    let impulse = vector![*x, *y, *z];
+                    if let Some(link) = self.cluster_links[actor] {
+                        let cluster = self.clusters[link.cluster].as_ref().unwrap().body;
+                        let point = self.actor_pose(actor).translation.vector.into();
+                        self.bodies[cluster].apply_impulse_at_point(impulse, point, true);
+                    } else {
+                        self.bodies[self.handles[actor]].apply_impulse(impulse, true);
+                    }
                 }
             }
             _ => {}
@@ -278,33 +341,124 @@ impl Simulation {
         );
         self.ticks += 1;
         self.record_contacts();
-        self.despawn_kill_volume_actors();
+        let impacts = self.cluster_impacts();
+        let kills = self.mark_kill_volume_actors();
+        // Trigger overlap policy still excludes killed actors, but the solver's
+        // collider handles remain live until all event readers finish.
         self.record_trigger_overlaps();
+        for (cluster, impulse) in impacts {
+            let group = self.clusters[cluster].as_ref().unwrap().group;
+            self.release_cluster(cluster);
+            self.log_runtime(format!("Fracture | Bond group {group} broke at {impulse:.2} N·s"));
+        }
+        for actor in kills {
+            // A kill volume remains actor-local, not group-wide.
+            if let Some(link) = self.cluster_links[actor] {
+                self.release_cluster(link.cluster);
+            }
+            self.bodies[self.handles[actor]].set_enabled(false);
+        }
+    }
+
+    pub(crate) fn bonded_group_count(&self) -> usize {
+        self.clusters.iter().flatten().count()
+    }
+
+    fn actor_pose(&self, index: usize) -> Isometry<f32> {
+        if let Some(link) = self.cluster_links[index] {
+            let body = self.clusters[link.cluster].as_ref().unwrap().body;
+            self.bodies[body].position() * link.offset
+        } else {
+            *self.bodies[self.handles[index]].position()
+        }
+    }
+
+    fn cluster_impacts(&self) -> Vec<(usize, f32)> {
+        if self.bonded_group_count() == 0 {
+            return Vec::new();
+        }
+        let mut totals = vec![0.; self.clusters.len()];
+        for pair in self.narrow.contact_pairs().filter(|pair| pair.has_any_active_contact) {
+            let cluster = |handle: ColliderHandle| self.cluster_links
+                .get(self.colliders[handle].user_data as usize)
+                .and_then(|entry| entry.map(|link| link.cluster));
+            let a = cluster(pair.collider1);
+            let b = cluster(pair.collider2);
+            if a == b {
+                continue;
+            }
+            let impulse = pair.total_impulse_magnitude();
+            if impulse.is_finite() {
+                for index in a.into_iter().chain(b) {
+                    totals[index] += impulse;
+                }
+            }
+        }
+        // Don't accumulate resting weight forever. Sum only this fixed step's
+        // external normal impulses and process simultaneous breaks in ID order.
+        totals.into_iter().enumerate().filter(|&(i, impulse)| {
+            self.clusters[i].as_ref().is_some_and(|c| impulse >= c.break_impulse)
+        }).collect()
+    }
+
+    fn release_cluster(&mut self, id: usize) {
+        let cluster = self.clusters[id].take().expect("live bonded cluster");
+        let parent = &self.bodies[cluster.body];
+        let root_pose = *parent.position();
+        let root_center = *parent.center_of_mass();
+        let velocity = *parent.linvel();
+        let angular = *parent.angvel();
+        for member in cluster.members {
+            let link = self.cluster_links[member.object].take().unwrap();
+            let body = self.handles[member.object];
+            let pose = root_pose * link.offset;
+            let chunk = &mut self.bodies[body];
+            chunk.set_position(pose, false);
+            chunk.set_enabled(true);
+            self.local_gravity[member.object] = None;
+
+            // A fresh collider handle makes the broad-phase reconsider all
+            // sibling pairs that were excluded when they shared the same body.
+            let mut collider = self.colliders.remove(member.collider, &mut self.islands, &mut self.bodies, false)
+                .expect("bonded chunk owns its live collider");
+            collider.set_position_wrt_parent(member.collider_offset);
+            collider.set_position(pose * member.collider_offset);
+            self.colliders.insert_with_parent(collider, body, &mut self.bodies);
+            let chunk = &mut self.bodies[body];
+            chunk.recompute_mass_properties_from_colliders(&self.colliders);
+            let center = *chunk.center_of_mass();
+            chunk.set_linvel(velocity + angular.cross(&(center - root_center)), true);
+            chunk.set_angvel(angular, true);
+        }
+        self.bodies[cluster.body].set_enabled(false);
     }
 
     fn apply_local_gravity(&mut self) {
-        for (index, &handle) in self.handles.iter().enumerate() {
-            let b = &self.bodies[handle];
-            if self.destroyed[index] || !b.is_dynamic() {
-                continue;
-            }
-            let pos = Vec3::from_array((*b.translation()).into());
-            let chosen = self
-                .runtime_volumes
-                .iter()
-                .rev()
-                .find_map(|(_, v)| match v.volume {
-                    Some(Volume::Physics { gravity_y }) if volumes::contains(v, pos) => {
-                        Some(gravity_y)
-                    }
-                    _ => None,
-                });
+        for index in 0..self.handles.len() {
+            let (handle, position) = if let Some(link) = self.cluster_links[index] {
+                let cluster = self.clusters[link.cluster].as_ref().unwrap();
+                // A bonded group enters the gravity volume as one body, at its mass center.
+                if cluster.members[0].object != index {
+                    continue;
+                }
+                let b = &self.bodies[cluster.body];
+                (cluster.body, Vec3::from_array(b.center_of_mass().coords.into()))
+            } else {
+                let handle = self.handles[index];
+                let b = &self.bodies[handle];
+                if self.destroyed[index] || !b.is_dynamic() {
+                    continue;
+                }
+                (handle, Vec3::from_array((*b.translation()).into()))
+            };
+            let chosen = self.runtime_volumes.iter().rev().find_map(|(_, v)| match v.volume {
+                Some(Volume::Physics { gravity_y }) if volumes::contains(v, position) => Some(gravity_y),
+                _ => None,
+            });
             if chosen == self.local_gravity[index] && chosen.is_none() {
                 continue;
             }
             let b = &mut self.bodies[handle];
-            // A mass-scaled step impulse works even when world gravity is zero
-            // and avoids leaving persistent forces behind on exit.
             if chosen != self.local_gravity[index] {
                 b.set_gravity_scale(if chosen.is_some() { 0. } else { 1. }, true);
                 b.wake_up(true);
@@ -317,28 +471,30 @@ impl Simulation {
         }
     }
 
-    fn despawn_kill_volume_actors(&mut self) {
+    fn mark_kill_volume_actors(&mut self) -> Vec<usize> {
+        let mut kills = Vec::new();
+        if !self.runtime_volumes.iter().any(|(_, v)| v.volume == Some(Volume::KillZ)) {
+            return kills;
+        }
         for index in 0..self.handles.len() {
             let handle = self.handles[index];
-            let b = &self.bodies[handle];
-            if self.destroyed[index] || !b.is_dynamic() {
+            if self.destroyed[index] || !self.bodies[handle].is_dynamic() {
                 continue;
             }
-            let pos = Vec3::from_array((*b.translation()).into());
-            if let Some((volume_index, _)) = self
-                .runtime_volumes
-                .iter()
-                .find(|(_, v)| v.volume == Some(Volume::KillZ) && volumes::contains(v, pos))
-            {
+            let pos = Vec3::from_array(self.actor_pose(index).translation.vector.into());
+            if let Some((volume_index, _)) = self.runtime_volumes.iter().find(|(_, v)| {
+                v.volume == Some(Volume::KillZ) && volumes::contains(v, pos)
+            }) {
                 let message = format!(
                     "Volume | {} despawned {} for this Play session",
                     self.names[*volume_index], self.names[index]
                 );
                 self.destroyed[index] = true;
-                self.bodies[handle].set_enabled(false);
+                kills.push(index);
                 self.log_runtime(message);
             }
         }
+        kills
     }
 
     fn record_trigger_overlaps(&mut self) {
@@ -473,9 +629,9 @@ impl Simulation {
     }
 
     pub fn model(&self, index: usize) -> Mat4 {
-        let b = &self.bodies[self.handles[index]];
-        let p = b.translation();
-        let q = b.rotation().quaternion();
+        let pose = self.actor_pose(index);
+        let p = pose.translation.vector;
+        let q = pose.rotation.quaternion();
         Mat4::from_scale_rotation_translation(
             self.sizes[index],
             Quat::from_xyzw(q.i, q.j, q.k, q.w),
@@ -757,6 +913,122 @@ mod tests {
         assert_eq!(start, (1..13).map(|i| replay.model(i)).collect::<Vec<_>>());
         for _ in 0..180 { replay.tick(); }
         assert_eq!(landed, (1..13).map(|i| replay.model(i)).collect::<Vec<_>>());
+    }
+
+    fn bonded_test_scene(limit: f32) -> Scene {
+        let mut scene = Scene::example();
+        scene.landscape = None;
+        let mut floor = Object::new(Shape::Box, 0, Vec3::NEG_Y * 0.5);
+        floor.size = [32., 1., 32.];
+        floor.dynamic = false;
+        let mut source = Object::new(Shape::Box, 1, Vec3::Y * 4.);
+        source.size = [3.4, 2.8, 3.2];
+        source.rotation = [18., 34., -21.];
+        source.restitution = 0.15;
+        scene.objects = vec![floor];
+        scene.objects.extend(crate::mesh_ops::fracture_voronoi(&source, 12, 19).unwrap());
+        for shard in &mut scene.objects[1..] {
+            shard.fracture_bond = Some(crate::fracture_mesh::Bond {
+                group: 7,
+                break_impulse: limit,
+            });
+        }
+        scene.validate().unwrap();
+        scene
+    }
+
+    #[test]
+    fn bonded_cluster_falls_as_a_solid_before_releasing_on_impact() {
+        let scene = bonded_test_scene(45.);
+        let saved = scene.clone();
+        let mut sim = Simulation::new(&scene);
+        assert_eq!(sim.bonded_group_count(), 1);
+        let body = sim.clusters[0].as_ref().unwrap().body;
+        assert_eq!(sim.bodies[body].colliders().len(), 12);
+        assert!((sim.bodies[body].mass()-3.4*2.8*3.2).abs()<0.002);
+        let before = (1..13).map(|i| sim.model(1).inverse() * sim.model(i)).collect::<Vec<_>>();
+        for _ in 0..12 { sim.tick(); }
+        assert_eq!(sim.bonded_group_count(), 1);
+        assert!(sim.model(1).w_axis.y < scene.objects[1].position[1] - 0.15);
+        assert!((1..13).all(|i| (sim.model(1).inverse()*sim.model(i)).abs_diff_eq(before[i - 1],1e-5)));
+        let broken_at = (13..=180).find(|_| { sim.tick(); sim.bonded_group_count() == 0 }).unwrap();
+        assert!((15..65).contains(&broken_at), "broke at {broken_at}");
+        assert!(sim.take_blueprint_logs().any(|message| message.contains("Bond group 7 broke")));
+        assert!(sim.handles[1..].iter().all(|h| sim.bodies[*h].is_enabled() && sim.bodies[*h].colliders().len()==1));
+        for _ in broken_at+1..=180 { sim.tick(); }
+        assert!(sim.contact_starts >= 12);
+        let after = (1..13).map(|i| sim.model(i)).collect::<Vec<_>>();
+        assert!(after.iter().all(|m| (0.02..2.5).contains(&m.w_axis.y)));
+        let mut restart = Simulation::new(&scene);
+        assert_eq!(restart.bonded_group_count(),1);
+        for _ in 0..180 { restart.tick(); }
+        assert_eq!(after,(1..13).map(|i|restart.model(i)).collect::<Vec<_>>());
+        assert_eq!(scene,saved);
+    }
+
+    #[test]
+    fn bonded_cluster_can_rest_without_accumulating_damage_and_singleton_is_free() {
+        let mut scene = bonded_test_scene(crate::fracture_mesh::MAX_BREAK_IMPULSE);
+        let mut sim = Simulation::new(&scene);
+        for _ in 0..600 { sim.tick(); }
+        assert_eq!(sim.bonded_group_count(),1);
+        assert!(sim.contact_starts > 0);
+        let high = sim.model(1).w_axis.y;
+        assert!((0.05..3.0).contains(&high), "height={high}");
+        for shard in &mut scene.objects[2..] { shard.fracture_bond = None; }
+        assert_eq!(Simulation::new(&scene).bonded_group_count(),0);
+    }
+
+    #[test]
+    fn bonded_cluster_release_preserves_transforms_and_rigid_body_momentum() {
+        let scene = bonded_test_scene(45.);
+        let mut sim = Simulation::new(&scene);
+        let body = sim.clusters[0].as_ref().unwrap().body;
+        let parent = &mut sim.bodies[body];
+        parent.set_position(physics_pose(Quat::from_rotation_y(0.9), Vec3::new(4., -1., 5.)), true);
+        parent.set_linvel(vector![1., -4., 0.8], true);
+        parent.set_angvel(vector![0.4, 2.1, 1.3], true);
+        let velocity = *parent.linvel();
+        let angular = *parent.angvel();
+        let center = *parent.center_of_mass();
+        let mass = parent.mass();
+        let before = (1..13).map(|i|sim.model(i)).collect::<Vec<_>>();
+        sim.release_cluster(0);
+        let mut momentum = vector![0., 0., 0.];
+        for (i, h) in sim.handles.iter().copied().enumerate().skip(1) {
+            let b = &sim.bodies[h];
+            assert_eq!(before[i-1],sim.model(i));
+            assert_eq!(*b.angvel(),angular);
+            let expected = velocity + angular.cross(&(b.center_of_mass() - center));
+            assert!((b.linvel() - expected).norm() < 1e-5);
+            assert_eq!(b.colliders().len(),1);
+            let coll = &sim.colliders[b.colliders()[0]];
+            assert_eq!(coll.user_data as usize,i);
+            assert_eq!(coll.position(),b.position());
+            assert!(coll.shape().as_convex_polyhedron().is_some());
+            momentum += b.linvel() * b.mass();
+        }
+        assert!((momentum - velocity*mass).norm() < 0.001);
+    }
+
+    #[test]
+    fn bonded_cluster_kill_volume_only_removes_the_intersecting_shard() {
+        let mut scene = bonded_test_scene(crate::fracture_mesh::MAX_BREAK_IMPULSE);
+        scene.gravity_y = Some(0.);
+        let position = Vec3::from(scene.objects[1].position);
+        let mut kill = Volume::KillZ.make(13, position);
+        kill.size = [0.16; 3];
+        scene.objects.push(kill);
+        let mut sim = Simulation::new(&scene);
+        sim.tick();
+        assert_eq!(sim.bonded_group_count(), 0);
+        assert!(sim.is_destroyed(1));
+        assert!(!sim.bodies[sim.handles[1]].is_enabled());
+        assert!((2..13).all(|i| !sim.is_destroyed(i) && sim.bodies[sim.handles[i]].is_enabled()));
+        assert!(sim.take_blueprint_logs().any(|log| log.contains("despawned")));
+        for _ in 0..20 {
+            sim.tick(); // No stale collider handles after the group releases.
+        }
     }
 
     #[test]

@@ -72,6 +72,8 @@ pub struct Object {
     pub material: Option<crate::material::Graph>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fracture_mesh: Option<Arc<crate::fracture_mesh::Mesh>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fracture_bond: Option<crate::fracture_mesh::Bond>,
     pub dynamic: bool,
     #[serde(default, skip_serializing_if = "CollisionShape::is_automatic")]
     pub collision_shape: CollisionShape,
@@ -104,6 +106,7 @@ impl Object {
             },
             material: None,
             fracture_mesh: None,
+            fracture_bond: None,
             dynamic: true,
             collision_shape: CollisionShape::default(),
             animate_in_physics: false,
@@ -354,6 +357,12 @@ impl Scene {
         Ok(scene)
     }
 
+    pub fn next_fracture_group(&self) -> u32 {
+        (1..=self.objects.len() as u32 + 1)
+            .find(|group| !self.objects.iter().any(|o| o.fracture_bond.is_some_and(|bond| bond.group == *group)))
+            .expect("at least one free id in a set larger than the scene")
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if self.version != 1 {
             return Err("Expected scene version 1".into());
@@ -393,6 +402,7 @@ impl Scene {
         if !self.lighting.valid() || self.shot_camera.is_some_and(|c| !c.valid()) {
             return Err("Invalid lighting or shot camera settings".into());
         }
+        let mut bond_groups = std::collections::BTreeMap::new();
         for (index, obj) in self.objects.iter().enumerate() {
             if !valid_name(&obj.name) {
                 return Err(format!("Enter a name for object {}", index + 1));
@@ -408,6 +418,14 @@ impl Scene {
             }
             if obj.fracture_mesh.as_ref().is_some_and(|mesh| obj.shape != Shape::Box || obj.volume.is_some() || !mesh.valid()) {
                 return Err(format!("Invalid closed convex fracture mesh for {}", obj.name));
+            }
+            if let Some(bond) = obj.fracture_bond {
+                if !bond.valid() || obj.fracture_mesh.is_none() || !obj.dynamic || obj.animate_in_physics
+                    || bond_groups.insert(bond.group, bond.break_impulse)
+                        .is_some_and(|last| last != bond.break_impulse)
+                {
+                    return Err(format!("Invalid fracture bond or inconsistent group threshold for {}", obj.name));
+                }
             }
             let sphere = obj.shape == Shape::Sphere;
             if !obj.valid_driven_track() {

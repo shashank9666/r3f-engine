@@ -336,6 +336,7 @@ function Preview() {
         </div>
         <strong>{model?.name ?? scene.name}</strong>
         {(scene.blueprints || scene.objects.some((o) => o.volume && o.volume.kind !== "blocking")) && <small>Blueprints and volume effects run in the native editor only.</small>}
+        {!model && scene.objects.some(o=>o.fracture_bond) && <small>Fracture bonds are native-only. This preview simulates loose chunks.</small>}
         <nav>
           <input type="file" ref={input} hidden accept=".json" onChange={(event) => {
             const file = event.currentTarget.files?.[0];
