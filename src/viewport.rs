@@ -37,6 +37,30 @@ impl Editor {
         if !rect.is_positive() {
             return;
         }
+        let piloting = self.free_camera.is_some();
+        let preview = self.preview_frame();
+        let speed = self.workspace.speed;
+        if res.dragged_by(PointerButton::Secondary) && (piloting || self.pilot_moving) {
+            let drag = res.drag_delta();
+            self.camera.pilot_look(glam::vec2(drag.x, drag.y) * speed);
+            let movement = ui.input(|i| {
+                let axis = |up, down| i.key_down(up) as i32 as f32 - i.key_down(down) as i32 as f32;
+                let v = glam::vec3(
+                    axis(Key::D, Key::A),
+                    axis(Key::E, Key::Q),
+                    axis(Key::S, Key::W),
+                );
+                v.normalize_or_zero() * i.stable_dt * 7. * speed
+            });
+            self.camera.focus += self.camera.view().inverse().transform_vector3(movement);
+            self.pilot_moving |= drag != Vec2::ZERO || movement != Vec3::ZERO;
+            ui.ctx().request_repaint();
+        } else if self.pilot_moving && !ui.input(|i| i.pointer.secondary_down()) {
+            self.pilot_moving = false;
+            if piloting {
+                self.commit_pilot();
+            }
+        }
         let aspect = rect.aspect_ratio();
         let vp = self.camera.vp(aspect);
         let pointer = res.interact_pointer_pos().or_else(|| res.hover_pos());
@@ -51,7 +75,11 @@ impl Editor {
         };
         let mut closest = 8.;
         if let Some(index) = self.doc.selected.filter(|i| {
-            self.sim.is_none() && tool != Tool::Select && !self.workspace.hidden.contains(i)
+            self.sim.is_none()
+                && preview.is_none()
+                && !piloting
+                && tool != Tool::Select
+                && !self.workspace.hidden.contains(i)
         }) {
             let object = &self.doc.scene.objects[index];
             let center = Vec3::from(object.position);
@@ -152,21 +180,21 @@ impl Editor {
                     .enumerate()
                     .filter(|(n, _)| !self.workspace.hidden.contains(n))
                     .filter_map(|(n, o)| {
-                        o.hit(self.camera.eye(), ray).map(|distance| (n, distance))
+                        o.hit(self.camera.eye(), ray, preview)
+                            .map(|distance| (n, distance))
                     })
                     .min_by(|a, b| a.1.total_cmp(&b.1))
                     .map(|(index, _)| index);
             }
         }
-        if res.hovered() {
+        if res.hovered() && !piloting {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             self.camera.radius = (self.camera.radius
                 * (-scroll * 0.0025 * self.workspace.speed).exp())
             .clamp(0.4, 750.);
         }
         let drag = res.drag_delta();
-        let speed = self.workspace.speed;
-        if res.dragged_by(PointerButton::Middle) {
+        if !piloting && res.dragged_by(PointerButton::Middle) {
             self.camera
                 .pan(glam::vec2(drag.x, drag.y) * speed / rect.width());
         } else if let (Some(handle), Some(i)) = (&mut self.dragging, self.doc.selected) {
@@ -190,7 +218,7 @@ impl Editor {
                     }
                 }
             }
-        } else if res.dragged() {
+        } else if !piloting && res.dragged_by(PointerButton::Primary) {
             self.camera.orbit(glam::vec2(drag.x, drag.y) * speed);
         }
         if self.dragging.is_some() || active.is_some() {
@@ -200,6 +228,7 @@ impl Editor {
             camera: self.camera,
             grid: self.grid,
             shading: self.shading,
+            lighting: self.doc.scene.lighting,
             items: self
                 .doc
                 .scene
@@ -210,7 +239,7 @@ impl Editor {
                 .map(|(i, o)| Item {
                     model: match &self.sim {
                         Some(sim) => sim.model(i, o.size),
-                        None => o.model(),
+                        None => o.model_at(preview),
                     },
                     color: o.color,
                     shape: o.shape,
@@ -265,6 +294,15 @@ impl Editor {
                 }
                 painter.circle_filled(start, 2.6, Color32::from_gray(225));
             }
+        }
+        if piloting {
+            painter.text(
+                rect.left_top() + vec2(14., 14.),
+                Align2::LEFT_TOP,
+                "Piloting Shot Camera  |  Right-drag + WASD / Q E",
+                FontId::proportional(13.),
+                Color32::WHITE,
+            );
         }
         if !self.workspace.show_axes {
             return;

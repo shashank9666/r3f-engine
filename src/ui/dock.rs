@@ -605,6 +605,60 @@ impl Editor {
             prop(ui, "Camera speed", |ui| {
                 ui.add(Slider::new(&mut self.workspace.speed, 0.1..=3.));
             });
+            if header(ui, "Color & Environment", "") {
+                ui.add_enabled_ui(edit, |ui| {
+                    use crate::stage::{Lighting, ToneMap};
+                    let light = &mut self.doc.scene.lighting;
+                    prop(ui, "Tone Mapping", |ui| {
+                        ComboBox::from_id_salt("tone_mapping")
+                            .selected_text(light.tone_mapping.label())
+                            .show_ui(ui, |ui| {
+                                for mode in ToneMap::ALL {
+                                    ui.selectable_value(
+                                        &mut light.tone_mapping,
+                                        mode,
+                                        mode.label(),
+                                    );
+                                }
+                            });
+                    });
+                    prop(ui, "Exposure", |ui| {
+                        ui.add(
+                            DragValue::new(&mut light.exposure_ev)
+                                .speed(0.04)
+                                .range(-6. ..=6.)
+                                .suffix(" EV"),
+                        );
+                    });
+                    prop(ui, "Sky Brightness", |ui| {
+                        ui.add(
+                            DragValue::new(&mut light.sky_brightness)
+                                .speed(0.03)
+                                .range(0. ..=4.)
+                                .suffix("×"),
+                        );
+                    });
+                    prop(ui, "Sun Azimuth", |ui| {
+                        ui.add(
+                            DragValue::new(&mut light.sun_azimuth)
+                                .speed(1.)
+                                .range(-180. ..=180.)
+                                .suffix("°"),
+                        );
+                    });
+                    prop(ui, "Sun Elevation", |ui| {
+                        ui.add(
+                            DragValue::new(&mut light.sun_elevation)
+                                .speed(0.5)
+                                .range(-90. ..=90.)
+                                .suffix("°"),
+                        );
+                    });
+                    if ui.button("Reset lighting").clicked() {
+                        *light = Lighting::default();
+                    }
+                });
+            }
             return;
         }
         let Some(i) = self.doc.selected else {

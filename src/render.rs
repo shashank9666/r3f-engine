@@ -1,4 +1,4 @@
-use crate::{camera::Camera, scene::Shape};
+use crate::{camera::Camera, scene::Shape, stage::Lighting};
 use eframe::glow::{self, HasContext};
 use glam::{vec3, Mat4, Vec3};
 use std::f32::consts::{PI, TAU};
@@ -29,6 +29,7 @@ pub struct View {
     pub items: Vec<Item>,
     pub grid: bool,
     pub shading: Shading,
+    pub lighting: Lighting,
 }
 
 const SHADOW_SIZE: i32 = 2048;
@@ -106,9 +107,18 @@ unsafe fn compile(gl: &glow::Context, vert: &str, frag: &str) -> Result<glow::Pr
 impl Renderer {
     pub unsafe fn new(gl: &glow::Context) -> Result<Self, String> {
         let vert = include_str!("object.vert");
-        let program = compile(gl, vert, include_str!("object.frag"))?;
+        let display = include_str!("display.glsl");
+        let program = compile(
+            gl,
+            vert,
+            &include_str!("object.frag").replace("// DISPLAY_COLOR", display),
+        )?;
         let shadow = compile(gl, vert, "#version 330 core\nvoid main() {}")?;
-        let sky = compile(gl, include_str!("sky.vert"), include_str!("sky.frag"))?;
+        let sky = compile(
+            gl,
+            include_str!("sky.vert"),
+            &include_str!("sky.frag").replace("// DISPLAY_COLOR", display),
+        )?;
         let (data, cube, sphere) = meshes();
         let vao = gl.create_vertex_array()?;
         let vbo = gl.create_buffer()?;
@@ -220,17 +230,45 @@ impl Renderer {
         }
         let vp = view.camera.vp(w as f32 / h as f32);
         let focus = view.camera.focus;
-        let light = vec3(-0.56, 0.86, 0.35).normalize();
+        let lit = view.shading == Shading::Lit;
+        let light = view.lighting.sun();
+        let casting = lit && light.y > 0.;
+        let up = if light.y.abs() > 0.98 {
+            Vec3::Z
+        } else {
+            Vec3::Y
+        };
+        let gain = if lit {
+            2.0_f32.powf(view.lighting.exposure_ev)
+        } else {
+            1.
+        };
+        let sky_brightness = if lit {
+            view.lighting.sky_brightness
+        } else {
+            1.
+        };
+        let tone_mapping = if lit {
+            view.lighting.tone_mapping as i32
+        } else {
+            0
+        };
+        let display_uniforms = |program| {
+            let loc = |name| gl.get_uniform_location(program, name);
+            gl.uniform_1_f32(loc("exposure").as_ref(), gain);
+            gl.uniform_1_f32(loc("sky_brightness").as_ref(), sky_brightness);
+            gl.uniform_1_i32(loc("tone_mapping").as_ref(), tone_mapping);
+        };
         let extent = (view.camera.radius * 0.75).clamp(12., 150.);
         let light_vp = Mat4::orthographic_rh_gl(-extent, extent, -extent, extent, 0.1, extent * 6.)
-            * Mat4::look_at_rh(focus + light * extent * 3., focus, Vec3::Y);
+            * Mat4::look_at_rh(focus + light * extent * 3., focus, up);
         gl.disable(glow::BLEND);
         gl.disable(glow::SCISSOR_TEST);
         gl.bind_vertex_array(Some(self.vao));
         gl.enable(glow::DEPTH_TEST);
         gl.depth_mask(true);
         gl.depth_func(glow::LESS);
-        if view.shading == Shading::Lit {
+        if casting {
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.fbo));
             gl.viewport(0, 0, SHADOW_SIZE, SHADOW_SIZE);
             gl.clear(glow::DEPTH_BUFFER_BIT);
@@ -246,6 +284,7 @@ impl Renderer {
         gl.clear(glow::DEPTH_BUFFER_BIT);
         gl.disable(glow::DEPTH_TEST);
         gl.use_program(Some(self.sky));
+        display_uniforms(self.sky);
         let eye = view.camera.eye().to_array();
         gl.uniform_3_f32_slice(gl.get_uniform_location(self.sky, "eye").as_ref(), &eye);
         gl.uniform_matrix_4_f32_slice(
@@ -265,6 +304,8 @@ impl Renderer {
         let loc = |name: &str| gl.get_uniform_location(self.program, name);
         gl.uniform_1_i32(loc("shading").as_ref(), view.shading as i32);
         gl.uniform_1_i32(loc("shadow_map").as_ref(), 0);
+        gl.uniform_1_i32(loc("casts_sun").as_ref(), casting as i32);
+        display_uniforms(self.program);
         gl.uniform_3_f32_slice(loc("eye").as_ref(), &eye);
         gl.uniform_3_f32_slice(loc("sun").as_ref(), &light.to_array());
         gl.uniform_matrix_4_f32_slice(loc("light_vp").as_ref(), false, &light_vp.to_cols_array());

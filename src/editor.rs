@@ -3,6 +3,7 @@ use crate::{
     physics::Simulation,
     render::{Renderer, Shading},
     scene::{Object, Scene, Shape, LIMIT},
+    stage::FPS,
     viewport::AxisDrag,
 };
 use eframe::egui::{self, Context, Key};
@@ -22,6 +23,12 @@ pub struct Editor {
     pub doc: Snapshot,
     pub camera: Camera,
     pub sim: Option<Simulation>,
+    pub free_camera: Option<Camera>,
+    pub pilot_moving: bool,
+    pub timeline_open: bool,
+    pub animation_preview: bool,
+    pub animation_playing: bool,
+    pub animation_frame: f32,
     pub grid: bool,
     pub dragging: Option<AxisDrag>,
     pub snap: Option<f32>,
@@ -50,6 +57,10 @@ pub enum Action {
     Stop,
     Step,
     Focus,
+    SaveShotCamera,
+    PilotShotCamera,
+    KeyTransform,
+    DeleteKey,
     Home,
     Grid,
     Immersive,
@@ -84,6 +95,12 @@ impl Editor {
             doc: Snapshot { scene, selected },
             camera: Camera::default(),
             sim: None,
+            free_camera: None,
+            pilot_moving: false,
+            timeline_open: false,
+            animation_preview: false,
+            animation_playing: false,
+            animation_frame: 0.,
             grid: true,
             dragging: None,
             snap: None,
@@ -122,6 +139,12 @@ impl Editor {
         self.doc = Snapshot { scene, selected };
         self.path = path;
         self.camera = Camera::default();
+        self.sim = None;
+        self.free_camera = None;
+        self.pilot_moving = false;
+        self.animation_preview = false;
+        self.animation_playing = false;
+        self.animation_frame = 0.;
         self.undo.clear();
         self.redo.clear();
         self.dragging = None;
@@ -159,6 +182,48 @@ impl Editor {
         self.redo.clear();
     }
 
+    pub fn preview_frame(&self) -> Option<f32> {
+        (self.sim.is_none() && self.animation_preview).then_some(self.animation_frame)
+    }
+
+    pub fn animation_end(&self) -> u32 {
+        self.doc
+            .scene
+            .objects
+            .iter()
+            .filter_map(|o| o.keys.last())
+            .map(|k| k.frame)
+            .max()
+            .unwrap_or(0)
+            .max(240)
+    }
+
+    fn eject(&mut self) {
+        if let Some(free) = self.free_camera.take() {
+            self.camera = free;
+        }
+        self.pilot_moving = false;
+    }
+
+    pub fn commit_pilot(&mut self) {
+        let camera = self.camera.saved();
+        if self.doc.scene.shot_camera != Some(camera) {
+            self.doc.scene.shot_camera = Some(camera);
+            self.last_edit = f64::NEG_INFINITY;
+        }
+    }
+
+    fn resync_pilot(&mut self) {
+        if self.free_camera.is_some() {
+            if let Some(camera) = self.doc.scene.shot_camera {
+                self.camera = camera.into();
+                self.pilot_moving = false;
+            } else {
+                self.eject();
+            }
+        }
+    }
+
     fn action(&mut self, action: Action) {
         use Action::*;
         self.last_edit = f64::NEG_INFINITY;
@@ -171,33 +236,80 @@ impl Editor {
                 } else if let Err(e) = self.doc.scene.validate() {
                     error(e);
                 } else {
+                    self.eject();
+                    self.animation_playing = false;
+                    self.animation_preview = false;
                     self.sim = Some(Simulation::new(&self.doc.scene));
                 }
             }
-            Stop => self.sim = None,
+            Stop => {
+                self.sim = None;
+                self.animation_playing = false;
+                self.animation_preview = false;
+            }
             Step => {
                 if let Some(sim) = &mut self.sim {
                     sim.paused = true;
                     sim.tick();
                 }
             }
-            Home => self.camera = Camera::default(),
+            Home => {
+                self.eject();
+                self.camera = Camera::default();
+            }
             Grid => self.grid = !self.grid,
             Immersive => self.immersive = !self.immersive,
             Shade(mode) => self.shading = mode,
             Focus => {
+                self.eject();
                 if let Some(i) = self.doc.selected {
                     let obj = &self.doc.scene.objects[i];
                     self.camera.focus = if let Some(sim) = &self.sim {
                         sim.model(i, obj.size).w_axis.truncate()
                     } else {
-                        obj.position.into()
+                        obj.model_at(self.preview_frame()).w_axis.truncate()
                     };
                     self.camera.radius = (Vec3::from(obj.size).length() * 2.1).clamp(2., 380.);
                 }
             }
             _ if self.sim.is_some() => {}
             Save | SaveAs => self.save(matches!(action, SaveAs)),
+            SaveShotCamera => {
+                let before = self.doc.clone();
+                self.doc.scene.shot_camera = Some(self.camera.saved());
+                if self.doc != before {
+                    self.remember(before);
+                }
+            }
+            PilotShotCamera => {
+                if self.free_camera.is_some() {
+                    self.eject();
+                } else if let Some(camera) = self.doc.scene.shot_camera {
+                    self.free_camera = Some(self.camera);
+                    self.camera = camera.into();
+                }
+            }
+            KeyTransform | DeleteKey => {
+                if let Some(index) = self.doc.selected {
+                    if self.animation_playing
+                        || (self.animation_preview && matches!(action, KeyTransform))
+                    {
+                        return;
+                    }
+                    let before = self.doc.clone();
+                    let frame = self.animation_frame.round() as u32;
+                    let object = &mut self.doc.scene.objects[index];
+                    if matches!(action, KeyTransform) {
+                        object.set_key(frame);
+                        self.timeline_open = true;
+                    } else {
+                        object.keys.retain(|key| key.frame != frame);
+                    }
+                    if self.doc != before {
+                        self.remember(before);
+                    }
+                }
+            }
             Sample => {
                 if self.confirm_discard() {
                     self.load(Scene::example(), None);
@@ -230,6 +342,11 @@ impl Editor {
                             version: 1,
                             name: "Untitled".into(),
                             objects: vec![floor],
+                            lighting: crate::stage::Lighting {
+                                tone_mapping: crate::stage::ToneMap::Aces,
+                                ..Default::default()
+                            },
+                            shot_camera: None,
                         },
                         None,
                     );
@@ -239,12 +356,14 @@ impl Editor {
                 self.workspace.hidden.clear();
                 if let Some(prev) = self.undo.pop() {
                     self.redo.push(std::mem::replace(&mut self.doc, prev));
+                    self.resync_pilot();
                 }
             }
             Redo => {
                 self.workspace.hidden.clear();
                 if let Some(next) = self.redo.pop() {
                     self.undo.push(std::mem::replace(&mut self.doc, next));
+                    self.resync_pilot();
                 }
             }
             Add(_) | Duplicate | Delete => {
@@ -265,7 +384,11 @@ impl Editor {
                             let mut copy = objects[i].clone();
                             copy.name =
                                 format!("{} copy", copy.name.chars().take(59).collect::<String>());
-                            copy.position[0] = (copy.position[0] + copy.size[0] + 0.2).min(1000.);
+                            let offset = copy.size[0] + 0.2;
+                            copy.position[0] = (copy.position[0] + offset).min(1000.);
+                            for key in &mut copy.keys {
+                                key.position[0] = (key.position[0] + offset).min(1000.);
+                            }
                             objects.push(copy);
                             self.doc.selected = Some(objects.len() - 1);
                         }
@@ -329,6 +452,7 @@ impl Editor {
                     (Key::F, Focus),
                     (Key::Home, Home),
                     (Key::G, Grid),
+                    (Key::K, KeyTransform),
                 ] {
                     if i.key_pressed(key) {
                         return Some(action);
@@ -373,8 +497,24 @@ impl eframe::App for Editor {
                 ctx.request_repaint();
             }
         }
-        let mut action = self.shortcut(ctx);
-        if !ctx.wants_keyboard_input() {
+        if self.animation_playing && self.sim.is_none() {
+            self.animation_frame += ctx.input(|i| i.stable_dt) * FPS;
+            let end = self.animation_end() as f32;
+            if self.animation_frame >= end {
+                self.animation_frame = end;
+                self.animation_playing = false;
+            } else {
+                ctx.request_repaint();
+            }
+        }
+        let navigating_shot =
+            self.free_camera.is_some() && ctx.input(|i| i.pointer.secondary_down());
+        let mut action = if navigating_shot {
+            None
+        } else {
+            self.shortcut(ctx)
+        };
+        if !ctx.wants_keyboard_input() && !navigating_shot {
             self.workspace.shortcuts(ctx, &mut action);
         }
         let before = self.doc.clone();

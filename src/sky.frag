@@ -4,6 +4,8 @@ uniform mat4 inv_vp;
 uniform vec3 eye;
 uniform int grid;
 out vec4 result;
+uniform float sky_brightness;
+// DISPLAY_COLOR
 void main() {
     vec4 world=inv_vp*vec4(uv,.96,1.);
     vec3 rd=normalize(world.xyz/world.w-eye);
@@ -19,5 +21,8 @@ void main() {
     vec3 rgb=mix(floorColor,sky,smoothstep(-.16,.08,rd.y));
     rgb+=vec3(.055,.042,.026)*pow(max(0.,1.-length(uv+vec2(.75,-.8))*.58),2.);
     rgb*=1.-.095*dot(uv,uv);
-    result=vec4(rgb,1.);
+    float is_sky = smoothstep(-.16,.08,rd.y);
+    vec3 linear_sky = pow(max(rgb, vec3(0.0)), vec3(2.2));
+    linear_sky *= mix(1.0, sky_brightness, is_sky);
+    result=vec4(display_color(linear_sky),1.);
 }

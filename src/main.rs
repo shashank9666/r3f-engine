@@ -5,6 +5,7 @@ mod editor;
 mod physics;
 mod render;
 mod scene;
+mod stage;
 mod ui;
 mod viewport;
 
@@ -25,10 +26,18 @@ fn main() {
     };
     let (mut play, mut immersive, mut path) = (false, false, None);
     let mut shading = render::Shading::Lit;
+    let (mut shot_camera, mut preview_frame) = (false, None);
     for arg in std::env::args_os().skip(1) {
         match arg.to_str() {
             Some("--play") => play = true,
             Some("--immersive") => immersive = true,
+            Some("--shot-camera") => shot_camera = true,
+            Some(value) if value.starts_with("--preview-frame=") => {
+                preview_frame = value["--preview-frame=".len()..]
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|frame| *frame <= stage::MAX_FRAME);
+            }
             Some("--wireframe") => shading = render::Shading::Wireframe,
             _ => path = Some(std::path::PathBuf::from(arg)),
         }
@@ -45,6 +54,18 @@ fn main() {
             editor.shading = shading;
             if play {
                 editor.sim = Some(physics::Simulation::new(&editor.doc.scene));
+            } else {
+                if shot_camera {
+                    if let Some(camera) = editor.doc.scene.shot_camera {
+                        editor.free_camera = Some(editor.camera);
+                        editor.camera = camera.into();
+                    }
+                }
+                if let Some(frame) = preview_frame {
+                    editor.timeline_open = true;
+                    editor.animation_frame = frame as f32;
+                    editor.animation_preview = true;
+                }
             }
             Ok(Box::new(editor))
         }),

@@ -5,6 +5,9 @@ uniform ivec3 flags; // selected, runway, grid
 uniform int shading; // 0 lit, 1 unlit, 2 wireframe, 3 world normals
 uniform sampler2DShadow shadow_map;
 out vec4 result;
+uniform float sky_brightness;
+uniform int casts_sun;
+// DISPLAY_COLOR
 float shadow(){
     if(any(lessThan(shadow_pos,vec3(0.)))||any(greaterThan(shadow_pos,vec3(1.)))) return 1.;
     vec2 px = 1.0 / vec2(textureSize(shadow_map,0));
@@ -59,15 +62,15 @@ void main(){
         else if(abs(local_pos.y)<.20) base*=.54;
         else if(abs(local_pos.y+.31)<.027) base=vec3(.22,.73,.70);
     }
-    float visibility=shadow();
+    float visibility=casts_sun==1 ? shadow() : 0.;
     float diffuse=max(dot(n,sun),0.)*visibility;
     vec3 ambient=mix(vec3(.21,.23,.29),vec3(.58,.70,.90),.5+.5*n.y);
     vec3 bounce=vec3(.12,.09,.06)*max(0.,-n.y);
-    vec3 light=ambient+bounce+vec3(1.07,.93,.73)*diffuse;
-    vec3 h=normalize(v+sun);
+    vec3 light=(ambient+bounce)*sky_brightness+vec3(1.07,.93,.73)*diffuse;
+    vec3 h=(v+sun)/max(.0001,length(v+sun));
     float spec=pow(max(0.,dot(n,h)),52.)*.53*visibility;
-    vec3 rgb=pow(base,vec3(2.2))*light + vec3(spec) + (.11+.12*n.y)*edge*vec3(.76,.9,1.);
-    rgb=pow(rgb,vec3(1./2.2));
+    vec3 rgb=pow(base,vec3(2.2))*light + vec3(spec) + sky_brightness*max(0.,.11+.12*n.y)*edge*vec3(.76,.9,1.);
+    rgb=display_color(rgb);
     if(flags.x==1) {
         float rim=1.-smoothstep(.15,.25,facing);
         rgb=mix(rgb,vec3(1.,.64,.045),rim);

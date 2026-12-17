@@ -2,24 +2,33 @@ import { Suspense, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Canvas, useThree } from "@react-three/fiber";
 import { Physics, RigidBody, BallCollider, CuboidCollider } from "@react-three/rapier";
-import { EffectComposer, Vignette } from "@react-three/postprocessing";
-import { Color, MathUtils, PerspectiveCamera } from "three";
+import { EffectComposer, ToneMapping, Vignette } from "@react-three/postprocessing";
+import { Color, MathUtils, PerspectiveCamera, Vector3 } from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { ToneMappingMode } from "postprocessing";
 import example from "../../scenes/drop-yard.json";
 import { schema, type SceneObject, type Scene } from "./scene";
 import "./style.css";
 
-function Camera({ reset }: { reset: number }) {
+function Camera({ reset, shot }: { reset: number; shot: Scene["shot_camera"] }) {
   const { camera, gl, size } = useThree();
   useEffect(() => {
     const orbit = new OrbitControls(camera, gl.domElement);
     orbit.target.set(0, 1.12, 0);
     camera.position.set(9.6, 10.22, 15.66);
+    if (shot) {
+      orbit.target.fromArray(shot.focus);
+      camera.position.copy(orbit.target).add(new Vector3(
+        Math.sin(shot.yaw) * Math.cos(shot.pitch),
+        Math.sin(shot.pitch),
+        Math.cos(shot.yaw) * Math.cos(shot.pitch),
+      ).multiplyScalar(shot.radius));
+    }
     orbit.minDistance = 0.4;
     orbit.maxDistance = 750;
     orbit.update();
     return () => orbit.dispose();
-  }, [camera, gl, reset]);
+  }, [camera, gl, reset, shot]);
   useEffect(() => {
     if (camera instanceof PerspectiveCamera) {
       camera.fov = MathUtils.radToDeg(2 * Math.atan(0.505 / Math.min(1.30, size.width / size.height)));
@@ -27,6 +36,32 @@ function Camera({ reset }: { reset: number }) {
     }
   }, [camera, size]);
   return null;
+}
+
+function StageLight({ settings }: { settings: Scene["lighting"] }) {
+  const { gl } = useThree();
+  const brightness = settings?.sky_brightness ?? 1;
+  const ev = settings?.exposure_ev ?? 0;
+  const baseSun = new Vector3(-0.56, 0.86, 0.35).normalize();
+  const az = settings?.sun_azimuth === undefined
+    ? Math.atan2(baseSun.x, baseSun.z) : MathUtils.degToRad(settings.sun_azimuth);
+  const el = settings?.sun_elevation === undefined
+    ? Math.asin(baseSun.y) : MathUtils.degToRad(settings.sun_elevation);
+  const sun = new Vector3(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el)).multiplyScalar(16);
+  // Match the native Y-up sun direction; the browser's material/sky model remains independent.
+  const background = new Color("#576f86").multiplyScalar(brightness * 2 ** ev);
+  useEffect(() => { gl.toneMappingExposure = 2 ** ev; }, [gl, ev]);
+  return <>
+    <color attach="background" args={[background]} />
+    <fog attach="fog" args={[background, 23, 65]} />
+    <hemisphereLight args={["#e0eeff", "#787680", 1.75 * brightness]} />
+    <directionalLight
+      position={sun} intensity={sun.y > 0 ? 2.45 : 0} color="#fff3dd" castShadow={sun.y > 0}
+      shadow-mapSize={[2048, 2048]} shadow-bias={-0.0002} shadow-normalBias={0.015}
+      shadow-camera-left={-12} shadow-camera-right={12}
+      shadow-camera-top={12} shadow-camera-bottom={-12}
+    />
+  </>;
 }
 
 function Body({ object }: { object: SceneObject }) {
@@ -121,16 +156,8 @@ function Preview() {
       {error && <aside role="alert">{error} <button onClick={() => showError("")}>Dismiss</button></aside>}
       <section aria-label="3D viewport">
         <Canvas shadows dpr={[1, 1.5]} camera={{ near: 0.03, far: 3000 }}>
-          <color attach="background" args={["#576f86"]} />
-          <fog attach="fog" args={["#576f86", 23, 65]} />
-          <Camera reset={camera} />
-          <hemisphereLight args={["#e0eeff", "#787680", 1.75]} />
-          <directionalLight
-            position={[-9, 13.8, 5.6]} intensity={2.45} color="#fff3dd" castShadow
-            shadow-mapSize={[2048, 2048]} shadow-bias={-0.0002} shadow-normalBias={0.015}
-            shadow-camera-left={-12} shadow-camera-right={12}
-            shadow-camera-top={12} shadow-camera-bottom={-12}
-          />
+          <StageLight settings={scene.lighting} />
+          <Camera reset={camera} shot={scene.shot_camera} />
           <gridHelper args={[100, 100, "#7590a6", "#647e98"]} position-y={-0.68} />
           <Suspense fallback={null}>
             <Physics key={revision} paused={!playing} timeStep={1 / 60} gravity={[0, -9.81, 0]}>
@@ -139,6 +166,10 @@ function Preview() {
           </Suspense>
           <EffectComposer multisampling={2}>
             <Vignette offset={0.28} darkness={0.52} />
+            {scene.lighting && <ToneMapping mode={
+              scene.lighting.tone_mapping === "aces" ? ToneMappingMode.ACES_FILMIC
+                : scene.lighting.tone_mapping === "neutral" ? ToneMappingMode.NEUTRAL : ToneMappingMode.LINEAR
+            } />}
           </EffectComposer>
         </Canvas>
       </section>

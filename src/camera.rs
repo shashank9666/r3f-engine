@@ -1,6 +1,8 @@
 use glam::{vec3, Mat4, Vec2, Vec3};
 
-#[derive(Clone, Copy)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera {
     pub focus: Vec3,
     pub yaw: f32,
@@ -19,6 +21,35 @@ impl Default for Camera {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedCamera {
+    pub focus: [f32; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    pub radius: f32,
+}
+
+impl SavedCamera {
+    pub fn valid(self) -> bool {
+        self.focus.iter().all(|n| (-10_000. ..=10_000.).contains(n))
+            && (-std::f32::consts::PI..=std::f32::consts::PI).contains(&self.yaw)
+            && (-1.571..=1.571).contains(&self.pitch)
+            && (0.4..=750.).contains(&self.radius)
+    }
+}
+
+impl From<SavedCamera> for Camera {
+    fn from(c: SavedCamera) -> Self {
+        Self {
+            focus: c.focus.into(),
+            yaw: c.yaw,
+            pitch: c.pitch,
+            radius: c.radius,
+        }
+    }
+}
+
 impl Camera {
     pub fn eye(&self) -> Vec3 {
         self.focus
@@ -28,6 +59,26 @@ impl Camera {
                     self.pitch.sin(),
                     self.yaw.cos() * self.pitch.cos(),
                 )
+    }
+
+    pub fn saved(self) -> SavedCamera {
+        let yaw = (self.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+            - std::f32::consts::PI;
+        SavedCamera {
+            focus: self
+                .focus
+                .clamp(Vec3::splat(-10_000.), Vec3::splat(10_000.))
+                .to_array(),
+            yaw,
+            pitch: self.pitch,
+            radius: self.radius,
+        }
+    }
+
+    pub fn pilot_look(&mut self, delta: Vec2) {
+        let eye = self.eye();
+        self.orbit(delta);
+        self.focus += eye - self.eye();
     }
 
     pub fn view(&self) -> Mat4 {
@@ -61,6 +112,17 @@ impl Camera {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn piloting_turns_without_orbiting_the_eye() {
+        let mut c = Camera::default();
+        let eye = c.eye();
+        c.pilot_look(Vec2::new(80., 18.));
+        assert!((eye - c.eye()).length() < 1e-5);
+        let stored = c.saved();
+        assert!(stored.valid());
+        assert!((Camera::from(stored).eye() - eye).length() < 1e-5);
+    }
+
     #[test]
     fn center_ray_tracks_orbit() {
         let mut c = Camera::default();

@@ -655,8 +655,33 @@ impl Editor {
                     ui.add(Slider::new(&mut self.workspace.speed, 0.1..=3.).fixed_decimals(1));
                 });
             }
-            let camera = dropdown(ui, Icon::Camera, "Perspective", 110., TEXT, BUTTON);
+            let camera_label = if self.free_camera.is_some() {
+                "Shot Camera"
+            } else {
+                "Perspective"
+            };
+            let camera = dropdown(ui, Icon::Camera, camera_label, 110., TEXT, BUTTON);
             popup(ui, camera, |ui| {
+                item(
+                    ui,
+                    q,
+                    "Save view as Shot Camera",
+                    Action::SaveShotCamera,
+                    self.sim.is_none(),
+                );
+                let pilot = if self.free_camera.is_some() {
+                    "Eject to free view"
+                } else {
+                    "Pilot Shot Camera"
+                };
+                item(
+                    ui,
+                    q,
+                    pilot,
+                    Action::PilotShotCamera,
+                    self.sim.is_none() && self.doc.scene.shot_camera.is_some(),
+                );
+                ui.checkbox(&mut self.timeline_open, "Animation controls");
                 item(ui, q, "Reset perspective", Action::Home, true);
                 item(
                     ui,
@@ -670,7 +695,10 @@ impl Editor {
                     ("Right", std::f32::consts::FRAC_PI_2, 0.),
                     ("Top", 0., 1.5706),
                 ] {
-                    if ui.button(title).clicked() {
+                    if ui
+                        .add_enabled(self.free_camera.is_none(), Button::new(title))
+                        .clicked()
+                    {
                         self.camera.yaw = yaw;
                         self.camera.pitch = pitch;
                         ui.memory_mut(|m| m.close_popup());

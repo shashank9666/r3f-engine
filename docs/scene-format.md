@@ -33,7 +33,7 @@ A scene is one UTF-8 JSON file, up to 1 MiB, with a version, a name and an order
 }
 ```
 
-All fields are required. Both readers reject unknown fields. Coordinates use a right-handed world with +Y up.
+The fields in the example are required. Both readers reject unknown fields. Coordinates use a right-handed world with +Y up.
 
 | Field | Meaning |
 | --- | --- |
@@ -49,6 +49,12 @@ All fields are required. Both readers reject unknown fields. Coordinates use a r
 
 Both runtimes use gravity of −9.81 m/s² along Y and a 1/60-second timestep. Colliders are ideal boxes or spheres. The background grid is a visual guide. Place a fixed box under an object to catch it.
 
-Camera position, selection, undo history and simulated poses are transient. The native renderer adds rounded box edges and markings on wide, thin slabs. The web preview uses plain box geometry and a post-processing vignette. The two Rapier builds may diverge after contact.
+Optional v1 fields are supported by both readers. Older files without them still open:
+
+- Scene `lighting`: `tone_mapping` (`none`, `aces`, or `neutral`), `exposure_ev` (−6…6), `sky_brightness` (0…4), `sun_azimuth` (−180…180° from +Z toward +X), and `sun_elevation` (−90…90°). Missing fields preserve the old lighting and exposure.
+- Scene `shot_camera`: `focus` XYZ, `yaw` and `pitch` in radians, and `radius` in meters. The browser opens at the saved framing; native uses it when piloted.
+- Object `keys`: sorted unique `frame` indices (0…36,000 at 24 fps) with `position`, `rotation`, and `size` as above. Native animation preview evaluates these tracks. Web physics preview accepts them but uses the base transforms.
+
+The free editor camera, selection, undo history and simulated poses are transient. The native renderer adds rounded box edges and markings on wide, thin slabs. The web preview uses plain box geometry and a post-processing vignette. The two Rapier builds may diverge after contact.
 
 See [Drop Yard](../scenes/drop-yard.json) for a complete level. The native reader is in [scene.rs](../src/scene.rs) and the web reader is in [scene.ts](../web/src/scene.ts).

@@ -367,8 +367,87 @@ impl Editor {
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.;
                 self.view_bar(ui, action);
+                if self.timeline_open && !self.immersive {
+                    self.timeline(ui, action);
+                }
                 self.viewport(ui);
             });
         bars::window_resize(ctx);
+    }
+}
+
+impl Editor {
+    fn timeline(&mut self, ui: &mut Ui, action: &mut Option<Action>) {
+        use crate::stage::MAX_FRAME;
+        let end = self.animation_end();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Animation").strong());
+            ui.add_enabled_ui(self.sim.is_none(), |ui| {
+                if ui
+                    .button(if self.animation_playing {
+                        "Pause"
+                    } else {
+                        "Play keys"
+                    })
+                    .clicked()
+                {
+                    if self.animation_playing {
+                        self.animation_playing = false;
+                    } else {
+                        self.animation_preview = true;
+                        if self.animation_frame >= end as f32 {
+                            self.animation_frame = 0.;
+                        }
+                        self.animation_playing = true;
+                    }
+                }
+                if ui.button("Edit pose").clicked() {
+                    self.animation_preview = false;
+                    self.animation_playing = false;
+                }
+                let mut frame = self.animation_frame.round().clamp(0., MAX_FRAME as f32) as u32;
+                let shown_end = end.max(frame);
+                if ui
+                    .add(Slider::new(&mut frame, 0..=shown_end).text("Frame · 24 fps"))
+                    .changed()
+                {
+                    self.animation_frame = frame as f32;
+                    self.animation_preview = true;
+                    self.animation_playing = false;
+                }
+                if ui
+                    .add_enabled(
+                        !self.animation_playing,
+                        DragValue::new(&mut frame)
+                            .range(0..=MAX_FRAME)
+                            .prefix("Set "),
+                    )
+                    .changed()
+                {
+                    self.animation_frame = frame as f32;
+                }
+                if ui
+                    .add_enabled(
+                        self.doc.selected.is_some() && !self.animation_preview,
+                        Button::new("Set key"),
+                    )
+                    .clicked()
+                {
+                    *action = Some(Action::KeyTransform);
+                }
+                if let Some(obj) = self.doc.selected.map(|i| &self.doc.scene.objects[i]) {
+                    if ui
+                        .add_enabled(
+                            !self.animation_playing && obj.keys.iter().any(|k| k.frame == frame),
+                            Button::new("Delete key"),
+                        )
+                        .clicked()
+                    {
+                        *action = Some(Action::DeleteKey);
+                    }
+                    ui.label(format!("{} keys", obj.keys.len()));
+                }
+            });
+        });
     }
 }

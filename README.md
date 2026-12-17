@@ -27,6 +27,12 @@ The **Details** tab edits the selected actor. Select **World Settings** to renam
 
 The **Content Drawer** offers cube and sphere primitives, the built-in example and a file picker. The **Output Log** shows editor actions. Try `wireframe`, `lit` or `focus` in **Cmd**. Press **F1** for the command list.
 
+## Lighting, Shot Camera, and animation
+
+- In **World Settings → Color & Environment**, select ACES Filmic, Neutral, or None. Exposure is measured in stops. Sky brightness changes both the backdrop and the ambient fill; Sun Azimuth and Elevation change the sun and its shadows together. Existing levels keep their original defaults.
+- In the **Perspective** menu, choose **Save view as Shot Camera**, then **Pilot Shot Camera**. Hold the right mouse button to look around and move with WASD/Q/E. Releasing the button saves one undoable camera move. **Eject to free view** returns to the previous editor view.
+- Toggle **Animation controls** in the **Perspective** menu, or press **K** to set the selected object's transform key. Use **Edit pose** to author the actor, set the frame with the numeric field, then **Set key**. Scrub or use **Play keys** to preview. One key holds its full transform at every frame; multiple keys interpolate. Animation preview is separate from physics.
+
 ## Desktop controls
 
 | Action | Input |
@@ -62,6 +68,8 @@ Pass a file path to open a scene directly. Add `--play` before the path to start
 ```powershell
 .\target\release\r3f-engine.exe --play --immersive .\scenes\drop-yard.json
 ```
+
+To open a cinematic view directly, add `--shot-camera` and optionally `--preview-frame=24` (requires authored keys to change the pose).
 
 ## Run the optional preview
 
