@@ -41,6 +41,17 @@ fn angles(rot: Quat) -> [f32; 3] {
 }
 
 impl Editor {
+    fn sheet_track_label(&self, track: Track) -> Option<String> {
+        match track {
+            Track::Camera => Some("Shot Camera".into()),
+            Track::Object(i) => self.doc.scene.objects.get(i)
+                .filter(|object| object.volume.is_none())
+                .map(|object| object.name.clone()),
+            Track::Joint(i) => self.doc.scene.rig.as_ref()?.joints.get(i)
+                .map(|joint| format!("Rig > {}", joint.name)),
+        }
+    }
+
     fn apply_key(&mut self, at: KeyRef, key: DKey) {
         let mut result = self.doc.scene.clone();
         if dope::put(&mut result, at, key) {
@@ -90,7 +101,24 @@ impl Editor {
         }
     }
 
+    fn visible_sequenced_camera(&self) -> Option<crate::camera::SavedCamera> {
+        self.preview_frame()
+            .filter(|_| self.dope.preview_shot)
+            .and_then(|frame| self.doc.scene.camera_at(frame))
+    }
+
     fn capture_sheet_key(&mut self, track: Track, frame: u32, viewport_camera: bool) {
+        if self.sim.is_some() {
+            return;
+        }
+        let visible_shot = self.visible_sequenced_camera();
+        if viewport_camera && visible_shot.is_none()
+            && self.camera.projection != crate::camera::Projection::Perspective
+        {
+            self.dope.status = "Switch to Perspective to key the viewport camera.".into();
+            return;
+        }
+        self.animation_playing = false;
         let at = KeyRef { track, frame };
         let easing = dope::get(&self.doc.scene, at).map_or(KeyEasing::Linear, DKey::easing);
         let key = match track {
@@ -124,7 +152,7 @@ impl Editor {
             }
             Track::Camera => {
                 let camera = if viewport_camera {
-                    self.camera.saved()
+                    visible_shot.unwrap_or_else(|| self.camera.saved())
                 } else if self.animation_preview {
                     self.doc
                         .scene
@@ -152,7 +180,9 @@ impl Editor {
                 else {
                     return;
                 };
-                let rotation = if self.animation_preview {
+                let rotation = if let Some(DKey::Joint(existing)) = dope::get(&self.doc.scene, at) {
+                    if self.animation_preview { existing.rotation } else { joint.rotation }
+                } else if self.animation_preview && !joint.keys.is_empty() {
                     angles(joint.orientation_at(Some(frame as f32)))
                 } else {
                     joint.rotation
@@ -166,7 +196,7 @@ impl Editor {
         };
         self.fresh_key_edit();
         self.apply_key(at, key);
-        if dope::get(&self.doc.scene, at).is_some() {
+        if self.dope.status.is_empty() && dope::get(&self.doc.scene, at).is_some() {
             self.choose_key(at, false);
             if track == Track::Camera {
                 self.dope.preview_shot = true;
@@ -198,15 +228,19 @@ impl Editor {
             .retain(|key| dope::get(&self.doc.scene, *key).is_some());
         if self.sim.is_some() {
             ui.horizontal(|ui| {
-                ui.label("Dope Sheet · Stop physics to edit keys.");
+                ui.label("Stop physics to edit Sequencer keys.");
+                if ui.button("Stop physics").clicked() {
+                    *action = Some(Action::Stop);
+                }
                 if ui.small_button("Close").clicked() {
                     self.timeline_open = false;
                 }
             });
             return;
         }
-        if self.dope.active.is_none() {
-            self.dope.active = self.doc.selected.map(Track::Object).or(Some(Track::Camera));
+        if self.dope.active.and_then(|track| self.sheet_track_label(track)).is_none() {
+            self.dope.active = self.doc.selected.map(Track::Object)
+                .filter(|track| self.sheet_track_label(*track).is_some()).or(Some(Track::Camera));
         }
         let end = self.animation_end();
         let frame = self.animation_frame.round().clamp(0., MAX_FRAME as f32) as u32;
@@ -284,38 +318,55 @@ impl Editor {
                     .desired_width(140.),
             );
             ui.checkbox(&mut self.dope.keyed_only, "Keyed only");
-            if self.doc.scene.rig.is_none() && ui.small_button("Add Practice Rig").clicked() {
-                *action = Some(Action::AddPracticeRig);
-            }
             if let Some(track) = self.dope.active {
-                if ui
-                    .add_enabled(!self.animation_playing, Button::new("Set key at playhead"))
+                if ui.button("Set key at playhead")
+                    .on_hover_text("Captures the active track here. Pauses playback if needed.")
                     .clicked()
                 {
                     self.capture_sheet_key(track, frame, false);
                 }
-                if track == Track::Camera
-                    && ui
-                        .add_enabled(
-                            !self.animation_playing
-                                && !(self.animation_preview && self.dope.preview_shot),
-                            Button::new("Camera key from view"),
-                        )
-                        .on_hover_text(
-                            "Disable Preview shot to capture your free viewport or piloted camera.",
-                        )
-                        .clicked()
-                {
-                    self.capture_sheet_key(track, frame, true);
-                }
             }
+            ui.menu_button("Key options", |ui| {
+                if let Some(track) = self.doc.selected.map(Track::Object).filter(|track| Some(*track) != self.dope.active) {
+                    if let Some(label) = self.sheet_track_label(track) {
+                        if ui.button(format!("Key selected actor: {label}")).clicked() {
+                            self.capture_sheet_key(track, frame, false);
+                            ui.close_menu();
+                        }
+                    }
+                }
+                let previewing_shot = self.visible_sequenced_camera().is_some();
+                if previewing_shot && ui.button("Aim viewport camera instead").clicked() {
+                    self.dope.preview_shot = false;
+                    self.animation_playing = false;
+                    ui.close_menu();
+                }
+                if !previewing_shot && self.camera.projection != crate::camera::Projection::Perspective {
+                    if ui.button("Switch to Perspective for camera keys").clicked() {
+                        *action = Some(Action::Projection(crate::camera::Projection::Perspective));
+                        ui.close_menu();
+                    }
+                } else if ui.button("Key visible camera")
+                    .on_hover_text("Captures the camera pose currently shown in the viewport.")
+                    .clicked()
+                {
+                    self.capture_sheet_key(Track::Camera, frame, true);
+                    ui.close_menu();
+                }
+                if self.doc.scene.rig.is_none() && ui.button("Add Practice Rig").clicked() {
+                    *action = Some(Action::AddPracticeRig);
+                    ui.close_menu();
+                }
+            });
             if ui
                 .add_enabled(
-                    !self.dope.selection.is_empty() && !self.animation_playing,
+                    !self.dope.selection.is_empty(),
                     Button::new("Delete selected"),
                 )
+                .on_disabled_hover_text("Select one or more key diamonds first.")
                 .clicked()
             {
+                self.animation_playing = false;
                 *action = Some(Action::DeleteDopeKeys);
             }
         });
@@ -566,28 +617,65 @@ impl Editor {
         }
     }
 
+    #[cfg(feature = "capture")]
+    pub(crate) fn capture_sequencer_controls(&mut self) {
+        use crate::camera::Projection;
+        self.load_animation_lab();
+        let track = Track::Joint(0);
+        let frame = 17;
+        let at = KeyRef { track, frame };
+        let rest = self.doc.scene.rig.as_ref().unwrap().joints[0].rotation;
+        let sampled = self.doc.scene.rig.as_ref().unwrap().joints[0].orientation_at(Some(frame as f32));
+        self.animation_frame = frame as f32;
+        self.animation_playing = true;
+        self.capture_sheet_key(track, frame, false);
+        assert!(!self.animation_playing && self.animation_preview && self.dope.selection.contains(&at));
+        let DKey::Joint(key) = dope::get(&self.doc.scene, at).unwrap() else { panic!("joint key"); };
+        assert!(sampled.dot(crate::stage::orientation(key.rotation)).abs() > 0.9999);
+        assert_eq!(self.doc.scene.rig.as_ref().unwrap().joints[0].rotation, rest);
+
+        let visible = self.visible_sequenced_camera().unwrap();
+        assert_ne!(visible, self.camera.saved());
+        self.capture_sheet_key(Track::Camera, frame, true);
+        let at = KeyRef { track: Track::Camera, frame };
+        let DKey::Camera(key) = dope::get(&self.doc.scene, at).unwrap() else { panic!("camera key"); };
+        assert_eq!(key.camera, visible);
+
+        self.dope.preview_shot = false;
+        self.camera.projection = Projection::Top;
+        self.capture_sheet_key(Track::Camera, frame + 1, true);
+        assert!(dope::get(&self.doc.scene, KeyRef { frame: frame + 1, ..at }).is_none());
+        self.camera.projection = Projection::Perspective;
+        self.camera.focus.x += 1.;
+        let viewport = self.camera.saved();
+        self.capture_sheet_key(Track::Camera, frame, true);
+        let DKey::Camera(key) = dope::get(&self.doc.scene, at).unwrap() else { panic!("camera key"); };
+        assert_eq!(key.camera, viewport);
+        self.choose_track(track);
+        self.dope.selection.clear();
+        self.dope.status.clear();
+        self.doc.scene.validate().unwrap();
+    }
+
     fn key_inspector(&mut self, ui: &mut Ui, representative: Option<KeyRef>) {
         let Some(at) = representative else {
-            if let Some(joint) = self
-                .dope
-                .active
-                .and_then(|track| match track {
-                    Track::Joint(i) => Some(i),
-                    _ => None,
-                })
-                .and_then(|i| {
-                    self.doc
-                        .scene
-                        .rig
-                        .as_mut()
-                        .and_then(|rig| rig.joints.get_mut(i))
-                })
-            {
-                ui.add_enabled_ui(!self.animation_preview, |ui| {
+            if let Some(Track::Joint(i)) = self.dope.active {
+                if self.animation_preview {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Key and edit joint here").clicked() {
+                            let frame = self.animation_frame.round().clamp(0., MAX_FRAME as f32) as u32;
+                            self.capture_sheet_key(Track::Joint(i), frame, false);
+                        }
+                        if ui.button("Edit rest rotation").clicked() {
+                            self.animation_playing = false;
+                            self.animation_preview = false;
+                        }
+                    });
+                } else if let Some(joint) = self.doc.scene.rig.as_mut().and_then(|rig| rig.joints.get_mut(i)) {
                     ui.horizontal_wrapped(|ui| {
                         axis_values(ui, "Rest rotation", &mut joint.rotation, -360. ..=360.);
-                    })
-                });
+                    });
+                }
             }
             return;
         };
@@ -597,7 +685,15 @@ impl Editor {
         let mut key = original;
         let mut ease = key.easing();
         let mut requested = at.frame;
-        ui.add_enabled_ui(!self.animation_playing,|ui| {
+        if self.animation_playing {
+            if ui.button("Pause on selected key to edit").clicked() {
+                self.animation_playing = false;
+                self.animation_frame = at.frame as f32;
+            } else {
+                return;
+            }
+        }
+        ui.scope(|ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.strong(format!("{} selected",self.dope.selection.len()));
                 ui.add(DragValue::new(&mut requested).range(0..=MAX_FRAME).prefix("Move to "));

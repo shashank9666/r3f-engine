@@ -1128,6 +1128,10 @@ impl eframe::App for Editor {
                     self.action(Action::Stop);
                     self.saved = self.doc.scene.clone();
                 }
+                if std::env::var_os("R3F_CAPTURE_SEQUENCER_CONTROLS").is_some() {
+                    self.capture_sequencer_controls();
+                    self.saved = self.doc.scene.clone();
+                }
                 if let Ok(check) = std::env::var("R3F_CAPTURE_UI_ACCESS") {
                     self.capture_ui_access(&check);
                 }

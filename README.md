@@ -73,7 +73,7 @@ Landscape strokes and primitive operations undo as single edits and persist in l
 
 Open **File → Open Animation Lab** for an object, shot camera, and articulated practice rig with sample keys. **Animation Mode** opens the bottom Sequencer with the Dope Sheet. Click a diamond to select that key or Shift/Ctrl-click to select more. Drag the selection to move it in time without overwriting other keys. Use the ruler to scrub, and the inspector to type values or set the selected keys' outgoing easing: Linear, Smooth, Hold, Ease In, Ease Out, or Ease In/Out.
 
-Object rows edit position, XYZ rotation, and size together on each transform key. The camera row edits focus, yaw, pitch, and distance. Turn off **Preview shot** to key your current viewport or piloted camera instead. **Add Practice Rig** gives you an FK joint hierarchy, with a local rotation track for each joint. Imported skinning, IK, and per-axis key timing are not available yet.
+Object rows edit position, XYZ rotation, and size together on each transform key. The camera row edits focus, yaw, pitch, and distance. **Key options → Key visible camera** captures the view on screen. Use **Aim viewport camera instead** there to leave shot preview and frame a new key. **Add Practice Rig** in the same menu gives you an FK hierarchy. Select a joint row while scrubbing and click **Key and edit joint here** to key its sampled rotation without changing its rest pose. Imported skinning, IK, and per-axis key timing are not available yet.
 
 ## Desktop controls
 
