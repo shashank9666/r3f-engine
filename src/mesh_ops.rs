@@ -61,6 +61,7 @@ fn piece(
         dynamic,
         animate_in_physics: false,
         contact_signal: false,
+        blueprint: None,
         keys: Vec::new(),
         ..source.clone()
     })

@@ -27,6 +27,7 @@ pub struct Item {
     pub color: [u8; 3],
     pub shape: Shape,
     pub selected: bool,
+    pub surface: Option<crate::material::Surface>,
 }
 
 pub struct View {
@@ -128,6 +129,15 @@ unsafe fn compile(gl: &glow::Context, vert: &str, frag: &str) -> Result<glow::Pr
 }
 
 impl Renderer {
+    pub(crate) fn mesh_vertex_count(&self, shape: Shape) -> usize {
+        match shape {
+            Shape::Box => self.cube.len(),
+            Shape::Sphere => self.sphere.len(),
+            Shape::SphereOctant => self.octants[0].len(),
+            Shape::SphereOctantMirrored => self.octants[1].len(),
+        }
+    }
+
     pub unsafe fn new(gl: &glow::Context) -> Result<Self, String> {
         let vert = include_str!("object.vert");
         let display = include_str!("display.glsl");
@@ -238,12 +248,22 @@ impl Renderer {
         let model = loc("model");
         let color = loc("color");
         let flags = loc("flags");
+        let material = loc("material_enabled");
+        let material_color = loc("material_color");
+        let material_values = loc("material_values");
+        let material_emission = loc("material_emission");
         gl.bind_vertex_array(Some(self.vao));
         for o in &view.items {
             gl.uniform_matrix_4_f32_slice(model.as_ref(), false, &o.model.to_cols_array());
             if program == self.program {
                 let [r, g, b] = o.color.map(|v| v as f32 / 255.);
                 gl.uniform_3_f32(color.as_ref(), r, g, b);
+                gl.uniform_1_i32(material.as_ref(), i32::from(o.surface.is_some()));
+                if let Some(s) = o.surface {
+                    gl.uniform_3_f32_slice(material_color.as_ref(), &s.color);
+                    gl.uniform_2_f32(material_values.as_ref(), s.metallic, s.roughness);
+                    gl.uniform_3_f32_slice(material_emission.as_ref(), &s.emission);
+                }
                 let platform = o.shape == Shape::Box
                     && o.model.x_axis.length() > 6.
                     && o.model.z_axis.length() > 6.
@@ -290,6 +310,7 @@ impl Renderer {
         );
         if program == self.program {
             gl.uniform_3_i32(loc("flags").as_ref(), 0, 0, 0);
+            gl.uniform_1_i32(loc("material_enabled").as_ref(), 0);
         }
         let color = loc("color");
         let eye = view.camera.eye();
@@ -327,6 +348,15 @@ impl Renderer {
         rect: [i32; 4],
         target: Option<glow::Framebuffer>,
     ) {
+        self.paint_impl(gl, view, rect, target, true);
+    }
+
+    /// Inspector previews share the scene shaders but never mutate viewport motion history.
+    pub unsafe fn paint_inspector(&self, gl: &glow::Context, view: &View, rect: [i32; 4], target: Option<glow::Framebuffer>) {
+        self.paint_impl(gl, view, rect, target, false);
+    }
+
+    unsafe fn paint_impl(&self, gl: &glow::Context, view: &View, rect: [i32; 4], target: Option<glow::Framebuffer>, history: bool) {
         let [x, y, w, h] = rect;
         if w <= 0 || h <= 0 {
             return;
@@ -356,7 +386,7 @@ impl Renderer {
         } else {
             0
         };
-        let mut motion = self.motion.lock().unwrap_or_else(|e| e.into_inner());
+        let mut motion = history.then(|| self.motion.lock().unwrap_or_else(|e| e.into_inner()));
         let intensity =
             if lit && view.show_post && view.lighting.post.enabled && self.blur_program.is_some() {
                 view.lighting.post.motion_blur
@@ -369,7 +399,7 @@ impl Renderer {
             && view.show_post
             && self.blur_program.is_some()
             && post.needs_framebuffer(perspective);
-        let blur = motion.prepare(gl, view.camera, vp, rect, intensity, advanced);
+        let blur = motion.as_mut().and_then(|motion| motion.prepare(gl, view.camera, vp, rect, intensity, advanced));
         let [draw_x, draw_y] = if blur.is_some() { [0, 0] } else { [x, y] };
         let sun_tint = view.lighting.sun_tint();
         let pale = view.landscape.as_ref().is_some_and(|mesh| mesh.pale_ground);
@@ -531,7 +561,7 @@ impl Renderer {
                 post.lens_distortion,
             );
             gl.uniform_1_i32(uniform("use_fxaa").as_ref(), post.fxaa as i32);
-            motion.resolve(gl, program, plan);
+            if let Some(motion) = motion.as_mut() { motion.resolve(gl, program, plan); }
         }
         gl.bind_vertex_array(None);
     }

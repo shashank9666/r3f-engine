@@ -37,6 +37,72 @@ const key = z.strictObject({
   rotation: vector(-360, 360),
   size: vector(0.05, 100),
 });
+const nodeRef = z.int().min(1).max(32).nullable();
+const nodeKind = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("color"), rgb: z.tuple([byte, byte, byte]) }),
+  z.strictObject({ kind: z.literal("scalar"), value: z.number().min(0).max(16) }),
+  z.strictObject({ kind: z.literal("tint"), color: nodeRef, strength: nodeRef }),
+  z.strictObject({ kind: z.literal("multiply"), a: nodeRef, b: nodeRef }),
+]);
+const material = z.strictObject({
+  nodes: z.array(z.strictObject({
+    id: z.int().min(1).max(32),
+    position: z.tuple([z.number().min(-4000).max(4000), z.number().min(-4000).max(4000)]),
+    node: nodeKind,
+  })).max(32),
+  output: z.tuple([nodeRef, nodeRef, nodeRef, nodeRef, nodeRef]),
+});
+type RGB = [number, number, number];
+type MaterialValue = number | RGB;
+const linear = (c: RGB): RGB => c.map(v => Math.pow(v / 255, 2.2)) as RGB;
+export function materialSurface(g: z.infer<typeof material>, base: RGB) {
+  const nodes = new Map(g.nodes.map(n => [n.id, n.node] as const));
+  if (nodes.size !== g.nodes.length) throw Error("Duplicate material node IDs.");
+  const done = new Map<number, MaterialValue>();
+  const active = new Set<number>();
+  const rgb = (v: MaterialValue): RGB => {
+    if (typeof v === "number") throw Error("Expected a Color pin.");
+    return v;
+  };
+  const scalar = (v: MaterialValue): number => {
+    if (typeof v !== "number") throw Error("Expected a Scalar pin.");
+    return v;
+  };
+  function evaluate(id: number): MaterialValue {
+    const previous = done.get(id);
+    if (previous !== undefined) return previous;
+    if (active.has(id)) throw Error("Material graph contains a cycle.");
+    const node = nodes.get(id);
+    if (!node) throw Error("Material link references a missing node.");
+    active.add(id);
+    let v: MaterialValue;
+    if (node.kind === "scalar") v = node.value;
+    else if (node.kind === "color") v = linear(node.rgb);
+    else if (node.kind === "tint") {
+      const tint = node.color === null ? [1, 1, 1] : rgb(evaluate(node.color));
+      const gain = node.strength === null ? 1 : scalar(evaluate(node.strength));
+      v = tint.map(c => Math.min(16, c * gain)) as RGB;
+    } else {
+      const a = node.a === null ? 1 : scalar(evaluate(node.a));
+      const b = node.b === null ? 1 : scalar(evaluate(node.b));
+      v = Math.min(16, a * b);
+    }
+    active.delete(id);
+    done.set(id, v);
+    return v;
+  }
+  for (const id of nodes.keys()) evaluate(id);
+  const col = (i: number, fallback: RGB) => g.output[i] === null ? fallback : rgb(evaluate(g.output[i]!));
+  const num = (i: number, fallback: number) => g.output[i] === null ? fallback : scalar(evaluate(g.output[i]!));
+  const gain = num(4, 1);
+  return {
+    color: col(0, linear(base)).map(v => Math.min(1, v)) as RGB,
+    metallic: Math.min(1, num(1, 0)),
+    roughness: Math.max(0.06, Math.min(1, num(2, 0.5))),
+    emission: col(3, [0, 0, 0]).map(v => Math.min(16, v * gain)) as RGB,
+  };
+}
+
 const object = z.strictObject({
   name,
   shape: z.enum(["sphere", "box", "sphere_octant", "sphere_octant_mirrored"]),
@@ -45,11 +111,18 @@ const object = z.strictObject({
   size: vector(0.05, 100),
   color: z.tuple([byte, byte, byte]),
   dynamic: z.boolean(),
+  material: material.optional(),
   animate_in_physics: z.boolean().optional(),
+  collision_shape: z.enum(["automatic", "box_bounds"]).optional(),
   contact_signal: z.boolean().optional(),
+  blueprint: z.int().min(1).max(4294967295).nullable().optional(),
   friction: fraction,
   restitution: fraction,
   keys: z.array(key).optional(),
+}).superRefine((o, ctx) => {
+  if (!o.material) return;
+  try { materialSurface(o.material, o.color); }
+  catch (error) { ctx.addIssue({code: "custom", path: ["material"], message: String(error)}); }
 }).refine(
   (o) => o.shape !== "sphere" || [o.size, ...(o.keys ?? []).map((k) => k.size)]
     .every((size) => size.every((d) => d === size[0])),
@@ -64,10 +137,32 @@ const object = z.strictObject({
   "An animated collider needs a non-dynamic body and constant size",
 );
 
+// Graphs remain native-only. Validate their data shape so web can preview the same level geometry without executing its logic.
+const bpId = z.int().min(1).max(4294967295);
+const coordinate = z.number().min(-10000).max(10000);
+const blueprintOp = z.discriminatedUnion("kind", [
+  z.strictObject({kind:z.literal("begin_play")}),
+  z.strictObject({kind:z.literal("tick")}),
+  z.strictObject({kind:z.literal("print"),text:z.string()}),
+  z.strictObject({kind:z.literal("set_gravity"),y:z.number().min(-50).max(50)}),
+  z.strictObject({kind:z.literal("impulse"),xyz:vector(-1000,1000)}),
+]);
+const blueprintGraph = z.strictObject({
+  nodes:z.array(z.strictObject({id:bpId,at:z.tuple([coordinate,coordinate]),op:blueprintOp})),
+  links:z.array(z.strictObject({from:bpId,to:bpId})),
+});
+const blueprintLibrary = z.strictObject({
+  classes:z.array(z.strictObject({id:bpId,name,kind:z.enum(["actor","game_mode"]),template:object.nullable().optional(),graph:blueprintGraph})),
+  level:blueprintGraph,
+  project_mode:bpId.nullable(),
+  world_mode:bpId.nullable(),
+});
+
 export const schema = z.strictObject({
   version: z.literal(1),
   name,
   objects: z.array(object).max(256),
+  blueprints: blueprintLibrary.optional(),
   lighting: z.strictObject({
     tone_mapping: z.enum(["none", "aces", "neutral"]).optional(),
     exposure_ev: z.number().min(-6).max(6).optional(),

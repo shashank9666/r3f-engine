@@ -1,5 +1,5 @@
 use crate::{
-    scene::{Scene, Shape},
+    scene::{CollisionShape, Scene, Shape},
     stage::{sample_transform, TransformKey, FPS},
 };
 use glam::{Mat4, Quat, Vec3};
@@ -50,6 +50,9 @@ pub struct Simulation {
     accumulator: f32,
     pub ticks: u64,
     pub paused: bool,
+    gravity_y: f32,
+    blueprint_ticks: Vec<crate::blueprint::Command>,
+    blueprint_logs: VecDeque<String>,
 }
 
 impl Simulation {
@@ -84,19 +87,26 @@ impl Simulation {
             }
             sizes.push(if driven { o.keys[0].size.into() } else { size });
             let [x, y, z] = (sizes[index] * 0.5).to_array();
-            let collider = match o.shape {
-                Shape::Sphere => ColliderBuilder::ball(x),
-                Shape::Box => ColliderBuilder::cuboid(x, y, z),
-                Shape::SphereOctant | Shape::SphereOctantMirrored => {
-                    let points: Vec<_> =
-                        crate::mesh_ops::sphere_octant_mesh(o.shape.sphere_octant_sign().unwrap())
-                            .into_iter()
-                            .flatten()
-                            .map(|(p, _)| p * sizes[index])
-                            .map(|p| point![p.x, p.y, p.z])
-                            .collect();
-                    // A non-degenerate closed octant scaled by validated positive dimensions.
-                    ColliderBuilder::convex_hull(&points).expect("nondegenerate sphere octant")
+            let collider = if o.collision_shape == CollisionShape::BoxBounds {
+                let (center, half) = CollisionShape::bounds(o.shape, sizes[index]);
+                ColliderBuilder::cuboid(half.x, half.y, half.z)
+                    .translation(vector![center.x, center.y, center.z])
+            } else {
+                match o.shape {
+                    Shape::Sphere => ColliderBuilder::ball(x),
+                    Shape::Box => ColliderBuilder::cuboid(x, y, z),
+                    Shape::SphereOctant | Shape::SphereOctantMirrored => {
+                        let points: Vec<_> = crate::mesh_ops::sphere_octant_mesh(
+                            o.shape.sphere_octant_sign().unwrap(),
+                        )
+                        .into_iter()
+                        .flatten()
+                        .map(|(p, _)| p * sizes[index])
+                        .map(|p| point![p.x, p.y, p.z])
+                        .collect();
+                        // A non-degenerate closed octant scaled by validated positive dimensions.
+                        ColliderBuilder::convex_hull(&points).expect("nondegenerate sphere octant")
+                    }
                 }
             };
             colliders.insert_with_parent(
@@ -128,7 +138,8 @@ impl Simulation {
                 .build(),
             );
         }
-        Self {
+        let runtime = scene.blueprints.runtime(&scene.objects);
+        let mut sim = Self {
             bodies,
             colliders,
             handles,
@@ -149,10 +160,49 @@ impl Simulation {
             ticks: 0,
             accumulator: 0.0,
             paused: false,
+            gravity_y: -9.81,
+            blueprint_ticks: runtime.tick,
+            blueprint_logs: VecDeque::new(),
+        };
+        for command in &runtime.begin {
+            sim.execute_blueprint(command);
+        }
+        sim
+    }
+
+    fn execute_blueprint(&mut self, command: &crate::blueprint::Command) {
+        use crate::blueprint::Op;
+        match &command.op {
+            Op::Print { text } => {
+                let limit = 48;
+                if self.blueprint_logs.len() >= limit {
+                    self.blueprint_logs.pop_front();
+                }
+                self.blueprint_logs
+                    .push_back(format!("Blueprint · {}: {text}", command.label));
+            }
+            Op::SetGravity { y } => self.gravity_y = *y,
+            Op::Impulse { xyz: [x, y, z] } => {
+                if let Some(handle) = command.actor.and_then(|i| self.handles.get(i)) {
+                    self.bodies[*handle].apply_impulse(vector![*x, *y, *z], true);
+                }
+            }
+            _ => {}
         }
     }
 
+    pub fn take_blueprint_logs(&mut self) -> impl Iterator<Item = String> + '_ {
+        self.blueprint_logs.drain(..)
+    }
+
     pub fn tick(&mut self) {
+        if !self.blueprint_ticks.is_empty() {
+            let commands = std::mem::take(&mut self.blueprint_ticks);
+            for command in &commands {
+                self.execute_blueprint(command);
+            }
+            self.blueprint_ticks = commands;
+        }
         // Sample on the physics clock, not the UI clock. Rapier derives platform
         // velocity from successive targets so contacts can push and carry bodies.
         let frame = (self.ticks + 1) as f32 * (FPS / 60.);
@@ -163,7 +213,7 @@ impl Simulation {
             }
         }
         self.pipeline.step(
-            &vector![0., -9.81, 0.],
+            &vector![0., self.gravity_y, 0.],
             &IntegrationParameters {
                 dt: TICK,
                 ..Default::default()
@@ -268,6 +318,32 @@ mod tests {
     use super::*;
     use crate::scene::Object;
     use glam::Vec3;
+
+    #[test]
+    fn mesh_collision_override_round_trips_to_the_rapier_shape() {
+        let mut scene = Scene::example();
+        let mut sphere = Object::new(Shape::Sphere, 1, Vec3::new(0., 4., 0.));
+        sphere.size = [2.; 3];
+        scene.objects = vec![sphere];
+        let auto = Simulation::new(&scene);
+        assert_eq!(
+            auto.colliders[auto.bodies[auto.handles[0]].colliders()[0]]
+                .shape()
+                .as_ball()
+                .unwrap()
+                .radius,
+            1.
+        );
+        scene.objects[0].collision_shape = CollisionShape::BoxBounds;
+        let reopened = Scene::parse(&serde_json::to_string(&scene).unwrap()).unwrap();
+        let bounds = Simulation::new(&reopened);
+        let collider = &bounds.colliders[bounds.bodies[bounds.handles[0]].colliders()[0]];
+        assert_eq!(
+            collider.shape().as_cuboid().unwrap().half_extents,
+            vector![1., 1., 1.]
+        );
+        assert_eq!(bounds.model(0), auto.model(0));
+    }
 
     #[test]
     fn sample_rolls_down_the_ramp_while_fixed_objects_stay_put() {

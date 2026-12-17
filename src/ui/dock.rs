@@ -1226,6 +1226,9 @@ impl Editor {
                 self.workspace.category = idx;
             }
         }
+        if ui.button("Open Static Mesh Editor").clicked() {
+            *q = Some(Action::OpenMeshInspector);
+        }
         let query = self.workspace.details_query.trim().to_lowercase();
         ScrollArea::vertical()
             .id_salt("properties-list")

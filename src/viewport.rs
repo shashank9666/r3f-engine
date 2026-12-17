@@ -415,6 +415,7 @@ impl Editor {
                         o.color
                     },
                     shape: o.shape,
+                    surface: o.material_surface(),
                     selected: !game_view && self.sim.is_none() && self.doc.selected == Some(i),
                 })
                 .collect(),
@@ -425,6 +426,7 @@ impl Editor {
                     model: o.model(),
                     color: o.color,
                     shape: o.shape,
+                    surface: o.material_surface(),
                     selected,
                 }));
         }
@@ -434,6 +436,7 @@ impl Editor {
                     model: joint.model,
                     color: joint.color,
                     shape: crate::scene::Shape::Box,
+                    surface: None,
                     selected: !game_view
                         && self.dope.active == Some(crate::dope::Track::Joint(i))
                         && self.timeline_open,

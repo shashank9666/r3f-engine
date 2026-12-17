@@ -1,10 +1,12 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod blueprint;
 mod camera;
 mod camera_track;
 mod dope;
 mod editor;
 mod landscape;
+mod material;
 mod mesh_ops;
 mod physics;
 mod projects;

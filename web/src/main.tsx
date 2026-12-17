@@ -6,7 +6,7 @@ import { BufferGeometry, Float32BufferAttribute, Color, MathUtils, PerspectiveCa
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { ScenePostEffects } from "./PostEffects";
 import example from "../../scenes/drop-yard.json";
-import { schema, type SceneObject, type Scene } from "./scene";
+import { materialSurface, schema, type SceneObject, type Scene } from "./scene";
 import "./style.css";
 
 function Camera({ reset, shot }: { reset: number; shot: Scene["shot_camera"] }) {
@@ -111,7 +111,8 @@ function Body({ object }: { object: SceneObject }) {
   const [x, y, z] = object.size;
   const [rx, ry, rz] = object.rotation.map(MathUtils.degToRad);
   const [r, g, b] = object.color;
-  const color = new Color((r << 16) | (g << 8) | b);
+  const mat = object.material && materialSurface(object.material, object.color);
+  const color = mat ? new Color().setRGB(...mat.color) : new Color((r << 16) | (g << 8) | b);
   const sphere = object.shape === "sphere";
   const sign = object.shape === "sphere_octant" ? 1 : object.shape === "sphere_octant_mirrored" ? -1 : 0;
   const shard = useMemo(() => sign ? octantMesh([x, y, z], sign) : null, [sign, x, y, z]);
@@ -125,7 +126,11 @@ function Body({ object }: { object: SceneObject }) {
       ccd={object.dynamic}
       colliders={false}
     >
-      {shard
+      {object.collision_shape === "box_bounds" && sign
+        ? <CuboidCollider args={[x / 4, y / 4, z / 4]} position={[sign * x / 16, y / 16, z / 16]} {...contact} />
+        : object.collision_shape === "box_bounds"
+        ? <CuboidCollider args={[x / 2, y / 2, z / 2]} {...contact} />
+        : shard
         ? <ConvexHullCollider args={[shard.hull]} {...contact} />
         : sphere ? <BallCollider args={[x / 2]} {...contact} />
         : <CuboidCollider args={[x / 2, y / 2, z / 2]} {...contact} />}
@@ -134,7 +139,8 @@ function Body({ object }: { object: SceneObject }) {
           ? <primitive object={shard.geometry} attach="geometry" />
           : sphere ? <sphereGeometry args={[x / 2, 48, 32]} />
           : <boxGeometry args={object.size} />}
-        <meshStandardMaterial color={color} roughness={0.46} />
+        <meshStandardMaterial color={color} roughness={mat?.roughness ?? 0.46}
+          metalness={mat?.metallic ?? 0} emissive={mat ? new Color().setRGB(...mat.emission) : undefined} />
       </mesh>
     </RigidBody>
   );
@@ -189,6 +195,7 @@ function Preview() {
           R3F <span>ENGINE</span>
         </div>
         <strong>{scene.name}</strong>
+        {scene.blueprints && <small>Blueprints run in the native editor only.</small>}
         <nav>
           <input type="file" ref={input} hidden accept=".json" onChange={(event) => {
             const file = event.currentTarget.files?.[0];

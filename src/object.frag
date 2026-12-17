@@ -10,6 +10,9 @@ uniform int casts_sun;
 uniform vec3 sun_tint;
 uniform int terrain_grid_on;
 uniform vec2 terrain_grid;
+uniform int material_enabled;
+uniform vec3 material_color, material_emission;
+uniform vec2 material_values; // metallic, perceptual roughness
 // DISPLAY_COLOR
 float shadow(){
     if(any(lessThan(shadow_pos,vec3(0.)))||any(greaterThan(shadow_pos,vec3(1.)))) return 1.;
@@ -50,7 +53,7 @@ vec3 deck(vec3 base) {
 }
 void main(){
     vec3 n=normalize(world_normal);
-    if(shading==1) {result=vec4(color,1.);return;}
+    if(shading==1) {result=vec4(material_enabled == 1 ? pow(material_color, vec3(1./2.2)) : color,1.);return;}
     if(shading==2) {
         result=vec4(flags.x==1 ? vec3(.33,1.,.76) : mix(color,vec3(1.),.44),1.);
         return;
@@ -99,6 +102,21 @@ void main(){
     vec3 h=(v+sun)/max(.0001,length(v+sun));
     float spec=pow(max(0.,dot(n,h)),52.)*(flags.y==2 ? .10 : .53)*visibility*sun_strength;
     vec3 rgb=pow(base,vec3(2.2))*light + sun_tint*spec + sky_brightness*max(0.,.11+.12*n.y)*edge*vec3(.76,.9,1.);
+    if(material_enabled == 1) {
+        // GGX direct term; the ambient term is sky fill, not a baked probe.
+        float metal=material_values.x, rough=material_values.y;
+        float nl=max(dot(n,sun),0.), nv=max(facing,.0001), nh=max(dot(n,h),0.), vh=max(dot(v,h),0.);
+        float a2=pow(rough,4.);
+        float denom=nh*nh*(a2-1.)+1.;
+        float d=a2/max(3.14159265*denom*denom,.00001);
+        float k=(rough+1.)*(rough+1.)*.125;
+        float g=nv/(nv*(1.-k)+k) * nl/(nl*(1.-k)+k);
+        vec3 f0=mix(vec3(.04),material_color,metal);
+        vec3 f=f0+(1.-f0)*pow(1.-vh,5.);
+        vec3 direct=((1.-f)*(1.-metal)*material_color/3.14159265 + f*d*g/max(4.*nv*nl,.0001))*nl;
+        vec3 fill=(ambient+bounce)*sky_brightness*(material_color*(1.-metal)*.65+f0*(.08+.15*(1.-rough)));
+        rgb=fill + direct*visibility*sun_tint*sun_strength + material_emission;
+    }
     if(fog_density>0.) {
         float aerial = 1. - exp(-fog_density * length(eye-world_pos) * exp(-max(world_pos.y,0.)*.065));
         rgb = mix(rgb, vec3(.36,.49,.65) * sky_brightness, aerial);

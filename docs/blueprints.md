@@ -1,0 +1,9 @@
+# Native Blueprints
+
+Use the **Blueprints** icon beside the Add Actor menu. **New Empty Blueprint Class** creates a reusable Actor graph without a mesh template. In its editor, **Attach to Selection** assigns the class to the selected scene actor. **Convert Selection to Blueprint Class** links the original actor to the class and records its mesh, material and physics defaults as a reusable template. **Place Instance** places that template; actor animation keys remain on the original instance, not the template. **Open Blueprint Class** opens any saved class, while **Open Level Blueprint** edits the level graph directly.
+
+Add a node, click an Exec output then an input, and press **Play**. Begin Play runs once on start. Tick follows the fixed 60 Hz physics clock and respects pause and single step. Print appears in **Output Log**. Set Gravity changes world Y gravity only during simulation. Apply Impulse affects a dynamic Self actor. Drag node headers to move them; middle-drag pans the canvas. Each Exec output has one successor, and links that form a cycle are rejected. Save Level persists graph layout, links, class associations, and the two GameMode settings.
+
+**Project Settings > GameMode** is stored in the current single-level project document as the fallback, not as a workspace-wide setting across multiple levels. **World Override > GameMode** takes precedence; **Inherit Project Default** clears it. Base mode executes no graph. On Play, Level runs first, the effective GameMode second, and placed actor instances in scene order. Stop restores the authored scene unchanged.
+
+The Blueprint and Material graph editors are separate. This initial native Blueprint runtime does not support UE Blueprint asset import, class inheritance, UMG, typed data ports, branching, input events, or the full Unreal node library.

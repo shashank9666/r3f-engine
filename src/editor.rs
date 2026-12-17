@@ -60,10 +60,12 @@ pub enum Action {
     AnimationLab,
     AddPracticeRig,
     CreateLandscape,
+    OpenMaterial,
     SplitBox(usize),
     MirrorObject(usize),
     Fracture([u8; 3]),
     ApplyFracture(crate::mesh_ops::Pattern),
+    OpenMeshInspector,
     Save,
     SaveAs,
     Undo,
@@ -77,6 +79,12 @@ pub enum Action {
     Focus,
     FrameLandscape,
     SaveShotCamera,
+    StorePlacementCamera,
+    OpenContentDrawer,
+    OpenPlacementPanel,
+    OpenLevelSequence,
+    OpenCameraMove(crate::ui::placement::Motion),
+    BakeCameraMove(crate::ui::placement::CameraMove),
     Projection(crate::camera::Projection),
     SaveBookmark(u8),
     JumpBookmark(u8),
@@ -428,6 +436,8 @@ impl Editor {
                     self.camera = bookmark.restore();
                 }
             }
+            OpenMeshInspector => self.open_mesh_inspector(),
+            OpenMaterial => self.open_material(),
             Grid => self.grid = !self.grid,
             ViewToolbar => self.workspace.show_view_toolbar = !self.workspace.show_view_toolbar,
             SelectWorkspace(slot) => self.select_workspace(slot),
@@ -460,6 +470,8 @@ impl Editor {
                     self.camera.radius = (Vec3::from(obj.size).length() * 2.1).clamp(2., 380.);
                 }
             }
+            OpenPlacementPanel => self.open_placement(),
+            OpenContentDrawer => self.content_from_placement(),
             _ if self.sim.is_some() => {}
             Save | SaveAs => self.save(matches!(action, SaveAs)),
             SaveBookmark(slot) => {
@@ -491,6 +503,20 @@ impl Editor {
                     self.doc.scene.bookmarks.remove(i);
                     self.remember(before);
                 }
+            }
+            OpenLevelSequence => self.open_animation_workspace(),
+            OpenCameraMove(motion) => self.queue_camera_motion(motion),
+            BakeCameraMove(motion) => self.place_on_timeline(motion),
+            StorePlacementCamera => {
+                if self.camera.projection != crate::camera::Projection::Perspective { return; }
+                if self.doc.scene.shot_camera.is_none() {
+                    let before = self.doc.clone();
+                    self.doc.scene.shot_camera = Some(self.camera.saved());
+                    self.remember(before);
+                } else {
+                    self.workspace.log("Existing Shot Camera kept. Use Viewport > Save view as Shot Camera to replace it.".into());
+                }
+                self.open_animation_workspace();
             }
             SaveShotCamera => {
                 if self.camera.projection != crate::camera::Projection::Perspective {
@@ -574,6 +600,7 @@ impl Editor {
                             version: 1,
                             name: "Untitled".into(),
                             objects: vec![floor],
+                            blueprints: Default::default(),
                             lighting: crate::stage::Lighting {
                                 tone_mapping: crate::stage::ToneMap::Aces,
                                 ..Default::default()
@@ -732,6 +759,16 @@ impl Editor {
         }
         use Action::*;
         ctx.input(|i| {
+            if self.workspace.mesh_inspector.open {
+                if !i.modifiers.command { return None; }
+                return if i.key_pressed(Key::S) {
+                    Some(if i.modifiers.shift { SaveAs } else { Save })
+                } else if i.key_pressed(Key::Z) {
+                    Some(if i.modifiers.shift { Redo } else { Undo })
+                } else if i.key_pressed(Key::Y) {
+                    Some(Redo)
+                } else { None };
+            }
             if i.key_pressed(Key::F11) {
                 return Some(Immersive);
             }
@@ -827,6 +864,14 @@ impl eframe::App for Editor {
             use eframe::icon_data::IconDataExt;
             ctx.request_repaint();
             if ctx.cumulative_pass_nr() == 0 {
+                if std::env::var_os("R3F_CAPTURE_BLUEPRINT").is_some() {
+                    self.capture_blueprint_graph();
+                    self.action(Action::Play);
+                    let logs = self.sim.as_mut().unwrap().take_blueprint_logs().collect::<Vec<_>>();
+                    assert!(logs.iter().any(|message| message.contains("Low gravity enabled")));
+                    self.action(Action::Stop);
+                    self.saved = self.doc.scene.clone();
+                }
                 if std::env::var_os("R3F_CAPTURE_FRACTURE_MODE").is_some() {
                     let pattern = self.capture_fracture_workspace();
                     let source = self.doc.scene.objects[0].clone();
@@ -839,8 +884,16 @@ impl eframe::App for Editor {
                     self.capture_fracture_workspace();
                     self.saved = self.doc.scene.clone();
                 }
+                if std::env::var_os("R3F_CAPTURE_MATERIAL").is_some() {
+                    self.capture_material_fixture();
+                    self.saved = self.doc.scene.clone();
+                }
                 if std::env::var_os("R3F_CAPTURE_POST_PANEL").is_some() {
                     self.workspace.capture_post_tab();
+                }
+                if std::env::var_os("R3F_CAPTURE_STATIC_MESH").is_some() {
+                    self.capture_mesh_inspector();
+                    self.saved = self.doc.scene.clone();
                 }
                 if std::env::var_os("R3F_CAPTURE_LAND_MANAGE").is_some() {
                     self.select_workspace(2);
@@ -904,6 +957,9 @@ impl eframe::App for Editor {
         }
         if let Some(sim) = &mut self.sim {
             sim.advance(ctx.input(|i| i.stable_dt));
+            for message in sim.take_blueprint_logs() {
+                self.workspace.log(message);
+            }
             if !sim.paused {
                 ctx.request_repaint();
             }

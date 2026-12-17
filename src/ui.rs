@@ -1,10 +1,14 @@
 mod bars;
+mod blueprints;
 mod dock;
 mod dope_sheet;
 mod fracture;
 mod icons;
 mod modes;
+mod materials;
+pub(crate) mod placement;
 mod trays;
+mod static_mesh;
 
 use crate::{
     editor::{Action, Editor},
@@ -55,6 +59,9 @@ enum Tray {
 
 pub struct Workspace {
     pub tool: Tool,
+    placement: bool,
+    camera_move: Option<placement::CameraMove>,
+    pub(crate) mesh_inspector: static_mesh::MeshInspector,
     pub hidden: HashSet<usize>,
     pub angle_snap: Option<f32>,
     pub scale_snap: Option<f32>,
@@ -64,6 +71,8 @@ pub struct Workspace {
     pub show_view_toolbar: bool,
     pub game_view: bool,
     pub(crate) fracture: fracture::Workspace,
+    pub(crate) blueprints: blueprints::Workspace,
+    material_editor: materials::Workspace,
     tray: Tray,
     mode: modes::Mode,
     log: VecDeque<String>,
@@ -86,6 +95,9 @@ impl Default for Workspace {
     fn default() -> Self {
         Self {
             tool: Tool::Move,
+            placement: false,
+            camera_move: None,
+            mesh_inspector: Default::default(),
             hidden: HashSet::new(),
             angle_snap: Some(10.),
             scale_snap: Some(0.25),
@@ -95,6 +107,8 @@ impl Default for Workspace {
             show_view_toolbar: true,
             game_view: false,
             fracture: Default::default(),
+            blueprints: Default::default(),
+            material_editor: Default::default(),
             tray: Tray::Closed,
             mode: modes::Mode::Selection,
             log: VecDeque::from(["R3F Engine 0.2.0  |  Native OpenGL renderer ready".to_owned()]),
@@ -125,10 +139,14 @@ impl Workspace {
     }
 
     pub fn reset_scene(&mut self) {
+        self.material_editor = Default::default();
         self.mode = modes::Mode::Selection;
         self.fracture = Default::default();
+        self.blueprints = Default::default();
         self.game_view = false;
+        self.camera_move = None;
         self.hidden.clear();
+        self.mesh_inspector = Default::default();
         self.query.clear();
         self.details_query.clear();
         self.filter = 0;
@@ -381,6 +399,13 @@ fn search(ui: &mut Ui, query: &mut String, width: f32) {
 impl Editor {
     pub fn panels(&mut self, ctx: &Context, action: &mut Option<Action>) {
         self.window_chrome(ctx, action);
+        self.blueprint_dialog(ctx);
+        self.material_window(ctx);
+        if !self.immersive { self.placement_windows(ctx, action); }
+        if self.mesh_inspector_panel(ctx, action) {
+            bars::window_resize(ctx);
+            return;
+        }
         if !self.immersive {
             self.footer(ctx, action);
             self.tray(ctx, action);
@@ -412,6 +437,9 @@ impl Editor {
             .frame(Frame::NONE.fill(BLACK).inner_margin(3))
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.;
+                if self.blueprint_editor(ui, action) {
+                    return;
+                }
                 if self.workspace.show_view_toolbar {
                     self.view_bar(ui, action);
                 }

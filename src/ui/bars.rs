@@ -96,10 +96,7 @@ fn snap(ui: &mut Ui, icon: Icon, step: &mut Option<f32>, choices: &[f32], unit: 
 
 impl Editor {
     pub(super) fn add_menu(&self, ui: &mut Ui, queue: &mut Option<Action>) {
-        let enabled = self.sim.is_none() && self.doc.scene.objects.len() < LIMIT;
-        ui.label(RichText::new("PLACE ACTORS").small().color(MUTED));
-        item(ui, queue, "Cube", Action::Add(Primitive::Box), enabled);
-        item(ui, queue, "Sphere", Action::Add(Primitive::Sphere), enabled);
+        self.placement_menu(ui, queue, true);
     }
 
     fn menu(&mut self, ui: &mut Ui, q: &mut Option<Action>) {
@@ -138,6 +135,10 @@ impl Editor {
                 item(ui, q, "Delete           Del", Delete, edit && picked);
             });
             ui.menu_button("Window", |ui| {
+                if ui.add_enabled(self.doc.selected.is_some() && self.sim.is_none(), Button::new("Material Graph…")).clicked() {
+                    *q = Some(Action::OpenMaterial);
+                    ui.close_menu();
+                }
                 ui.checkbox(&mut self.workspace.show_dock, "Right dock");
                 if ui
                     .checkbox(&mut self.workspace.show_tree, "Outliner")
@@ -494,6 +495,7 @@ impl Editor {
             MUTED,
         );
         popup(ui, add, |ui| self.add_menu(ui, q));
+        self.blueprint_toolbar(ui);
         let tree =
             control(ui, Icon::Tree, "", 34., TEXT, PANEL).on_hover_text("Outliner and layers");
         glyph(

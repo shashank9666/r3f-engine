@@ -34,6 +34,31 @@ impl Shape {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CollisionShape {
+    #[default]
+    Automatic,
+    BoxBounds,
+}
+
+impl CollisionShape {
+    fn is_automatic(&self) -> bool { *self == Self::Automatic }
+    pub fn label(self, shape: Shape) -> &'static str {
+        match (self, shape) {
+            (Self::BoxBounds, _) | (_, Shape::Box) => "Box",
+            (_, Shape::Sphere) => "Sphere",
+            _ => "Convex hull",
+        }
+    }
+
+    pub fn bounds(shape: Shape, size: Vec3) -> (Vec3, Vec3) {
+        shape.sphere_octant_sign().map_or((Vec3::ZERO, size * 0.5), |sign| {
+            (sign * size * (0.25 - crate::mesh_ops::OCTANT_ORIGIN), size * 0.25)
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Object {
@@ -43,13 +68,19 @@ pub struct Object {
     pub rotation: [f32; 3],
     pub size: [f32; 3],
     pub color: [u8; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<crate::material::Graph>,
     pub dynamic: bool,
+    #[serde(default, skip_serializing_if = "CollisionShape::is_automatic")]
+    pub collision_shape: CollisionShape,
     #[serde(default, skip_serializing_if = "is_false")]
     pub animate_in_physics: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub contact_signal: bool,
     pub friction: f32,
     pub restitution: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blueprint: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<TransformKey>,
 }
@@ -67,11 +98,14 @@ impl Object {
             } else {
                 [100, 200, 182]
             },
+            material: None,
             dynamic: true,
+            collision_shape: CollisionShape::default(),
             animate_in_physics: false,
             contact_signal: false,
             friction: 0.55,
             restitution: 0.3,
+            blueprint: None,
             keys: Vec::new(),
         }
     }
@@ -91,6 +125,10 @@ impl Object {
 
     pub fn orientation(&self) -> Quat {
         stage::orientation(self.rotation)
+    }
+
+    pub fn material_surface(&self) -> Option<crate::material::Surface> {
+        self.material.as_ref()?.surface(self.color).ok()
     }
 
     pub fn model(&self) -> Mat4 {
@@ -186,6 +224,8 @@ pub struct Scene {
     pub version: u32,
     pub name: String,
     pub objects: Vec<Object>,
+    #[serde(default, skip_serializing_if = "crate::blueprint::Library::is_default")]
+    pub blueprints: crate::blueprint::Library,
     #[serde(default, skip_serializing_if = "Lighting::is_default")]
     pub lighting: Lighting,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -334,12 +374,16 @@ impl Scene {
                 "Viewport bookmarks must have valid, unique slots in ascending order".into(),
             );
         }
+        self.blueprints.validate(&self.objects)?;
         if !self.lighting.valid() || self.shot_camera.is_some_and(|c| !c.valid()) {
             return Err("Invalid lighting or shot camera settings".into());
         }
         for (index, obj) in self.objects.iter().enumerate() {
             if !valid_name(&obj.name) {
                 return Err(format!("Enter a name for object {}", index + 1));
+            }
+            if let Some(graph) = &obj.material {
+                graph.surface(obj.color).map_err(|e| format!("{}: {e}", obj.name))?;
             }
             let sphere = obj.shape == Shape::Sphere;
             if !obj.valid_driven_track() {
