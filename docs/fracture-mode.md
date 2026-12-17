@@ -2,6 +2,8 @@
 
 For a quick drop test, open `scenes/fracture-lab.json` and select **Painted Stone** in the Outliner. Or place an intact **Box** above any solid floor and select it. Open **Fracture Mode → Voronoi**. **Solid pieces** sets the number of chunks (2–24, default 12), and **Seed** changes the pattern without moving the box. Raise **Explode Amount** to inspect the cut surfaces. Leave **Keep bonded until impact** on, click **Apply Fracture**, then **Play**. The box falls as one body and splits into independently moving chunks on a strong enough hit. **Stop** returns the scene to its authored transforms; **Undo** restores the intact box after stopping.
 
+If no intact object is selected, use **Choose an actor** in Fracture Mode or add a **Box** or **Sphere** there. These controls open a preview immediately. A cutter can also open its own filtered actor picker. If no compatible actor exists, hover for the missing requirement.
+
 - Voronoi splits the entire box volume into irregular, closed convex chunks. Each piece keeps the original exterior material and shows a separate darker material on the new interior faces. The default Rapier collider follows the actual chunk instead of filling its bounding box.
 - **Uniform Grid**, **Planar**, **Slice**, and **Brick** produce rectangular blocks with closed interior faces. **Octants** splits a sphere into eight curved, capped pieces.
 - **Break impulse** is the combined impulse from outside contacts in one simulation step, in N·s. Lower values make the bond easier to break. Raising it can make the body survive its fall. The default is scaled to the size of the source box. Turn bonding off for loose chunks from the start of Play. Existing levels with no saved bonds keep that loose behavior.

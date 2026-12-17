@@ -215,12 +215,44 @@ impl Editor {
             View(projection) => self.camera.projection == projection,
             _ => false,
         };
-        if !ui
-            .add_enabled(
-                !matches!(target, Material | Mesh) || (edit && mesh),
-                Button::new(target.title()).selected(active).frame(false),
-            )
-            .clicked()
+        if matches!(target, Material | Mesh) {
+            if !edit {
+                ui.add_enabled(false, Button::new(target.title()).frame(false))
+                    .on_disabled_hover_text("Stop physics playback before editing a mesh or material.");
+                return;
+            }
+            if !mesh {
+                ui.menu_button(target.title(), |ui| {
+                    ui.label("Choose a mesh actor to open this editor.");
+                    let query = menu_filter(ui, if target == Material { "material-actors" } else { "mesh-actors" });
+                    let mut count = 0;
+                    ScrollArea::vertical().max_height(250.).show(ui, |ui| {
+                        for (index, actor) in self.doc.scene.objects.iter().enumerate()
+                            .filter(|(_, o)| o.volume.is_none())
+                            .filter(|(_, o)| o.name.to_lowercase().contains(&query))
+                        {
+                            count += 1;
+                            item(ui, q, &actor.name, Action::InspectActor {
+                                index, material: target == Material,
+                            }, true);
+                        }
+                    });
+                    if count == 0 {
+                        if self.doc.scene.objects.iter().all(|o| o.volume.is_some()) {
+                            ui.weak("No mesh actors in this level.");
+                            if ui.button("Open Place Actors").clicked() {
+                                self.workspace.placement = true;
+                                ui.close_menu();
+                            }
+                        } else {
+                            ui.weak("No matching actors.");
+                        }
+                    }
+                });
+                return;
+            }
+        }
+        if !ui.add(Button::new(target.title()).selected(active).frame(false)).clicked()
         {
             return;
         }
@@ -296,7 +328,14 @@ impl Editor {
                     BuildJob::Level => self.sim.is_none(),
                     _ => true,
                 };
-                item(ui, q, job.label(), Action::RunBuild(job), enable);
+                let reason = if self.sim.is_some() {
+                    "Stop physics playback to rebuild editable level data."
+                } else if self.doc.scene.landscape.is_none() {
+                    "Create a landscape first in Landscape Mode."
+                } else {
+                    "Enable the landscape's foliage proxies and paint some foliage first."
+                };
+                item_with_hint(ui, q, job.label(), Action::RunBuild(job), enable, reason);
             }
         }
         if count == 0 {

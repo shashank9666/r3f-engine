@@ -489,8 +489,15 @@ impl Editor {
                     Play,
                 ),
                 (Icon::Stop, "Stop  ·  Esc", playing, AXES[0], Stop),
-                (Icon::Step, "Advance one frame", playing, TEXT, Step),
+                (Icon::Step, if playing { "Pause and advance one physics tick" } else { "Start paused and advance one physics tick" }, true, TEXT, Step),
             ] {
+                let tip = if enabled {
+                    tip
+                } else if playing {
+                    "Simulation is already running. Use Pause or Stop."
+                } else {
+                    "Available once physics is running. Use Play or Step first."
+                };
                 if control(ui, ico, "", 24., if enabled { tint } else { dim }, BUTTON)
                     .on_hover_text(tip)
                     .clicked()
@@ -710,6 +717,10 @@ impl Editor {
                 }
                 ui.separator();
                 let editable_view = self.free_camera.is_none() && self.preview_frame().is_none();
+                if !editable_view || self.camera.projection != Projection::Perspective {
+                    ui.weak("Field of View is available in free Perspective view.");
+                    item(ui, q, "Return to Free Perspective", Action::Projection(Projection::Perspective), true);
+                }
                 ui.add_enabled_ui(
                     editable_view && self.camera.projection == Projection::Perspective,
                     |ui| {

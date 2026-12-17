@@ -378,13 +378,19 @@ fn popup(ui: &Ui, response: Response, contents: impl FnOnce(&mut Ui)) {
     );
 }
 fn item(ui: &mut Ui, queued: &mut Option<Action>, title: &str, action: Action, enabled: bool) {
-    if ui
-        .add_enabled(
-            enabled,
-            Button::new(title).frame(false).min_size(vec2(156., 21.)),
-        )
-        .clicked()
-    {
+    item_with_hint(ui, queued, title, action, enabled, "");
+}
+
+fn item_with_hint(
+    ui: &mut Ui, queued: &mut Option<Action>, title: &str, action: Action, enabled: bool, disabled_reason: &str,
+) {
+    let response = ui.add_enabled(enabled, Button::new(title).frame(false).min_size(vec2(156., 21.)));
+    let response = if !enabled && !disabled_reason.is_empty() {
+        response.on_disabled_hover_text(disabled_reason)
+    } else {
+        response
+    };
+    if response.clicked() {
         *queued = Some(action);
         ui.close_menu();
         ui.memory_mut(|m| m.close_popup());

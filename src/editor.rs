@@ -80,7 +80,10 @@ pub enum Action {
     MirrorObject(usize),
     Fracture([u8; 3]),
     ApplyFracture(crate::mesh_ops::Pattern, Option<f32>),
+    ChooseFractureSource(usize),
+    AddFractureSource(Shape),
     OpenMeshInspector,
+    InspectActor { index: usize, material: bool },
     Save,
     SaveAs,
     Undo,
@@ -342,6 +345,55 @@ impl Editor {
         self.last_edit = f64::NEG_INFINITY;
     }
 
+    #[cfg(feature = "capture")]
+    fn capture_ui_access(&mut self, check: &str) {
+        let original = self.doc.scene.clone();
+        self.doc.selected = None;
+
+        self.action(Action::Step);
+        assert!(self.sim.as_ref().is_some_and(|sim| sim.paused && sim.ticks == 1));
+        self.action(Action::Step);
+        assert!(self.sim.as_ref().is_some_and(|sim| sim.paused && sim.ticks == 2));
+        self.action(Action::InspectActor { index: 0, material: false });
+        assert!(!self.workspace.mesh_inspector.open && self.doc.selected.is_none());
+        if check == "step" { return; }
+        self.action(Action::Stop);
+        assert!(self.sim.is_none());
+        assert_eq!(self.doc.scene, original);
+
+        self.action(Action::InspectActor { index: 0, material: false });
+        assert!(self.workspace.mesh_inspector.open && self.doc.selected == Some(0));
+        if check == "mesh" { return; }
+        self.workspace.mesh_inspector.open = false;
+
+        self.select_workspace(6);
+        self.action(Action::ChooseFractureSource(0));
+        assert!(self.fracture_draft_active());
+        let expected = if self.doc.scene.objects[0].shape == Shape::Sphere { 8 } else { 12 };
+        assert_eq!(self.fracture_preview().unwrap().len(), expected);
+        self.doc.selected = None;
+        self.workspace.fracture.close();
+        self.action(Action::AddFractureSource(Shape::Sphere));
+        assert_eq!(self.doc.scene.objects.len(), original.objects.len() + 1);
+        assert_eq!(self.fracture_preview().unwrap().len(), 8);
+        self.action(Action::Undo);
+        assert_eq!(self.doc.scene, original);
+        self.doc.selected = None;
+        self.workspace.fracture.close();
+    }
+
+    fn start_simulation(&mut self) -> bool {
+        if let Err(reason) = self.doc.scene.validate() {
+            error(reason);
+            return false;
+        }
+        self.eject();
+        self.animation_playing = false;
+        self.animation_preview = false;
+        self.sim = Some(Simulation::new(&self.doc.scene));
+        true
+    }
+
     fn eject(&mut self) {
         if let Some(free) = self.free_camera.take() {
             self.camera = free;
@@ -454,13 +506,8 @@ impl Editor {
             Play => {
                 if let Some(sim) = &mut self.sim {
                     sim.paused = !sim.paused;
-                } else if let Err(e) = self.doc.scene.validate() {
-                    error(e);
                 } else {
-                    self.eject();
-                    self.animation_playing = false;
-                    self.animation_preview = false;
-                    self.sim = Some(Simulation::new(&self.doc.scene));
+                    self.start_simulation();
                 }
             }
             Stop => {
@@ -469,6 +516,9 @@ impl Editor {
                 self.animation_preview = false;
             }
             Step => {
+                if self.sim.is_none() && !self.start_simulation() {
+                    return;
+                }
                 if let Some(sim) = &mut self.sim {
                     sim.paused = true;
                     sim.tick();
@@ -501,6 +551,13 @@ impl Editor {
             }
             OpenMeshInspector => self.open_mesh_inspector(),
             OpenMaterial => self.open_material(),
+            InspectActor { index, material } => {
+                if self.sim.is_none() && self.doc.scene.objects.get(index).is_some_and(|o| o.volume.is_none()) {
+                    self.doc.selected = Some(index);
+                    if material { self.open_material(); }
+                    else { self.open_mesh_inspector(); }
+                }
+            }
             Grid => self.grid = !self.grid,
             ViewToolbar => self.workspace.show_view_toolbar = !self.workspace.show_view_toolbar,
             SelectWorkspace(slot) => self.select_workspace(slot),
@@ -788,6 +845,17 @@ impl Editor {
                 self.landscape_panel = true;
                 self.start_terrain_tool();
             }
+            ChooseFractureSource(index) => { self.choose_fracture_source(index); }
+            AddFractureSource(shape) => {
+                if self.sim.is_none() && !self.animation_preview && self.free_camera.is_none()
+                    && self.doc.scene.objects.len() < LIMIT && matches!(shape, Shape::Box | Shape::Sphere)
+                {
+                    self.action(Add(shape));
+                    if let Some(index) = self.doc.selected {
+                        self.choose_fracture_source(index);
+                    }
+                }
+            }
             SplitBox(_) | MirrorObject(_) | Fracture(_) | ApplyFracture(..) => {
                 if matches!(action, ApplyFracture(..))
                     && (!self.fracture_draft_active()
@@ -1059,6 +1127,9 @@ impl eframe::App for Editor {
                     assert!(logs.iter().any(|message| message.contains("Low gravity enabled")));
                     self.action(Action::Stop);
                     self.saved = self.doc.scene.clone();
+                }
+                if let Ok(check) = std::env::var("R3F_CAPTURE_UI_ACCESS") {
+                    self.capture_ui_access(&check);
                 }
                 if let Ok(shot) = std::env::var("R3F_CAPTURE_SOLID_FRACTURE") {
                     self.capture_solid_fracture(&shot);

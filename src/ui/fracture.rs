@@ -132,7 +132,7 @@ impl Workspace {
         pieces
             .into_iter()
             .enumerate()
-            .filter(|(i, _)| !self.hide || self.picked.contains(i))
+            .filter(|(i, _)| !self.hide || self.picked.is_empty() || self.picked.contains(i))
             .map(|(i, mut piece)| {
                 let offset = Vec3::from(piece.position) - center;
                 piece.position = (center + offset * (1. + self.explode)).to_array();
@@ -143,6 +143,26 @@ impl Workspace {
 }
 
 impl Editor {
+    pub(crate) fn choose_fracture_source(&mut self, index: usize) -> bool {
+        self.choose_fracture_source_with(index, None)
+    }
+
+    fn choose_fracture_source_with(&mut self, index: usize, requested: Option<Cutter>) -> bool {
+        if self.editor_mode() != Mode::Fracture || self.sim.is_some()
+            || self.animation_preview || self.free_camera.is_some()
+            || self.workspace.hidden.contains(&index)
+        {
+            return false;
+        }
+        let Some(source) = self.doc.scene.objects.get(index).cloned() else { return false; };
+        let compatible = Cutter::for_object(&source);
+        let Some(cutter) = requested.or_else(|| compatible.first().copied())
+            .filter(|cutter| compatible.contains(cutter)) else { return false; };
+        self.doc.selected = Some(index);
+        self.workspace.fracture.open(index, source, cutter);
+        true
+    }
+
     pub(crate) fn fracture_draft_active(&self) -> bool {
         self.editor_mode() == Mode::Fracture
             && self.sim.is_none()
@@ -292,6 +312,12 @@ impl Editor {
             .filter(|i| !self.workspace.hidden.contains(i))
             .and_then(|i| self.doc.scene.objects.get(i).cloned().map(|obj| (i, obj)));
         let total = self.doc.scene.objects.len();
+        let candidates = self.doc.scene.objects.iter().enumerate()
+            .filter(|(i, actor)| !self.workspace.hidden.contains(i) && !Cutter::for_object(actor).is_empty())
+            .map(|(i, actor)| (i, actor.name.clone(), Cutter::for_object(actor))).collect::<Vec<_>>();
+        let mut chosen = None;
+        let locked = if self.sim.is_some() { "Stop physics playback to edit fracture." }
+            else { "Return to free Perspective view to edit fracture." };
         let runtime_bonds = self.sim.as_ref().map(|sim| sim.bonded_group_count());
         let applied_count = self.doc.scene.objects.iter().enumerate().filter(|(i, o)| {
             (o.fracture_mesh.is_some() || o.shape.sphere_octant_sign().is_some())
@@ -326,38 +352,63 @@ impl Editor {
                             ui.spacing_mut().item_spacing.y = 5.;
                             section(ui, "Generate", |ui| {
                                 if tile(ui, Icon::Add, "New", can_edit && !cutters.is_empty(), false)
-                                    .on_hover_text("Start a non-destructive fracture preview for the selected actor.").clicked() {
+                                    .on_hover_text("Start a non-destructive fracture preview for the selected actor.")
+                                    .on_disabled_hover_text(if can_edit { "Choose an intact box or sphere first." } else { locked }).clicked() {
                                     open(state, cutters[0]);
                                 }
                                 if tile(ui, Icon::Reset, "Reset", state.draft.is_some(), false)
-                                    .on_hover_text("Discard the draft. Use Undo to reverse an applied cut.").clicked() {
+                                    .on_hover_text("Discard the draft. Use Undo to reverse an applied cut.")
+                                    .on_disabled_hover_text("There is no preview to discard.").clicked() {
                                     state.close();
                                 }
                             });
                             section(ui, "Select", |ui| {
-                                if tile(ui, Icon::Layers, "All", stats > 0, false).clicked() {
+                                if tile(ui, Icon::Layers, "All", stats > 0, false)
+                                    .on_disabled_hover_text("Start a fracture preview to select chunks.").clicked() {
                                     state.picked = (0..stats).collect();
                                 }
-                                if tile(ui, Icon::Select, "Invert", stats > 0, false).clicked() {
+                                if tile(ui, Icon::Select, "Invert", stats > 0, false)
+                                    .on_disabled_hover_text("Start a fracture preview to select chunks.").clicked() {
                                     state.picked = (0..stats).filter(|i| !state.picked.contains(i)).collect();
                                 }
-                                if tile(ui, Icon::Close, "None", stats > 0, false).clicked() {
+                                if tile(ui, Icon::Close, "None", stats > 0, false)
+                                    .on_disabled_hover_text("Start a fracture preview to select chunks.").clicked() {
                                     state.picked.clear();
                                 }
                             });
                             section(ui, "Fracture", |ui| {
-                                ui.add_enabled_ui(can_edit, |ui| {
-                                    for (cutter, icon) in [
-                                        (Cutter::Voronoi,Icon::Select), (Cutter::Grid,Icon::Grid), (Cutter::Planar,Icon::Details),
-                                        (Cutter::Slice,Icon::Layers), (Cutter::Brick,Icon::Box),
-                                        (Cutter::Octants,Icon::Sphere),
-                                    ] {
-                                        if tile(ui, icon, cutter.label(), cutters.contains(&cutter),
-                                            state.draft.as_ref().is_some_and(|d| d.cutter == cutter)).clicked() {
-                                            open(state, cutter);
-                                        }
+                                for (cutter, icon) in [
+                                    (Cutter::Voronoi,Icon::Select), (Cutter::Grid,Icon::Grid), (Cutter::Planar,Icon::Details),
+                                    (Cutter::Slice,Icon::Layers), (Cutter::Brick,Icon::Box),
+                                    (Cutter::Octants,Icon::Sphere),
+                                ] {
+                                    let ready = cutters.contains(&cutter);
+                                    let options = candidates.iter().filter(|(_, _, kinds)| kinds.contains(&cutter));
+                                    let available = options.clone().next().is_some();
+                                    let response = tile(ui, icon, cutter.label(), can_edit && (ready || available),
+                                        state.draft.as_ref().is_some_and(|d| d.cutter == cutter))
+                                        .on_disabled_hover_text(if !can_edit { locked } else if cutter == Cutter::Octants {
+                                            "Add or show an intact sphere for Curved Octants."
+                                        } else {
+                                            "Add or show an intact box for this cutter."
+                                        });
+                                    if ready {
+                                        if response.clicked() { open(state, cutter); }
+                                    } else if can_edit && available {
+                                        let response = response.on_hover_text("Choose a compatible actor, then start this cutter.");
+                                        popup(ui, response, |ui| {
+                                            ui.strong(format!("{}: choose an actor", cutter.label()));
+                                            ScrollArea::vertical().max_height(220.).show(ui, |ui| {
+                                                for (index, name, _) in options {
+                                                    if ui.button(name).clicked() {
+                                                        chosen = Some((*index, cutter));
+                                                        ui.memory_mut(|m| m.close_popup());
+                                                    }
+                                                }
+                                            });
+                                        });
                                     }
-                                });
+                                }
                             });
                         });
                     });
@@ -370,15 +421,50 @@ impl Editor {
                                 ui.add_enabled_ui(state.draft.is_some(), |ui| {
                                     ui.label("Explode Amount");
                                     ui.add(Slider::new(&mut state.explode, 0. ..=2.).fixed_decimals(2));
-                                    ui.checkbox(&mut state.hide, "Hide Unselected");
+                                    ui.add_enabled(state.hide || !state.picked.is_empty(),
+                                        Checkbox::new(&mut state.hide, "Hide Unselected"))
+                                        .on_disabled_hover_text("Select one or more chunks to isolate.");
                                     ui.checkbox(&mut state.highlight, "Highlight Selected");
                                 });
                             });
                             section(ui, "Fracture Settings", |ui| {
                                 let Some(draft) = &mut state.draft else {
-                                    ui.weak(if !can_edit { "Stop playback or return to the free viewport." }
-                                        else if cutters.is_empty() { "Select an intact box or sphere." }
-                                        else { "Choose a cutter to preview its pieces." });
+                                    if !can_edit {
+                                        ui.weak(locked);
+                                        if self.sim.is_some() {
+                                            if ui.button("Stop Physics").clicked() { *action = Some(Action::Stop); }
+                                        } else if ui.button("Return to Free Perspective").clicked() {
+                                            *action = Some(Action::Projection(crate::camera::Projection::Perspective));
+                                        }
+                                    } else if cutters.is_empty() {
+                                        ui.weak("Choose an intact actor to start a fracture preview.");
+                                        if !candidates.is_empty() {
+                                            ComboBox::from_id_salt("native-fracture-source")
+                                                .selected_text("Choose an actor...")
+                                                .show_ui(ui, |ui| {
+                                                    for (index, name, _) in &candidates {
+                                                        if ui.button(name).clicked() {
+                                                            *action = Some(Action::ChooseFractureSource(*index));
+                                                            ui.close_menu();
+                                                        }
+                                                    }
+                                                });
+                                        }
+                                        ui.horizontal_wrapped(|ui| {
+                                            for (label, shape) in [("Add Box", Primitive::Box), ("Add Sphere", Primitive::Sphere)] {
+                                                if ui.add_enabled(total < LIMIT, Button::new(label))
+                                                    .on_disabled_hover_text("This level is at its actor limit.").clicked()
+                                                {
+                                                    *action = Some(Action::AddFractureSource(shape));
+                                                }
+                                            }
+                                        });
+                                    } else {
+                                        ui.weak("Choose a cutter to preview its pieces.");
+                                        if ui.button("Start Preview").clicked() {
+                                            open(state, cutters[0]);
+                                        }
+                                    }
                                     return;
                                 };
                                 ui.label(RichText::new(&draft.source.name).strong().color(TEXT));
@@ -478,6 +564,9 @@ impl Editor {
                     });
                 });
             });
+        if let Some((index, cutter)) = chosen {
+            self.choose_fracture_source_with(index, Some(cutter));
+        }
     }
 }
 
@@ -541,5 +630,7 @@ mod tests {
         assert!(preview[0].2);
         assert_ne!(preview[0].1.position, baseline[3].position);
         assert_eq!(baseline, pattern.generate(&source).unwrap());
+        workspace.picked.clear();
+        assert_eq!(workspace.preview(baseline, &source).len(), 10);
     }
 }

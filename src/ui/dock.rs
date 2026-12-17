@@ -177,7 +177,10 @@ fn post_effect_fields(
             }
         }};
     }
-    ui.add_enabled_ui(post.enabled, |ui| {
+    if !post.enabled {
+        ui.weak("Effects are bypassed. You can edit settings now and enable them when ready.");
+    }
+    ui.scope(|ui| {
         numeric_group!(ui, "Lighting & Glow";
             ("Bloom Intensity", bloom_intensity, 0. ..=2., ""),
             ("Bloom Threshold", bloom_threshold, 0. ..=4., ""),
@@ -819,6 +822,7 @@ impl Editor {
         let pinned = self.workspace.actor_pins.contains(&i);
         let selected = self.doc.selected == Some(i);
         let actor = &self.doc.scene.objects[i];
+        let inspectable = actor.volume.is_none();
         let kind = actor_kind(actor);
         let name = &actor.name;
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.), Sense::hover());
@@ -867,6 +871,12 @@ impl Editor {
         }
         res.context_menu(|ui| {
             item(ui, q, "Focus Actor", Action::Focus, true);
+            if inspectable {
+                for (title, material) in [("Open Static Mesh Editor", false), ("Open Material Graph", true)] {
+                    item_with_hint(ui, q, title, Action::InspectActor { index: i, material },
+                        self.sim.is_none(), "Stop physics playback before editing this actor.");
+                }
+            }
             for (label, marks) in [
                 (if favored { "Remove Favorite" } else { "Add Favorite" }, &mut self.workspace.actor_favorites),
                 (if pinned { "Unpin Actor" } else { "Pin Actor" }, &mut self.workspace.actor_pins),
