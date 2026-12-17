@@ -33,7 +33,7 @@ import {
   ToneMapping,
 } from "@react-three/postprocessing";
 import { useEffect, useMemo, type RefObject } from "react";
-import { BokehEffect, BlendFunction, Effect, EffectAttribute, GammaCorrectionEffect, GlitchMode, LUT1DEffect, RealisticBokehEffect, SMAAPreset, ShockWaveEffect, ToneMappingMode } from "postprocessing";
+import { BokehEffect, BlendFunction, Effect, EffectAttribute, GlitchMode, LUT1DEffect, RealisticBokehEffect, SMAAPreset, ShockWaveEffect, ToneMappingMode } from "postprocessing";
 import { HalfFloatType, type Texture, type Mesh, type Object3D, Uniform, UnsignedByteType, Vector3 } from "three";
 import type { Scene } from "./scene";
 import type { PreviewLut } from "./PreviewLut";
@@ -84,15 +84,33 @@ function CurveLut({ texture }: { texture: Texture }) {
 }
 
 function Gamma({ value }: { value: number }) {
-  const effect = useMemo(() => new GammaCorrectionEffect({ gamma: value }), [value]);
+  // Current Three shaders no longer export the legacy LinearToGamma helper
+  // referenced by pmndrs' GammaCorrectionEffect. Preserve RGB curve and alpha.
+  const effect = useMemo(() => new Effect("PreviewGamma", `
+    uniform float gammaValue;
+    void mainImage(const in vec4 color, const in vec2 uv, out vec4 result) {
+      result = vec4(pow(max(color.rgb, vec3(0.0)), vec3(1.0 / gammaValue)), color.a);
+    }
+  `, { blendFunction: BlendFunction.NORMAL, uniforms: new Map([["gammaValue", new Uniform(1)]]) }), []);
+  useEffect(() => { effect.uniforms.get("gammaValue")!.value = value; }, [effect, value]);
   useEffect(() => () => effect.dispose(), [effect]);
   return <primitive object={effect} />;
+}
+
+class CompatibleRealisticBokeh extends RealisticBokehEffect {
+  constructor(focus: number) {
+    super({ focus, focalLength: 50, fStop: 1.4, maxBlur: 0.8 });
+    // The upstream shader calls a legacy Three luminance helper without
+    // declaring it. Use linear Rec.709 luminance explicitly.
+    this.setFragmentShader(this.getFragmentShader()
+      .replace("linearToRelativeLuminance(c)", "dot(c, vec3(0.2126, 0.7152, 0.0722))"));
+  }
 }
 
 function AdditionalBokeh({ mode, focus }: { mode: BrowserEffects["bokeh"]; focus: number }) {
   const effect = useMemo(() => mode === "simple"
     ? new BokehEffect({ focus: 0.992, dof: 0.001, aperture: 0.03, maxBlur: 0.6 })
-    : new RealisticBokehEffect({ focus, focalLength: 50, fStop: 1.4, maxBlur: 0.8 }), [mode, focus]);
+    : new CompatibleRealisticBokeh(focus), [mode, focus]);
   useEffect(() => () => effect.dispose(), [effect]);
   return <primitive object={effect} />;
 }
@@ -162,6 +180,7 @@ export function ScenePostEffects({ lighting, browser = defaultBrowserEffects, lu
 
   return (
     <EffectComposer
+      key={ao > 0 ? "with-normal-pass" : "without-normal-pass"}
       frameBufferType={hdrAvailable ? HalfFloatType : UnsignedByteType}
       multisampling={hdrAvailable && !fxaa && !browser.smaa ? Math.min(gl.capabilities.maxSamples, 2) : 0}
       enableNormalPass={ao > 0}
