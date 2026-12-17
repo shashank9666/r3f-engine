@@ -154,6 +154,9 @@ impl Editor {
                                 ("Cube","Static Mesh",Icon::Box,Action::Add(Primitive::Box),room),
                                 ("Sphere","Static Mesh",Icon::Sphere,Action::Add(Primitive::Sphere),room),
                                 ("Drop Yard","Level",Icon::World,Action::Sample,true),
+                                ("Motion Lab","Level",Icon::World,Action::MotionLab,true),
+                                ("Landscape Lab","Level",Icon::World,Action::LandscapeLab,true),
+                                ("Animation Lab","Level",Icon::World,Action::AnimationLab,true),
                                 ("Open Level","JSON",Icon::Folder,Action::Open,true)]{
                                 if !name.to_lowercase().contains(&filter){continue;}
                                 let (r,res)=ui.allocate_exact_size(vec2(94.,108.),Sense::click());
@@ -182,6 +185,16 @@ impl Editor {
                         Tray::Diagnostics=>{
                             ui.label(format!("R3F Engine {}     •     Native OpenGL    •    Rapier 60 Hz",env!("CARGO_PKG_VERSION")));
                             ui.label(format!("{} actors     •     {} dynamic     •     {} hidden",self.doc.scene.objects.len(),self.doc.scene.objects.iter().filter(|o|o.dynamic).count(),self.workspace.hidden.len()));
+                            if let Some(sim) = &self.sim {
+                                ui.label(format!("{} contact starts | {} signals active", sim.contact_starts, sim.active_signals()));
+                                for event in sim.recent_contacts.iter().rev().take(12) {
+                                    let objects = &self.doc.scene.objects;
+                                    ui.monospace(format!("{:>5} | {} | {} / {}",event.tick,
+                                        if event.began { "BEGIN" } else { "END  " },
+                                        objects.get(event.a).map_or("Landscape", |o| o.name.as_str()),
+                                        objects.get(event.b).map_or("Landscape", |o| o.name.as_str())));
+                                }
+                            }
                             ui.label(self.doc.scene.validate().map_or_else(|s|s,|_|"Scene validation passed".to_owned()));
                             ui.label(self.path.as_ref().map_or_else(||"In-memory level".to_owned(),|p|p.display().to_string()));
                         },

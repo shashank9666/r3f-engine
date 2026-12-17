@@ -1,8 +1,33 @@
-use crate::scene::{Scene, Shape};
-use glam::{Mat4, Quat};
-use rapier3d::prelude::*;
+use crate::{
+    scene::{Scene, Shape},
+    stage::{sample_transform, TransformKey, FPS},
+};
+use glam::{Mat4, Quat, Vec3};
+use rapier3d::{
+    na::{Quaternion, UnitQuaternion},
+    prelude::*,
+};
+use std::collections::{BTreeSet, VecDeque};
 
 pub const TICK: f32 = 1.0 / 60.0;
+const RECENT_CONTACTS: usize = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContactEvent {
+    pub tick: u64,
+    pub a: usize,
+    pub b: usize,
+    pub began: bool,
+}
+
+fn physics_pose(rotation: Quat, translation: Vec3) -> Isometry<f32> {
+    Isometry::from_parts(
+        translation.to_array().into(),
+        UnitQuaternion::new_normalize(Quaternion::new(
+            rotation.w, rotation.x, rotation.y, rotation.z,
+        )),
+    )
+}
 
 pub struct Simulation {
     pipeline: PhysicsPipeline,
@@ -15,6 +40,13 @@ pub struct Simulation {
     multibody: MultibodyJointSet,
     ccd: CCDSolver,
     handles: Vec<RigidBodyHandle>,
+    sizes: Vec<Vec3>,
+    tracks: Vec<(RigidBodyHandle, Vec<TransformKey>)>,
+    active_contacts: BTreeSet<(usize, usize)>,
+    pub recent_contacts: VecDeque<ContactEvent>,
+    signal_enabled: Vec<bool>,
+    signal_ticks: Vec<Option<u64>>,
+    pub contact_starts: u64,
     accumulator: f32,
     pub ticks: u64,
     pub paused: bool,
@@ -26,24 +58,39 @@ impl Simulation {
         let mut bodies = RigidBodySet::new();
         let mut colliders = ColliderSet::new();
         let mut handles = Vec::new();
-        for o in &scene.objects {
-            let builder = if o.dynamic {
+        let mut sizes = Vec::new();
+        let mut tracks = Vec::new();
+        for (index, o) in scene.objects.iter().enumerate() {
+            let driven = o.driven();
+            let builder = if driven {
+                RigidBodyBuilder::kinematic_position_based()
+            } else if o.dynamic {
                 RigidBodyBuilder::dynamic().ccd_enabled(true)
             } else {
                 RigidBodyBuilder::fixed()
             };
-            let rotation = o.orientation().to_scaled_axis();
-            let body = builder
-                .translation(o.position.into())
-                .rotation(rotation.to_array().into());
-            let handle = bodies.insert(body.build());
-            let [x, y, z] = o.size.map(|s| s * 0.5);
+            let (size, rotation, translation) = if driven {
+                o.model_at(Some(0.)).to_scale_rotation_translation()
+            } else {
+                (o.size.into(), o.orientation(), o.position.into())
+            };
+            let handle = bodies.insert(
+                builder
+                    .position(physics_pose(rotation, translation))
+                    .build(),
+            );
+            if driven {
+                tracks.push((handle, o.keys.clone()));
+            }
+            sizes.push(if driven { o.keys[0].size.into() } else { size });
+            let [x, y, z] = (sizes[index] * 0.5).to_array();
             let collider = match o.shape {
                 Shape::Sphere => ColliderBuilder::ball(x),
                 Shape::Box => ColliderBuilder::cuboid(x, y, z),
             };
             colliders.insert_with_parent(
                 collider
+                    .user_data(index as u128)
                     .friction(o.friction)
                     .restitution(o.restitution)
                     .build(),
@@ -52,10 +99,35 @@ impl Simulation {
             );
             handles.push(handle);
         }
+        if let Some(land) = &scene.landscape {
+            let vertices = land
+                .points()
+                .into_iter()
+                .map(|v| point![v.x, v.y, v.z])
+                .collect();
+            let faces = crate::landscape::Landscape::faces().collect();
+            colliders.insert(
+                ColliderBuilder::trimesh_with_flags(
+                    vertices,
+                    faces,
+                    TriMeshFlags::FIX_INTERNAL_EDGES,
+                )
+                .user_data(scene.objects.len() as u128)
+                .friction(0.65)
+                .build(),
+            );
+        }
         Self {
             bodies,
             colliders,
             handles,
+            sizes,
+            tracks,
+            active_contacts: BTreeSet::new(),
+            recent_contacts: VecDeque::new(),
+            signal_enabled: scene.objects.iter().map(|o| o.contact_signal).collect(),
+            signal_ticks: vec![None; scene.objects.len()],
+            contact_starts: 0,
             pipeline: PhysicsPipeline::new(),
             islands: IslandManager::new(),
             broad: DefaultBroadPhase::new(),
@@ -70,6 +142,15 @@ impl Simulation {
     }
 
     pub fn tick(&mut self) {
+        // Sample on the physics clock, not the UI clock. Rapier derives platform
+        // velocity from successive targets so contacts can push and carry bodies.
+        let frame = (self.ticks + 1) as f32 * (FPS / 60.);
+        for (body, track) in &self.tracks {
+            if let Some(model) = sample_transform(track, frame) {
+                let (_, rotation, translation) = model.to_scale_rotation_translation();
+                self.bodies[*body].set_next_kinematic_position(physics_pose(rotation, translation));
+            }
+        }
         self.pipeline.step(
             &vector![0., -9.81, 0.],
             &IntegrationParameters {
@@ -89,6 +170,62 @@ impl Simulation {
             &(),
         );
         self.ticks += 1;
+        self.record_contacts();
+    }
+
+    fn record_contacts(&mut self) {
+        let current: BTreeSet<_> = self
+            .narrow
+            .contact_pairs()
+            .filter(|pair| pair.has_any_active_contact)
+            .map(|pair| {
+                let a = self.colliders[pair.collider1].user_data as usize;
+                let b = self.colliders[pair.collider2].user_data as usize;
+                (a.min(b), a.max(b))
+            })
+            .collect();
+        let transitions = self
+            .active_contacts
+            .difference(&current)
+            .map(|&(a, b)| (a, b, false))
+            .chain(
+                current
+                    .difference(&self.active_contacts)
+                    .map(|&(a, b)| (a, b, true)),
+            );
+        for (a, b, began) in transitions {
+            if began {
+                self.contact_starts += 1;
+                for index in [a, b] {
+                    if self.signal_enabled.get(index).copied().unwrap_or(false)
+                        && self.signal_ticks[index].is_none()
+                    {
+                        self.signal_ticks[index] = Some(self.ticks);
+                    }
+                }
+            }
+            if self.recent_contacts.len() == RECENT_CONTACTS {
+                self.recent_contacts.pop_front();
+            }
+            self.recent_contacts.push_back(ContactEvent {
+                tick: self.ticks,
+                a,
+                b,
+                began,
+            });
+        }
+        self.active_contacts = current;
+    }
+
+    pub fn signal_tick(&self, index: usize) -> Option<u64> {
+        self.signal_ticks[index]
+    }
+
+    pub fn active_signals(&self) -> usize {
+        self.signal_ticks
+            .iter()
+            .filter(|value| value.is_some())
+            .count()
     }
 
     pub fn advance(&mut self, delta: f32) {
@@ -103,12 +240,12 @@ impl Simulation {
         }
     }
 
-    pub fn model(&self, index: usize, size: [f32; 3]) -> Mat4 {
+    pub fn model(&self, index: usize) -> Mat4 {
         let b = &self.bodies[self.handles[index]];
         let p = b.translation();
         let q = b.rotation().quaternion();
         Mat4::from_scale_rotation_translation(
-            size.into(),
+            self.sizes[index],
             Quat::from_xyzw(q.i, q.j, q.k, q.w),
             glam::vec3(p.x, p.y, p.z),
         )
@@ -128,7 +265,7 @@ mod tests {
         let ramp = index("Launch ramp");
         let ball = index("Roller");
         let mut sim = Simulation::new(&scene);
-        let model = |s: &Simulation, i: usize| s.model(i, scene.objects[i].size);
+        let model = |s: &Simulation, i: usize| s.model(i);
         assert!(model(&sim, ramp).abs_diff_eq(scene.objects[ramp].model(), 0.00001));
         for _ in 0..75 {
             sim.tick();
@@ -149,6 +286,170 @@ mod tests {
     }
 
     #[test]
+    fn motion_lab_pushes_the_ball_and_restarts_with_identical_contacts() {
+        let scene = Scene::motion_lab();
+        let indices = |name: &str| scene.objects.iter().position(|o| o.name == name).unwrap();
+        let pusher = indices("Keyed Pusher");
+        let ball = indices("Orange Ball");
+        let beacon = indices("Contact Beacon");
+        let before = serde_json::to_string(&scene).unwrap();
+        let run = || {
+            let mut sim = Simulation::new(&scene);
+            assert_eq!(sim.signal_tick(beacon), None);
+            assert!(sim
+                .model(pusher)
+                .abs_diff_eq(scene.objects[pusher].model_at(Some(0.)), 1e-5));
+            let mut began = Vec::new();
+            for _ in 0..300 {
+                sim.tick();
+                began.extend(
+                    sim.recent_contacts
+                        .iter()
+                        .filter(|e| e.tick == sim.ticks && e.began)
+                        .copied(),
+                );
+                if sim.ticks == 105 {
+                    let expected = scene.objects[pusher].model_at(Some(105. * FPS / 60.));
+                    assert!(sim.model(pusher).abs_diff_eq(expected, 1e-4));
+                }
+            }
+            assert!(sim.model(ball).w_axis.x > 1.0);
+            let tick = sim
+                .signal_tick(beacon)
+                .expect("the ball should make the beacon light up");
+            assert!((35..=230).contains(&tick));
+            let hits: Vec<_> = began
+                .into_iter()
+                .filter(|e| (e.a, e.b) == (ball, beacon))
+                .collect();
+            assert!(!hits.is_empty());
+            assert_eq!(hits[0].tick, tick);
+            assert_eq!(sim.active_signals(), 1);
+            assert!(sim.recent_contacts.len() <= RECENT_CONTACTS);
+            println!(
+                "Motion Lab: receiver activated at tick {tick} ({:.2}s)",
+                tick as f32 * TICK
+            );
+            (
+                tick,
+                hits,
+                sim.model(ball),
+                sim.model(pusher),
+                sim.contact_starts,
+            )
+        };
+        assert_eq!(run(), run());
+        assert_eq!(serde_json::to_string(&scene).unwrap(), before);
+    }
+
+    #[test]
+    fn kinematic_single_key_starts_with_its_pose_and_dimensions() {
+        let mut scene = Scene::motion_lab();
+        let pusher = &mut scene.objects[0];
+        pusher.keys.truncate(1);
+        let key = &mut pusher.keys[0];
+        key.frame = 30;
+        key.position = [-4., 2.5, 1.];
+        key.rotation = [0., 45., 0.];
+        key.size = [0.8, 1.2, 1.5];
+        let expected = pusher.model_at(Some(30.));
+        scene.validate().unwrap();
+        let mut sim = Simulation::new(&scene);
+        assert!(sim.model(0).abs_diff_eq(expected, 1e-5));
+        for _ in 0..100 {
+            sim.tick();
+        }
+        assert!(sim.model(0).abs_diff_eq(expected, 1e-5));
+        let mut key = scene.objects[0].keys[0];
+        key.frame = 40;
+        key.size[0] += 0.1;
+        scene.objects[0].keys.push(key);
+        assert!(scene.validate().is_err());
+    }
+
+    #[test]
+    fn fracture_pieces_are_dynamic_and_fall_on_the_landscape() {
+        let mut scene = Scene::landscape_lab();
+        let original = scene.objects.remove(0);
+        let pieces = crate::mesh_ops::fracture_box(&original, [2; 3]).unwrap();
+        assert_eq!(pieces.len(), 8);
+        assert!(pieces.iter().all(|o| o.dynamic));
+        scene.objects = pieces;
+        scene.validate().unwrap();
+        let mut sim = Simulation::new(&scene);
+        let initial = sim.model(0).w_axis.y;
+        for _ in 0..150 {
+            sim.tick();
+        }
+        assert!(sim.model(0).w_axis.y < initial - 0.8);
+        assert!(sim.contact_starts > 0);
+    }
+
+    #[test]
+    fn landscape_collider_matches_sculpted_surface() {
+        let mut scene = Scene::motion_lab();
+        let mut land = crate::landscape::Landscape::default();
+        field_raise(&mut land);
+        let h = land.height(glam::Vec2::ZERO).unwrap();
+        scene.landscape = Some(land);
+        let mut ball = Object::new(Shape::Sphere, 1, Vec3::Y * 6.);
+        ball.contact_signal = true;
+        scene.objects = vec![ball];
+        let mut sim = Simulation::new(&scene);
+        for _ in 0..245 {
+            sim.tick();
+        }
+        assert!((sim.model(0).w_axis.y - h - 0.5).abs() < 0.06);
+        assert!(sim.signal_tick(0).is_some());
+        fn field_raise(land: &mut crate::landscape::Landscape) {
+            land.dab(
+                crate::landscape::Brush::Raise,
+                glam::Vec2::ZERO,
+                11.,
+                2.,
+                0.,
+            );
+            land.dab(
+                crate::landscape::Brush::Flatten,
+                glam::Vec2::ZERO,
+                3.,
+                1.,
+                1.4,
+            );
+        }
+    }
+
+    #[test]
+    fn resting_contact_is_not_reemitted_on_every_tick() {
+        let mut scene = Scene::motion_lab();
+        scene.objects[2].contact_signal = false;
+        scene.objects[3].contact_signal = true;
+        let deck = 3;
+        let ball = 1;
+        scene.objects[0].animate_in_physics = false;
+        let mut sim = Simulation::new(&scene);
+        let mut begins = Vec::new();
+        for _ in 0..140 {
+            sim.tick();
+            begins.extend(
+                sim.recent_contacts
+                    .iter()
+                    .filter(|e| e.tick == sim.ticks && e.began && (e.a, e.b) == (ball, deck))
+                    .copied(),
+            );
+        }
+        assert_eq!(begins.len(), 1);
+        assert_eq!(sim.signal_tick(deck), Some(begins[0].tick));
+        sim.paused = true;
+        sim.advance(1.);
+        assert_eq!(sim.ticks, 140);
+        sim.tick();
+        assert_eq!(sim.ticks, 141);
+        assert_eq!(sim.signal_tick(deck), Some(begins[0].tick));
+        assert_eq!(Simulation::new(&scene).signal_tick(deck), None);
+    }
+
+    #[test]
     fn ball_falls_then_rests_without_editing_scene() {
         let mut scene = Scene::example();
         let mut floor = Object::new(Shape::Box, 1, Vec3::NEG_Y * 0.5);
@@ -162,11 +463,8 @@ mod tests {
         for _ in 0..240 {
             sim.advance(TICK);
         }
-        assert!((sim.model(1, [1.; 3]).w_axis.y - 0.5).abs() < 0.02);
+        assert!((sim.model(1).w_axis.y - 0.5).abs() < 0.02);
         assert_eq!(scene.objects[1].position[1], 4.);
-        assert_eq!(
-            Simulation::new(&scene).model(1, [1.; 3]),
-            scene.objects[1].model()
-        );
+        assert_eq!(Simulation::new(&scene).model(1), scene.objects[1].model());
     }
 }

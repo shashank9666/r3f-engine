@@ -33,6 +33,27 @@ The **Content Drawer** offers cube and sphere primitives, the built-in example a
 - In the **Perspective** menu, choose **Save view as Shot Camera**, then **Pilot Shot Camera**. Hold the right mouse button to look around and move with WASD/Q/E. Releasing the button saves one undoable camera move. **Eject to free view** returns to the previous editor view.
 - Toggle **Animation controls** in the **Perspective** menu, or press **K** to set the selected object's transform key. Use **Edit pose** to author the actor, set the frame with the numeric field, then **Set key**. Scrub or use **Play keys** to preview. One key holds its full transform at every frame; multiple keys interpolate. Animation preview is separate from physics.
 
+## Animation meets physics
+
+Open **File → Open Motion Lab**, then press **Space**. The blue keyed pusher moves the orange ball across the deck. When the ball touches the purple beacon, the beacon turns green. Open **Window → Diagnostics** to see the tick where contact began. **Esc** restores the scene; play again to replay the same run.
+
+In an actor's **Details → Physics**, enable **Animate in Physics** to run position and rotation keys as a kinematic collider at 60 Hz. Use a constant size across the keys. **Contact Signal** latches green after that actor's first contact. Playback never changes the authored scene. These are native simulation features; the optional web preview opens the same files but does not yet replay the animated colliders or signals.
+
+## Landscape, foliage, modeling, and fracture
+
+1. Open **File → Open Landscape Lab**. Or choose **Tools → Landscape & Foliage → Create landscape** in an existing level. The landscape is a 32 m square and uses the same triangles for picking, rendering, and physics.
+2. Choose **Raise**, **Lower**, **Smooth**, or **Flatten**, then drag on the landscape. Flatten levels to the height at the start of the stroke. Choose **Paint Trees** or **Erase Trees** for procedural foliage. Trees follow the terrain when you sculpt; they are visual instances and do not have colliders.
+3. Select **Fracture Block**. Under **Tools → Modeling**, split the box on a local axis or mirror-duplicate across a world plane. Under **Tools → Fracture**, turn it into 8 or 12 dynamic box pieces. Press **Space** to simulate. These tools edit primitives, not imported polygon meshes. Splitting and fracturing replace one actor; the new pieces do not inherit that actor's transform track or contact signal.
+4. **Tools → Animation Timeline** opens the timeline. Use **Prev Key** and **Next Key** to jump between the selected actor's keys. A key's outgoing interpolation can be **Linear**, **Smooth**, or **Hold**.
+
+Landscape strokes and primitive operations undo as single edits and persist in level saves. Sculpting and trees are native features; the browser preview can open the scene but does not currently show or simulate the landscape.
+
+## Animation Dope Sheet
+
+Open **File → Open Animation Lab** for an object, shot camera, and articulated practice rig with sample keys. **Tools → Animation Dope Sheet** toggles it in any level. Click a diamond to select that key or Shift/Ctrl-click to select more. Drag the selection to move it in time without overwriting other keys. Use the ruler to scrub, and the inspector to type values or set the selected keys' outgoing easing: Linear, Smooth, Hold, Ease In, Ease Out, or Ease In/Out.
+
+Object rows edit position, XYZ rotation, and size together on each transform key. The camera row edits focus, yaw, pitch, and distance. Turn off **Preview shot** to key your current viewport or piloted camera instead. **Add Practice Rig** gives you an FK joint hierarchy, with a local rotation track for each joint. Imported skinning, IK, and per-axis key timing are not available yet.
+
 ## Desktop controls
 
 | Action | Input |

@@ -1,5 +1,6 @@
 use crate::{
     editor::Editor,
+    landscape::Brush,
     render::{Item, View},
     ui::{Tool, AXES},
 };
@@ -37,10 +38,17 @@ impl Editor {
         if !rect.is_positive() {
             return;
         }
-        let piloting = self.free_camera.is_some();
         let preview = self.preview_frame();
+        let shot_preview = preview
+            .filter(|_| self.dope.preview_shot)
+            .and_then(|frame| self.doc.scene.camera_at(frame))
+            .map(crate::camera::Camera::from);
+        let piloting = self.free_camera.is_some() || shot_preview.is_some();
         let speed = self.workspace.speed;
-        if res.dragged_by(PointerButton::Secondary) && (piloting || self.pilot_moving) {
+        if res.dragged_by(PointerButton::Secondary)
+            && (self.free_camera.is_some() || self.pilot_moving)
+            && shot_preview.is_none()
+        {
             let drag = res.drag_delta();
             self.camera.pilot_look(glam::vec2(drag.x, drag.y) * speed);
             let movement = ui.input(|i| {
@@ -62,8 +70,40 @@ impl Editor {
             }
         }
         let aspect = rect.aspect_ratio();
-        let vp = self.camera.vp(aspect);
+        let view_camera = shot_preview.unwrap_or(self.camera);
+        let vp = view_camera.vp(aspect);
         let pointer = res.interact_pointer_pos().or_else(|| res.hover_pos());
+        let brushing = self.brush != Brush::Off
+            && self.landscape_panel
+            && self.sim.is_none()
+            && preview.is_none()
+            && !piloting
+            && self.doc.scene.landscape.is_some();
+        let hit = if brushing {
+            pointer
+                .filter(|point| rect.contains(*point))
+                .and_then(|point| {
+                    let delta = (point - rect.center()) / rect.size();
+                    let ray = self
+                        .camera
+                        .ray(glam::vec2(delta.x * 2., -2. * delta.y), aspect);
+                    self.doc
+                        .scene
+                        .landscape
+                        .as_ref()?
+                        .ray_hit(self.camera.eye(), ray)
+                })
+        } else {
+            None
+        };
+        if let Some(point) = hit {
+            if res.dragged_by(PointerButton::Primary)
+                || res.hovered() && ui.input(|i| i.pointer.primary_pressed())
+            {
+                self.landscape_dab(point, ui.input(|i| i.stable_dt.clamp(1. / 120., 1. / 30.)));
+                ui.ctx().request_repaint();
+            }
+        }
         let tool = self.workspace.tool;
         let mut paths = Vec::new();
         let mut active = None;
@@ -78,6 +118,7 @@ impl Editor {
             self.sim.is_none()
                 && preview.is_none()
                 && !piloting
+                && !brushing
                 && tool != Tool::Select
                 && !self.workspace.hidden.contains(i)
         }) {
@@ -168,10 +209,10 @@ impl Editor {
         if res.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
             self.dragging = None;
         }
-        if res.clicked() && active.is_none() && self.sim.is_none() {
+        if res.clicked() && active.is_none() && self.sim.is_none() && !brushing {
             if let Some(point) = pointer {
                 let uv = (point - rect.center()) / rect.size();
-                let ray = self.camera.ray(glam::vec2(uv.x * 2., -uv.y * 2.), aspect);
+                let ray = view_camera.ray(glam::vec2(uv.x * 2., -uv.y * 2.), aspect);
                 self.doc.selected = self
                     .doc
                     .scene
@@ -180,7 +221,7 @@ impl Editor {
                     .enumerate()
                     .filter(|(n, _)| !self.workspace.hidden.contains(n))
                     .filter_map(|(n, o)| {
-                        o.hit(self.camera.eye(), ray, preview)
+                        o.hit(view_camera.eye(), ray, preview)
                             .map(|distance| (n, distance))
                     })
                     .min_by(|a, b| a.1.total_cmp(&b.1))
@@ -218,17 +259,18 @@ impl Editor {
                     }
                 }
             }
-        } else if !piloting && res.dragged_by(PointerButton::Primary) {
+        } else if !piloting && !brushing && res.dragged_by(PointerButton::Primary) {
             self.camera.orbit(glam::vec2(drag.x, drag.y) * speed);
         }
         if self.dragging.is_some() || active.is_some() {
             ui.ctx().set_cursor_icon(CursorIcon::Grab);
         }
-        let view = View {
-            camera: self.camera,
+        let mut view = View {
+            camera: shot_preview.unwrap_or(self.camera),
             grid: self.grid,
             shading: self.shading,
             lighting: self.doc.scene.lighting,
+            landscape: self.landscape_mesh(),
             items: self
                 .doc
                 .scene
@@ -238,15 +280,34 @@ impl Editor {
                 .filter(|(n, _)| !self.workspace.hidden.contains(n))
                 .map(|(i, o)| Item {
                     model: match &self.sim {
-                        Some(sim) => sim.model(i, o.size),
+                        Some(sim) => sim.model(i),
                         None => o.model_at(preview),
                     },
-                    color: o.color,
+                    color: if self
+                        .sim
+                        .as_ref()
+                        .is_some_and(|sim| sim.signal_tick(i).is_some())
+                    {
+                        [62, 255, 135]
+                    } else {
+                        o.color
+                    },
                     shape: o.shape,
                     selected: self.sim.is_none() && self.doc.selected == Some(i),
                 })
                 .collect(),
         };
+        if let Some(rig) = &self.doc.scene.rig {
+            for (i, joint) in rig.evaluate(preview).into_iter().enumerate() {
+                view.items.push(Item {
+                    model: joint.model,
+                    color: joint.color,
+                    shape: crate::scene::Shape::Box,
+                    selected: self.dope.active == Some(crate::dope::Track::Joint(i))
+                        && self.timeline_open,
+                });
+            }
+        }
         let renderer = self.renderer.clone();
         let painter = ui.painter_at(rect);
         painter.add(PaintCallback {
@@ -263,6 +324,25 @@ impl Editor {
                 }
             })),
         });
+        if let (Some(point), Some(land)) = (hit, self.doc.scene.landscape.as_ref()) {
+            let ring = (0..=64)
+                .map(|i| {
+                    let angle = i as f32 / 64. * std::f32::consts::TAU;
+                    let x = point.x + angle.cos() * self.brush_radius;
+                    let z = point.z + angle.sin() * self.brush_radius;
+                    land.height(glam::vec2(x, z))
+                        .and_then(|y| screen(glam::vec3(x, y + 0.04, z), vp, rect))
+                })
+                .collect::<Vec<_>>();
+            for segment in ring.windows(2) {
+                if let [Some(a), Some(b)] = segment {
+                    painter.line_segment(
+                        [*a, *b],
+                        Stroke::new(2_f32, Color32::from_rgb(255, 217, 110)),
+                    );
+                }
+            }
+        }
         for (axis, path) in paths {
             let color =
                 if active == Some(axis) || self.dragging.as_ref().is_some_and(|h| h.axis == axis) {
@@ -295,11 +375,44 @@ impl Editor {
                 painter.circle_filled(start, 2.6, Color32::from_gray(225));
             }
         }
+        if let Some(sim) = &self.sim {
+            let enabled = self
+                .doc
+                .scene
+                .objects
+                .iter()
+                .filter(|o| o.contact_signal)
+                .count();
+            if enabled > 0 {
+                let active = sim.active_signals();
+                let badge = rect.left_top() + vec2(12., 11.);
+                let ink = if active > 0 {
+                    Color32::from_rgb(106, 255, 155)
+                } else {
+                    Color32::LIGHT_GRAY
+                };
+                let text = format!(
+                    "Contact signals: {active}/{enabled}   |   Begin contacts: {}",
+                    sim.contact_starts
+                );
+                let galley = painter.layout_no_wrap(text, FontId::monospace(13.), ink);
+                painter.rect_filled(
+                    Rect::from_min_size(badge - vec2(5., 3.), galley.size() + vec2(10., 6.)),
+                    4,
+                    Color32::from_black_alpha(180),
+                );
+                painter.galley(badge, galley, ink);
+            }
+        }
         if piloting {
             painter.text(
                 rect.left_top() + vec2(14., 14.),
                 Align2::LEFT_TOP,
-                "Piloting Shot Camera  |  Right-drag + WASD / Q E",
+                if shot_preview.is_some() {
+                    "Shot Camera Preview"
+                } else {
+                    "Piloting Shot Camera  |  Right-drag + WASD / Q E"
+                },
                 FontId::proportional(13.),
                 Color32::WHITE,
             );
@@ -309,7 +422,10 @@ impl Editor {
         }
         let origin = rect.left_bottom() + vec2(39., -37.);
         for (i, d) in [Vec3::X, Vec3::Y, Vec3::Z].into_iter().enumerate() {
-            let axis = self.camera.view().transform_vector3(d);
+            let axis = shot_preview
+                .unwrap_or(self.camera)
+                .view()
+                .transform_vector3(d);
             let offset = vec2(axis.x, -axis.y);
             painter.line_segment(
                 [origin, origin + offset * 23.],

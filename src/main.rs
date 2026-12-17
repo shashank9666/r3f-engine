@@ -1,9 +1,14 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod camera;
+mod camera_track;
+mod dope;
 mod editor;
+mod landscape;
+mod mesh_ops;
 mod physics;
 mod render;
+mod rig;
 mod scene;
 mod stage;
 mod ui;
@@ -26,12 +31,13 @@ fn main() {
     };
     let (mut play, mut immersive, mut path) = (false, false, None);
     let mut shading = render::Shading::Lit;
-    let (mut shot_camera, mut preview_frame) = (false, None);
+    let (mut shot_camera, mut preview_frame, mut animation_lab) = (false, None, false);
     for arg in std::env::args_os().skip(1) {
         match arg.to_str() {
             Some("--play") => play = true,
             Some("--immersive") => immersive = true,
             Some("--shot-camera") => shot_camera = true,
+            Some("--animation-lab") => animation_lab = true,
             Some(value) if value.starts_with("--preview-frame=") => {
                 preview_frame = value["--preview-frame=".len()..]
                     .parse::<u32>()
@@ -49,11 +55,32 @@ fn main() {
             ui::theme(&cc.egui_ctx);
             let gl = cc.gl.as_ref().ok_or("OpenGL context missing")?;
             let renderer = unsafe { render::Renderer::new(gl)? };
+            let lab = animation_lab && path.is_none();
             let mut editor = editor::Editor::new(renderer, path);
+            if lab {
+                editor.load_animation_lab();
+            }
             editor.immersive = immersive;
             editor.shading = shading;
             if play {
-                editor.sim = Some(physics::Simulation::new(&editor.doc.scene));
+                #[allow(unused_mut)]
+                let mut sim = physics::Simulation::new(&editor.doc.scene);
+                #[cfg(feature = "capture")]
+                if let Ok(ticks) = std::env::var("R3F_CAPTURE_TICK") {
+                    if let Ok(ticks) = ticks.parse::<u32>() {
+                        for _ in 0..ticks.min(216_000) {
+                            sim.tick();
+                        }
+                        sim.paused = true;
+                        eprintln!(
+                            "capture tick={} contact_starts={} active_signals={}",
+                            sim.ticks,
+                            sim.contact_starts,
+                            sim.active_signals()
+                        );
+                    }
+                }
+                editor.sim = Some(sim);
             } else {
                 if shot_camera {
                     if let Some(camera) = editor.doc.scene.shot_camera {
@@ -63,6 +90,7 @@ fn main() {
                 }
                 if let Some(frame) = preview_frame {
                     editor.timeline_open = true;
+                    editor.dope.preview_shot = shot_camera || lab;
                     editor.animation_frame = frame as f32;
                     editor.animation_preview = true;
                 }

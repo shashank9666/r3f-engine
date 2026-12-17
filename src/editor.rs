@@ -1,5 +1,6 @@
 use crate::{
     camera::Camera,
+    landscape::{Brush, Landscape, LandscapeMesh},
     physics::Simulation,
     render::{Renderer, Shading},
     scene::{Object, Scene, Shape, LIMIT},
@@ -7,7 +8,7 @@ use crate::{
     viewport::AxisDrag,
 };
 use eframe::egui::{self, Context, Key};
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult};
 use std::{path::PathBuf, sync::Arc};
 
@@ -26,6 +27,7 @@ pub struct Editor {
     pub free_camera: Option<Camera>,
     pub pilot_moving: bool,
     pub timeline_open: bool,
+    pub dope: crate::dope::Sheet,
     pub animation_preview: bool,
     pub animation_playing: bool,
     pub animation_frame: f32,
@@ -39,6 +41,13 @@ pub struct Editor {
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
     last_edit: f64,
+    pub landscape_panel: bool,
+    pub brush: Brush,
+    pub brush_radius: f32,
+    pub brush_strength: f32,
+    landscape_cache: Option<(Landscape, Arc<LandscapeMesh>)>,
+    landscape_stroke: Option<(Snapshot, f32, Vec2)>,
+    landscape_dabbed: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -46,6 +55,14 @@ pub enum Action {
     New,
     Open,
     Sample,
+    MotionLab,
+    LandscapeLab,
+    AnimationLab,
+    AddPracticeRig,
+    CreateLandscape,
+    SplitBox(usize),
+    MirrorObject(usize),
+    FractureBox([u8; 3]),
     Save,
     SaveAs,
     Undo,
@@ -60,7 +77,7 @@ pub enum Action {
     SaveShotCamera,
     PilotShotCamera,
     KeyTransform,
-    DeleteKey,
+    DeleteDopeKeys,
     Home,
     Grid,
     Immersive,
@@ -98,6 +115,7 @@ impl Editor {
             free_camera: None,
             pilot_moving: false,
             timeline_open: false,
+            dope: crate::dope::Sheet::default(),
             animation_preview: false,
             animation_playing: false,
             animation_frame: 0.,
@@ -110,6 +128,13 @@ impl Editor {
             undo: vec![],
             redo: vec![],
             last_edit: f64::NEG_INFINITY,
+            landscape_panel: false,
+            brush: Brush::Off,
+            brush_radius: 2.8,
+            brush_strength: 1.5,
+            landscape_cache: None,
+            landscape_stroke: None,
+            landscape_dabbed: false,
         }
     }
     pub fn dirty(&self) -> bool {
@@ -134,6 +159,11 @@ impl Editor {
 
     fn load(&mut self, scene: Scene, path: Option<PathBuf>) {
         self.workspace.reset_scene();
+        self.dope = crate::dope::Sheet::default();
+        self.landscape_panel = scene.landscape.is_some();
+        self.brush = Brush::Off;
+        self.landscape_cache = None;
+        self.landscape_stroke = None;
         let selected = (!scene.objects.is_empty()).then_some(0);
         self.saved = scene.clone();
         self.doc = Snapshot { scene, selected };
@@ -186,6 +216,14 @@ impl Editor {
         (self.sim.is_none() && self.animation_preview).then_some(self.animation_frame)
     }
 
+    pub fn load_animation_lab(&mut self) {
+        self.load(Scene::animation_lab(), None);
+        self.timeline_open = true;
+        self.dope.preview_shot = true;
+        self.animation_preview = true;
+        self.dope.span = self.animation_end();
+    }
+
     pub fn animation_end(&self) -> u32 {
         self.doc
             .scene
@@ -193,9 +231,20 @@ impl Editor {
             .iter()
             .filter_map(|o| o.keys.last())
             .map(|k| k.frame)
+            .chain(self.doc.scene.camera_keys.last().map(|k| k.frame))
+            .chain(self.doc.scene.rig.as_ref().map(|rig| rig.last_frame()))
             .max()
             .unwrap_or(0)
-            .max(240)
+            .max(60)
+    }
+
+    pub fn remember_sheet_edit(&mut self, before: Snapshot) {
+        self.remember(before);
+        self.last_edit = f64::NEG_INFINITY;
+    }
+
+    pub fn fresh_key_edit(&mut self) {
+        self.last_edit = f64::NEG_INFINITY;
     }
 
     fn eject(&mut self) {
@@ -224,7 +273,51 @@ impl Editor {
         }
     }
 
+    pub fn landscape_mesh(&mut self) -> Option<Arc<LandscapeMesh>> {
+        let land = self.doc.scene.landscape.as_ref()?;
+        if let Some((snapshot, mesh)) = &self.landscape_cache {
+            if snapshot == land {
+                return Some(mesh.clone());
+            }
+        }
+        let mesh = Arc::new(land.mesh());
+        self.landscape_cache = Some((land.clone(), mesh.clone()));
+        Some(mesh)
+    }
+
+    pub fn landscape_dab(&mut self, point: Vec3, duration: f32) {
+        let xz = Vec2::new(point.x, point.z);
+        let (_, height, last) = self
+            .landscape_stroke
+            .get_or_insert_with(|| (self.doc.clone(), point.y, xz));
+        if let Some(land) = &mut self.doc.scene.landscape {
+            let steps =
+                ((last.distance(xz) / (self.brush_radius * 0.34)).ceil() as usize).clamp(1, 24);
+            for i in 1..=steps {
+                let pos = last.lerp(xz, i as f32 / steps as f32);
+                land.dab(
+                    self.brush,
+                    pos,
+                    self.brush_radius,
+                    self.brush_strength * duration / steps as f32,
+                    *height,
+                );
+            }
+            *last = xz;
+            self.landscape_dabbed = true;
+        }
+    }
+
+    pub fn finish_landscape_stroke(&mut self) {
+        if let Some((old, _, _)) = self.landscape_stroke.take() {
+            if old.scene != self.doc.scene {
+                self.remember(old);
+            }
+        }
+    }
+
     fn action(&mut self, action: Action) {
+        self.finish_landscape_stroke();
         use Action::*;
         self.last_edit = f64::NEG_INFINITY;
         self.dragging = None;
@@ -265,7 +358,7 @@ impl Editor {
                 if let Some(i) = self.doc.selected {
                     let obj = &self.doc.scene.objects[i];
                     self.camera.focus = if let Some(sim) = &self.sim {
-                        sim.model(i, obj.size).w_axis.truncate()
+                        sim.model(i).w_axis.truncate()
                     } else {
                         obj.model_at(self.preview_frame()).w_axis.truncate()
                     };
@@ -289,30 +382,41 @@ impl Editor {
                     self.camera = camera.into();
                 }
             }
-            KeyTransform | DeleteKey => {
+            KeyTransform => {
                 if let Some(index) = self.doc.selected {
-                    if self.animation_playing
-                        || (self.animation_preview && matches!(action, KeyTransform))
-                    {
+                    if self.animation_playing || self.animation_preview {
                         return;
                     }
                     let before = self.doc.clone();
                     let frame = self.animation_frame.round() as u32;
                     let object = &mut self.doc.scene.objects[index];
-                    if matches!(action, KeyTransform) {
+                    {
+                        if object.animate_in_physics
+                            && object
+                                .keys
+                                .iter()
+                                .any(|key| key.frame != frame && key.size != object.size)
+                        {
+                            self.workspace.log("Animated collider: key scale must stay constant. Use the same Size or disable Animate in Physics.".into());
+                            return;
+                        }
                         object.set_key(frame);
                         self.timeline_open = true;
-                    } else {
-                        object.keys.retain(|key| key.frame != frame);
                     }
                     if self.doc != before {
                         self.remember(before);
                     }
                 }
             }
-            Sample => {
+            DeleteDopeKeys => self.delete_sheet_selection(),
+            Sample | MotionLab | LandscapeLab | AnimationLab => {
                 if self.confirm_discard() {
-                    self.load(Scene::example(), None);
+                    match action {
+                        MotionLab => self.load(Scene::motion_lab(), None),
+                        LandscapeLab => self.load(Scene::landscape_lab(), None),
+                        AnimationLab => self.load_animation_lab(),
+                        _ => self.load(Scene::example(), None),
+                    }
                 }
             }
             Open => {
@@ -347,12 +451,16 @@ impl Editor {
                                 ..Default::default()
                             },
                             shot_camera: None,
+                            landscape: None,
+                            camera_keys: vec![],
+                            rig: None,
                         },
                         None,
                     );
                 }
             }
             Undo => {
+                self.dope.selection.clear();
                 self.workspace.hidden.clear();
                 if let Some(prev) = self.undo.pop() {
                     self.redo.push(std::mem::replace(&mut self.doc, prev));
@@ -360,11 +468,71 @@ impl Editor {
                 }
             }
             Redo => {
+                self.dope.selection.clear();
                 self.workspace.hidden.clear();
                 if let Some(next) = self.redo.pop() {
                     self.undo.push(std::mem::replace(&mut self.doc, next));
                     self.resync_pilot();
                 }
+            }
+            AddPracticeRig => {
+                if self.doc.scene.rig.is_none() {
+                    let before = self.doc.clone();
+                    self.doc.scene.rig = Some(crate::rig::Rig::practice());
+                    self.timeline_open = true;
+                    self.dope.active = Some(crate::dope::Track::Joint(0));
+                    self.remember(before);
+                }
+            }
+            CreateLandscape => {
+                if self.doc.scene.landscape.is_none() {
+                    let before = self.doc.clone();
+                    self.doc.scene.landscape = Some(Landscape::default());
+                    self.remember(before);
+                }
+                self.landscape_panel = true;
+                self.brush = Brush::Raise;
+            }
+            SplitBox(_) | MirrorObject(_) | FractureBox(_) => {
+                let Some(index) = self.doc.selected else {
+                    return;
+                };
+                let object = &self.doc.scene.objects[index];
+                let result = match action {
+                    SplitBox(axis) => crate::mesh_ops::split_box(object, axis, 0.5).map(Vec::from),
+                    MirrorObject(axis) => {
+                        crate::mesh_ops::mirror_duplicate(object, axis).map(|o| vec![o])
+                    }
+                    FractureBox(cells) => crate::mesh_ops::fracture_box(object, cells),
+                    _ => unreachable!(),
+                };
+                let pieces = match result {
+                    Ok(pieces) => pieces,
+                    Err(message) => {
+                        self.workspace.log(message.into());
+                        return;
+                    }
+                };
+                let replacing = !matches!(action, MirrorObject(_));
+                let first = self.doc.scene.objects.len() - usize::from(replacing);
+                if first + pieces.len() > LIMIT {
+                    self.workspace.log(format!(
+                        "This operation would exceed the {LIMIT}-actor scene limit."
+                    ));
+                    return;
+                }
+                let before = self.doc.clone();
+                if replacing {
+                    self.dope.active = None;
+                    self.dope.selection.clear();
+                    self.doc.scene.objects.remove(index);
+                    self.workspace.object_removed(index);
+                }
+                self.doc.scene.objects.extend(pieces);
+                self.doc.selected = Some(first);
+                self.animation_playing = false;
+                self.animation_preview = false;
+                self.remember(before);
             }
             Add(_) | Duplicate | Delete => {
                 let old = self.doc.clone();
@@ -395,6 +563,8 @@ impl Editor {
                     }
                     Delete => {
                         if let Some(i) = self.doc.selected {
+                            self.dope.active = None;
+                            self.dope.selection.clear();
                             self.workspace.object_removed(i);
                             objects.remove(i);
                             self.doc.selected = None;
@@ -448,7 +618,14 @@ impl Editor {
                 for (key, action) in [
                     (Key::Space, Play),
                     (Key::Escape, Stop),
-                    (Key::Delete, Delete),
+                    (
+                        Key::Delete,
+                        if self.timeline_open && !self.dope.selection.is_empty() {
+                            DeleteDopeKeys
+                        } else {
+                            Delete
+                        },
+                    ),
                     (Key::F, Focus),
                     (Key::Home, Home),
                     (Key::G, Grid),
@@ -518,8 +695,12 @@ impl eframe::App for Editor {
             self.workspace.shortcuts(ctx, &mut action);
         }
         let before = self.doc.clone();
+        self.landscape_dabbed = false;
+        if !ctx.input(|i| i.pointer.primary_down()) {
+            self.finish_landscape_stroke();
+        }
         self.panels(ctx, &mut action);
-        if self.doc.scene != before.scene {
+        if self.doc.scene != before.scene && !self.landscape_dabbed {
             let time = ctx.input(|i| i.time);
             if time - self.last_edit > 0.55
                 || before.selected != self.doc.selected

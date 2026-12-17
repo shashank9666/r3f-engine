@@ -66,6 +66,80 @@ impl Lighting {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyEasing {
+    #[default]
+    Linear,
+    Smooth,
+    Hold,
+    EaseIn,
+    EaseOut,
+    EaseInOut,
+}
+
+impl KeyEasing {
+    pub const ALL: [Self; 6] = [
+        Self::Linear,
+        Self::Smooth,
+        Self::Hold,
+        Self::EaseIn,
+        Self::EaseOut,
+        Self::EaseInOut,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Linear => "Linear",
+            Self::Smooth => "Smooth",
+            Self::Hold => "Hold",
+            Self::EaseIn => "Ease In",
+            Self::EaseOut => "Ease Out",
+            Self::EaseInOut => "Ease In/Out",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Linear => "Constant interpolation speed.",
+            Self::Smooth => "Ease in and out with zero endpoint speed.",
+            Self::Hold => {
+                "Hold this pose until the next key, then jump. For physics, prefer Smooth."
+            }
+            Self::EaseIn => "Start slowly and accelerate into the next key.",
+            Self::EaseOut => "Start fast and slow down into the next key.",
+            Self::EaseInOut => "A stronger ease at both endpoints.",
+        }
+    }
+
+    pub fn is_linear(&self) -> bool {
+        *self == Self::Linear
+    }
+
+    /// The outgoing interpolation factor, with exact endpoints and a clamped input.
+    pub fn factor(self, t: f32) -> f32 {
+        let t = if t.is_nan() { 0. } else { t.clamp(0., 1.) };
+        if t == 0. || t == 1. {
+            return t;
+        }
+        match self {
+            Self::Linear => t,
+            Self::Smooth => t * t * (3. - 2. * t),
+            Self::Hold => 0.,
+            Self::EaseIn => t * t,
+            Self::EaseOut => t * (2. - t),
+            Self::EaseInOut => {
+                if t < 0.5 {
+                    4. * t * t * t
+                } else {
+                    let remaining = 1. - t;
+                    1. - 4. * remaining * remaining * remaining
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TransformKey {
@@ -73,6 +147,8 @@ pub struct TransformKey {
     pub position: [f32; 3],
     pub rotation: [f32; 3],
     pub size: [f32; 3],
+    #[serde(default, skip_serializing_if = "KeyEasing::is_linear")]
+    pub easing: KeyEasing,
 }
 
 pub fn orientation(rotation: [f32; 3]) -> Quat {
@@ -115,7 +191,15 @@ pub fn sample_transform(keys: &[TransformKey], frame: f32) -> Option<Mat4> {
         .partition_point(|key| (key.frame as f32) < frame)
         .clamp(1, keys.len() - 1);
     let (a, b) = (keys[next - 1], keys[next]);
-    let t = ((frame - a.frame as f32) / (b.frame - a.frame) as f32).clamp(0., 1.);
+    let t = a
+        .easing
+        .factor(((frame - a.frame as f32) / (b.frame - a.frame) as f32).clamp(0., 1.));
+    if t == 0. {
+        return Some(a.model());
+    }
+    if t == 1. {
+        return Some(b.model());
+    }
     Some(Mat4::from_scale_rotation_translation(
         Vec3::from(a.size).lerp(b.size.into(), t),
         orientation(a.rotation).slerp(orientation(b.rotation), t),
@@ -144,12 +228,87 @@ mod tests {
     }
 
     #[test]
+    fn easing_is_outgoing_and_hold_reaches_exact_interior_key() {
+        let linear: TransformKey = serde_json::from_str(
+            r#"{"frame":0,"position":[0,0,0],"rotation":[0,0,0],"size":[1,1,1]}"#,
+        )
+        .unwrap();
+        assert_eq!(linear.easing, KeyEasing::Linear);
+        assert!(!serde_json::to_string(&linear).unwrap().contains("easing"));
+        let end = TransformKey {
+            frame: 20,
+            position: [20., 0., 0.],
+            ..linear
+        };
+        let third = TransformKey {
+            frame: 40,
+            position: [40., 0., 0.],
+            ..linear
+        };
+        let smooth = TransformKey {
+            easing: KeyEasing::Smooth,
+            ..linear
+        };
+        assert_eq!(sample_transform(&[linear, end], 5.).unwrap().w_axis.x, 5.);
+        assert_eq!(
+            sample_transform(&[smooth, end], 5.).unwrap().w_axis.x,
+            3.125
+        );
+        let hold = TransformKey {
+            easing: KeyEasing::Hold,
+            ..linear
+        };
+        let persisted = serde_json::to_string(&hold).unwrap();
+        assert_eq!(
+            serde_json::from_str::<TransformKey>(&persisted).unwrap(),
+            hold
+        );
+        assert_eq!(
+            sample_transform(&[hold, end, third], 19.9).unwrap(),
+            hold.model()
+        );
+        assert_eq!(
+            sample_transform(&[hold, end, third], 20.).unwrap(),
+            end.model()
+        );
+        assert_eq!(
+            sample_transform(&[hold, end, third], 25.).unwrap().w_axis.x,
+            25.
+        );
+    }
+
+    #[test]
+    fn new_easing_curves_are_bounded_and_keep_exact_endpoints() {
+        for ease in KeyEasing::ALL {
+            assert_eq!(ease.factor(-1.), 0.);
+            assert_eq!(ease.factor(1.), 1.);
+            assert_eq!(ease.factor(2.), 1.);
+            assert_eq!(ease.factor(f32::NAN), 0.);
+            let mut last = 0.;
+            for n in 1..=100 {
+                let factor = ease.factor(n as f32 / 100.);
+                assert!(factor >= last && factor <= 1.);
+                last = factor;
+            }
+        }
+        assert_eq!(KeyEasing::EaseIn.factor(0.25), 0.0625);
+        assert_eq!(KeyEasing::EaseOut.factor(0.25), 0.4375);
+        assert_eq!(KeyEasing::EaseInOut.factor(0.25), 0.0625);
+        assert_eq!(KeyEasing::EaseInOut.factor(0.75), 0.9375);
+        assert_eq!(
+            serde_json::to_string(&KeyEasing::EaseInOut).unwrap(),
+            r#""ease_in_out""#
+        );
+    }
+
+    #[test]
     fn single_key_applies_all_channels_and_multiple_keys_interpolate() {
         let a = TransformKey {
             frame: 12,
             position: [1., 2., 3.],
             rotation: [0., 45., 0.],
             size: [2., 2., 2.],
+            easing: KeyEasing::Linear,
         };
         for frame in [0., 12., 100.] {
             assert_eq!(sample_transform(&[a], frame), Some(a.model()));
@@ -159,6 +318,7 @@ mod tests {
             position: [3., 2., 1.],
             rotation: [0., 135., 0.],
             size: [4., 4., 4.],
+            easing: KeyEasing::Linear,
         };
         let (scale, rot, pos) = sample_transform(&[a, b], 24.)
             .unwrap()

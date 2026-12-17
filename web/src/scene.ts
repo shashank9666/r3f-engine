@@ -11,8 +11,28 @@ const name = z.string().refine(
   "Expected a name with 1–64 printable characters",
 );
 const fraction = z.number().min(0).max(1);
+const easing = z.enum(["linear","smooth","hold","ease_in","ease_out","ease_in_out"]).optional();
+const increasing = (keys: {frame: number}[]) => keys.every((key,i)=>i===0 || key.frame>keys[i-1].frame);
+const frame = z.int().min(0).max(36000);
+const camera = z.strictObject({
+  focus: vector(-10000, 10000),
+  yaw: z.number().min(-3.1415927410125732).max(3.1415927410125732),
+  pitch: z.number().min(-1.571000099182129).max(1.571000099182129),
+  radius: z.number().min(0.4).max(750),
+});
+const joint = z.strictObject({
+  name,
+  parent: z.int().min(0).nullable(),
+  offset: vector(-100,100),
+  rotation: vector(-360,360),
+  part_center: vector(-100,100),
+  size: vector(0.05,100),
+  color: z.tuple([byte,byte,byte]),
+  keys: z.array(z.strictObject({frame,rotation:vector(-360,360),easing})).refine(increasing).optional(),
+});
 const key = z.strictObject({
   frame: z.int().min(0).max(36000),
+  easing,
   position: vector(-1000, 1000),
   rotation: vector(-360, 360),
   size: vector(0.05, 100),
@@ -25,6 +45,8 @@ const object = z.strictObject({
   size: vector(0.05, 100),
   color: z.tuple([byte, byte, byte]),
   dynamic: z.boolean(),
+  animate_in_physics: z.boolean().optional(),
+  contact_signal: z.boolean().optional(),
   friction: fraction,
   restitution: fraction,
   keys: z.array(key).optional(),
@@ -35,6 +57,11 @@ const object = z.strictObject({
 ).refine(
   (o) => !o.keys || o.keys.every((k, i, keys) => i === 0 || k.frame > keys[i - 1].frame),
   "Keyframes must have unique frames in ascending order",
+).refine(
+  (o) => !o.animate_in_physics || (!o.dynamic && (o.keys ?? []).every(
+    (k, _i, keys) => k.size.every((axis, i) => axis === keys[0].size[i]),
+  )),
+  "An animated collider needs a non-dynamic body and constant size",
 );
 
 export const schema = z.strictObject({
@@ -48,11 +75,19 @@ export const schema = z.strictObject({
     sun_azimuth: z.number().min(-180).max(180).optional(),
     sun_elevation: z.number().min(-90).max(90).optional(),
   }).optional(),
-  shot_camera: z.strictObject({
-    focus: vector(-10000, 10000),
-    yaw: z.number().min(-3.1415927410125732).max(3.1415927410125732),
-    pitch: z.number().min(-1.571000099182129).max(1.571000099182129),
-    radius: z.number().min(0.4).max(750),
+  landscape: z.strictObject({
+    heights: z.array(z.number().min(-8).max(14)).length(1089),
+    trees: z.array(z.int().min(0).max(575))
+      .refine((ids) => ids.every((id, i) => i === 0 || id > ids[i - 1]), "Foliage cells must be sorted and unique")
+      .optional(),
+  }).nullable().optional(),
+  shot_camera: camera.nullable().optional(),
+  camera_keys: z.array(z.strictObject({frame,camera,easing})).refine(increasing).optional(),
+  rig: z.strictObject({
+    name, position: vector(-1000,1000),
+    joints: z.array(joint).min(1).max(64).refine(
+      (joints)=>joints.every((j,i)=>i===0 ? j.parent===null : j.parent!==null && j.parent<i),
+      "Expected a single parent-first rig hierarchy"),
   }).nullable().optional(),
 });
 

@@ -9,6 +9,10 @@ use std::path::Path;
 pub const EXAMPLE: &str = include_str!("../scenes/drop-yard.json");
 pub const LIMIT: usize = 256;
 
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Shape {
@@ -26,6 +30,10 @@ pub struct Object {
     pub size: [f32; 3],
     pub color: [u8; 3],
     pub dynamic: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub animate_in_physics: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub contact_signal: bool,
     pub friction: f32,
     pub restitution: f32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -46,10 +54,25 @@ impl Object {
                 [100, 200, 182]
             },
             dynamic: true,
+            animate_in_physics: false,
+            contact_signal: false,
             friction: 0.55,
             restitution: 0.3,
             keys: Vec::new(),
         }
+    }
+
+    pub fn driven(&self) -> bool {
+        self.animate_in_physics && !self.dynamic && !self.keys.is_empty()
+    }
+
+    pub fn valid_driven_track(&self) -> bool {
+        !self.animate_in_physics
+            || (!self.dynamic
+                && self
+                    .keys
+                    .first()
+                    .is_none_or(|first| self.keys.iter().all(|key| key.size == first.size)))
     }
 
     pub fn orientation(&self) -> Quat {
@@ -70,9 +93,15 @@ impl Object {
             position: self.position,
             rotation: self.rotation,
             size: self.size,
+            easing: stage::KeyEasing::Linear,
         };
         match self.keys.binary_search_by_key(&frame, |k| k.frame) {
-            Ok(i) => self.keys[i] = key,
+            Ok(i) => {
+                self.keys[i] = TransformKey {
+                    easing: self.keys[i].easing,
+                    ..key
+                }
+            }
             Err(i) => self.keys.insert(i, key),
         }
     }
@@ -130,11 +159,76 @@ pub struct Scene {
     pub lighting: Lighting,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shot_camera: Option<SavedCamera>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub camera_keys: Vec<crate::camera_track::CameraKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rig: Option<crate::rig::Rig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landscape: Option<crate::landscape::Landscape>,
 }
 
 impl Scene {
     pub fn example() -> Self {
         Self::parse(EXAMPLE).expect("embedded example must be valid")
+    }
+
+    pub fn camera_at(&self, frame: f32) -> Option<SavedCamera> {
+        crate::camera_track::sample_camera(&self.camera_keys, frame).or(self.shot_camera)
+    }
+
+    pub fn animation_lab() -> Self {
+        use crate::{camera::Camera, camera_track::set_camera_key, rig::Rig, stage::KeyEasing};
+        let mut scene = Self::example();
+        scene.name = "Animation Lab".into();
+        let mut floor = Object::new(Shape::Box, 1, Vec3::NEG_Y * 0.3);
+        floor.name = "Stage".into();
+        floor.size = [14., 0.6, 10.];
+        floor.dynamic = false;
+        floor.color = [85, 99, 115];
+        let mut marker = Object::new(Shape::Box, 2, Vec3::new(-2.2, 0.6, 0.4));
+        marker.name = "Animated prop".into();
+        marker.dynamic = false;
+        marker.set_key(0);
+        marker.keys[0].easing = KeyEasing::EaseInOut;
+        marker.position = [2.1, 1.05, 0.4];
+        marker.rotation = [0., 100., 0.];
+        marker.set_key(60);
+        marker.position = marker.keys[0].position;
+        marker.rotation = marker.keys[0].rotation;
+        scene.objects = vec![marker, floor];
+        let mut rig = Rig::practice();
+        rig.position = [0., 0., -1.4];
+        if let Some(joint) = rig.joints.get_mut(1) {
+            let rest = joint.rotation;
+            joint.set_key(0);
+            joint.keys[0].easing = KeyEasing::EaseOut;
+            joint.rotation = [0., 20., 18.];
+            joint.set_key(28);
+            joint.rotation = rest;
+            joint.set_key(60);
+        }
+        scene.rig = Some(rig);
+        let mut camera = Camera::default();
+        camera.focus = Vec3::new(0., 1.2, -0.55);
+        camera.yaw = 0.68;
+        camera.radius = 11.;
+        scene.shot_camera = Some(camera.saved());
+        set_camera_key(&mut scene.camera_keys, 0, camera.saved());
+        scene.camera_keys[0].easing = KeyEasing::EaseInOut;
+        camera.yaw = -0.31;
+        camera.radius = 8.8;
+        set_camera_key(&mut scene.camera_keys, 60, camera.saved());
+        scene
+    }
+
+    pub fn landscape_lab() -> Self {
+        Self::parse(include_str!("../scenes/landscape-lab.json"))
+            .expect("embedded Landscape Lab must be valid")
+    }
+
+    pub fn motion_lab() -> Self {
+        Self::parse(include_str!("../scenes/motion-lab.json"))
+            .expect("embedded Motion Lab must be valid")
     }
 
     pub fn parse(data: &str) -> Result<Self, String> {
@@ -156,6 +250,17 @@ impl Scene {
         if !valid_name(&self.name) {
             return Err("Scene name must be 1–64 characters".into());
         }
+        if self.landscape.as_ref().is_some_and(|land| !land.valid()) {
+            return Err("Invalid landscape heightfield or foliage cells".into());
+        }
+        if !crate::camera_track::valid_camera_keys(&self.camera_keys) {
+            return Err(
+                "Invalid shot camera keys: expected valid poses and increasing frames".into(),
+            );
+        }
+        if self.rig.as_ref().is_some_and(|rig| !rig.valid()) {
+            return Err("Invalid FK rig hierarchy or joint keys".into());
+        }
         if !self.lighting.valid() || self.shot_camera.is_some_and(|c| !c.valid()) {
             return Err("Invalid lighting or shot camera settings".into());
         }
@@ -164,6 +269,9 @@ impl Scene {
                 return Err(format!("Enter a name for object {}", index + 1));
             }
             let sphere = obj.shape == Shape::Sphere;
+            if !obj.valid_driven_track() {
+                return Err(format!("{}: Animate in Physics needs a non-dynamic body and the same size at every key", obj.name));
+            }
             if !stage::transform_valid(obj.position, obj.rotation, obj.size, sphere)
                 || !(0.0..=1.0).contains(&obj.restitution)
                 || !(0.0..=1.0).contains(&obj.friction)
@@ -241,6 +349,22 @@ mod tests {
         scene.objects[0].keys.swap(0, 1);
         assert!(scene.validate().is_err());
     }
+    #[test]
+    fn landscape_sculpt_and_foliage_round_trip() {
+        use crate::landscape::Brush;
+        let mut scene = Scene::landscape_lab();
+        let land = scene.landscape.as_mut().unwrap();
+        land.dab(Brush::Raise, glam::Vec2::ZERO, 5., 2., 0.);
+        land.dab(Brush::PaintTrees, glam::Vec2::ZERO, 3., 1., 0.);
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("landscape.json");
+        scene.save(&path).unwrap();
+        assert_eq!(Scene::load(&path).unwrap(), scene);
+        let heights = &mut scene.landscape.as_mut().unwrap().heights;
+        heights.pop();
+        assert!(scene.validate().is_err());
+    }
+
     #[test]
     fn rejects_invalid_dimensions_and_versions() {
         let mut scene = Scene::example();

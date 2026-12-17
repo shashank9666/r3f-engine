@@ -1,5 +1,6 @@
 mod bars;
 mod dock;
+mod dope_sheet;
 mod icons;
 mod trays;
 
@@ -368,7 +369,10 @@ impl Editor {
                 ui.spacing_mut().item_spacing.y = 2.;
                 self.view_bar(ui, action);
                 if self.timeline_open && !self.immersive {
-                    self.timeline(ui, action);
+                    self.dope_sheet(ui, action);
+                }
+                if self.landscape_panel && !self.immersive {
+                    self.landscape_bar(ui, action);
                 }
                 self.viewport(ui);
             });
@@ -377,77 +381,42 @@ impl Editor {
 }
 
 impl Editor {
-    fn timeline(&mut self, ui: &mut Ui, action: &mut Option<Action>) {
-        use crate::stage::MAX_FRAME;
-        let end = self.animation_end();
+    fn landscape_bar(&mut self, ui: &mut Ui, action: &mut Option<Action>) {
+        use crate::landscape::Brush;
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Animation").strong());
-            ui.add_enabled_ui(self.sim.is_none(), |ui| {
-                if ui
-                    .button(if self.animation_playing {
-                        "Pause"
-                    } else {
-                        "Play keys"
-                    })
-                    .clicked()
-                {
-                    if self.animation_playing {
-                        self.animation_playing = false;
-                    } else {
-                        self.animation_preview = true;
-                        if self.animation_frame >= end as f32 {
-                            self.animation_frame = 0.;
-                        }
-                        self.animation_playing = true;
+            ui.label(RichText::new("Landscape").strong());
+            let can_edit =
+                self.sim.is_none() && !self.animation_preview && self.free_camera.is_none();
+            ui.add_enabled_ui(can_edit, |ui| {
+                if let Some(land) = &self.doc.scene.landscape {
+                    for brush in Brush::ALL {
+                        ui.selectable_value(&mut self.brush, brush, brush.label());
                     }
-                }
-                if ui.button("Edit pose").clicked() {
-                    self.animation_preview = false;
-                    self.animation_playing = false;
-                }
-                let mut frame = self.animation_frame.round().clamp(0., MAX_FRAME as f32) as u32;
-                let shown_end = end.max(frame);
-                if ui
-                    .add(Slider::new(&mut frame, 0..=shown_end).text("Frame · 24 fps"))
-                    .changed()
-                {
-                    self.animation_frame = frame as f32;
-                    self.animation_preview = true;
-                    self.animation_playing = false;
-                }
-                if ui
-                    .add_enabled(
-                        !self.animation_playing,
-                        DragValue::new(&mut frame)
-                            .range(0..=MAX_FRAME)
-                            .prefix("Set "),
-                    )
-                    .changed()
-                {
-                    self.animation_frame = frame as f32;
-                }
-                if ui
-                    .add_enabled(
-                        self.doc.selected.is_some() && !self.animation_preview,
-                        Button::new("Set key"),
-                    )
-                    .clicked()
-                {
-                    *action = Some(Action::KeyTransform);
-                }
-                if let Some(obj) = self.doc.selected.map(|i| &self.doc.scene.objects[i]) {
-                    if ui
-                        .add_enabled(
-                            !self.animation_playing && obj.keys.iter().any(|k| k.frame == frame),
-                            Button::new("Delete key"),
-                        )
-                        .clicked()
-                    {
-                        *action = Some(Action::DeleteKey);
-                    }
-                    ui.label(format!("{} keys", obj.keys.len()));
+                    ui.add(
+                        DragValue::new(&mut self.brush_radius)
+                            .range(1.0..=12.0)
+                            .speed(0.1)
+                            .prefix("Radius ")
+                            .suffix(" m"),
+                    );
+                    ui.add(
+                        DragValue::new(&mut self.brush_strength)
+                            .range(0.1..=24.0)
+                            .speed(0.1)
+                            .prefix("Strength "),
+                    );
+                    ui.weak(format!("{} trees", land.trees.len()));
+                } else if ui.button("Create landscape").clicked() {
+                    *action = Some(Action::CreateLandscape);
                 }
             });
+            if !can_edit {
+                ui.weak("Return to Edit to sculpt.");
+            }
+            if ui.small_button("Close").clicked() {
+                self.landscape_panel = false;
+                self.brush = Brush::Off;
+            }
         });
     }
 }

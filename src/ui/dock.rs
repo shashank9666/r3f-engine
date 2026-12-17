@@ -159,6 +159,9 @@ fn properties(ui: &mut Ui, o: &mut Object, search: &str, category: usize) {
                 .clicked()
                 {
                     o.dynamic = value;
+                    if value {
+                        o.animate_in_physics = false;
+                    }
                 }
             }
         });
@@ -176,6 +179,9 @@ fn properties(ui: &mut Ui, o: &mut Object, search: &str, category: usize) {
                 .clicked()
             {
                 o.size = [o.size[0]; 3];
+                for key in &mut o.keys {
+                    key.size = [key.size[0]; 3];
+                }
             }
         });
     }
@@ -214,13 +220,30 @@ fn properties(ui: &mut Ui, o: &mut Object, search: &str, category: usize) {
         });
     }
     if visible(
-        "physics simulate dynamic friction restitution bounce collider",
+        "physics simulate dynamic friction restitution bounce collider contact signal animate kinematic",
         3,
     ) && header(ui, "Physics", search)
     {
         prop(ui, "Simulate Physics", |ui| {
-            ui.checkbox(&mut o.dynamic, "");
+            if ui.checkbox(&mut o.dynamic, "").changed() && o.dynamic {
+                o.animate_in_physics = false;
+            }
         });
+        prop(ui, "Animate in Physics", |ui| {
+            let stable = o.keys.first().is_none_or(|key| o.keys.iter().all(|k| k.size == key.size));
+            let response = ui.add_enabled(stable || o.animate_in_physics, Checkbox::new(&mut o.animate_in_physics, ""));
+            if response.changed() && o.animate_in_physics {
+                o.dynamic = false;
+            }
+            response.on_disabled_hover_text("Use the same size at every transform key.");
+        });
+        prop(ui, "Contact Signal", |ui| {
+            ui.checkbox(&mut o.contact_signal, "")
+                .on_hover_text("Turns this actor green on its first physics contact until Stop.");
+        });
+        if o.animate_in_physics && o.keys.is_empty() {
+            ui.weak("Add transform keys to animate this collider.");
+        }
         for (title, val) in [
             ("Friction", &mut o.friction),
             ("Restitution", &mut o.restitution),

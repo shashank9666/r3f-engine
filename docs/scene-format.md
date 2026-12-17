@@ -55,6 +55,16 @@ Optional v1 fields are supported by both readers. Older files without them still
 - Scene `shot_camera`: `focus` XYZ, `yaw` and `pitch` in radians, and `radius` in meters. The browser opens at the saved framing; native uses it when piloted.
 - Object `keys`: sorted unique `frame` indices (0…36,000 at 24 fps) with `position`, `rotation`, and `size` as above. Native animation preview evaluates these tracks. Web physics preview accepts them but uses the base transforms.
 
+An object can also set `animate_in_physics: true` (native playback follows position/rotation keys; `dynamic` must be false, and all keys must use the same size) and/or `contact_signal: true` (turns the object green for the rest of the simulation after its first contact). Both default to false and do not change the authored pose, material, or keys. The native runtime evaluates at 60 Hz; the optional web preview accepts the fields but does not simulate them.
+
+A scene can have a `landscape` object with 1,089 finite `heights` in X-major order within each Z row, all in meters (−8 to 14). It spans −16 to +16 m along X and Z. Optional `trees` are sorted unique cell IDs (0 to 575); the native renderer places procedural trees at deterministic offsets and samples their base heights from the mesh. The terrain collider uses those same triangles; foliage is visual only. The browser preview accepts the field but does not render it.
+
+A transform key can specify outgoing `easing` of `linear` (default), `smooth`, or `hold`. Native preview and animated colliders both use the same interpolation.
+
+Dope Sheet v1 optional data: `camera_keys` is a sorted array of `{frame,camera,easing}` with the same camera structure as `shot_camera`. `rig` is a single rigid-part FK study with world `position`, a `name`, and parent-first `joints`. Each joint has a local `offset` and `rotation`, visual `part_center` and `size`, `color`, and optional local-rotation `keys` with frame and easing. The native editor evaluates both. The browser preview accepts these fields without evaluating rig and camera tracks.
+
+In addition to Linear, Smooth, and Hold, key easing can be `ease_in`, `ease_out`, or `ease_in_out`. It is applied from each key toward its successor; legacy keys stay Linear.
+
 The free editor camera, selection, undo history and simulated poses are transient. The native renderer adds rounded box edges and markings on wide, thin slabs. The web preview uses plain box geometry and a post-processing vignette. The two Rapier builds may diverge after contact.
 
 See [Drop Yard](../scenes/drop-yard.json) for a complete level. The native reader is in [scene.rs](../src/scene.rs) and the web reader is in [scene.ts](../web/src/scene.ts).

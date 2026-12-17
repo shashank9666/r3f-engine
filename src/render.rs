@@ -1,8 +1,10 @@
+use crate::landscape::LandscapeMesh;
 use crate::{camera::Camera, scene::Shape, stage::Lighting};
 use eframe::glow::{self, HasContext};
 use glam::{vec3, Mat4, Vec3};
 use std::f32::consts::{PI, TAU};
 use std::ops::Range;
+use std::sync::{Arc, Mutex, Weak};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(i32)]
@@ -30,6 +32,7 @@ pub struct View {
     pub grid: bool,
     pub shading: Shading,
     pub lighting: Lighting,
+    pub landscape: Option<Arc<LandscapeMesh>>,
 }
 
 const SHADOW_SIZE: i32 = 2048;
@@ -39,6 +42,9 @@ pub struct Renderer {
     shadow: glow::Program,
     vao: glow::VertexArray,
     vbo: glow::Buffer,
+    landscape_vao: glow::VertexArray,
+    landscape_vbo: glow::Buffer,
+    uploaded_landscape: Mutex<Weak<LandscapeMesh>>,
     map: glow::Texture,
     fbo: glow::Framebuffer,
     cube: Range<i32>,
@@ -133,6 +139,14 @@ impl Renderer {
             gl.enable_vertex_attrib_array(i);
             gl.vertex_attrib_pointer_f32(i, 3, glow::FLOAT, false, 24, i as i32 * 12);
         }
+        let landscape_vao = gl.create_vertex_array()?;
+        let landscape_vbo = gl.create_buffer()?;
+        gl.bind_vertex_array(Some(landscape_vao));
+        gl.bind_buffer(glow::ARRAY_BUFFER, Some(landscape_vbo));
+        for i in 0..2 {
+            gl.enable_vertex_attrib_array(i);
+            gl.vertex_attrib_pointer_f32(i, 3, glow::FLOAT, false, 24, i as i32 * 12);
+        }
         gl.bind_vertex_array(None);
         let map = gl.create_texture()?;
         gl.bind_texture(glow::TEXTURE_2D, Some(map));
@@ -179,6 +193,9 @@ impl Renderer {
             sky,
             vao,
             vbo,
+            landscape_vao,
+            landscape_vbo,
+            uploaded_landscape: Mutex::new(Weak::new()),
             map,
             fbo,
             cube,
@@ -193,6 +210,7 @@ impl Renderer {
         let model = loc("model");
         let color = loc("color");
         let flags = loc("flags");
+        gl.bind_vertex_array(Some(self.vao));
         for o in &view.items {
             gl.uniform_matrix_4_f32_slice(model.as_ref(), false, &o.model.to_cols_array());
             if program == self.program {
@@ -213,6 +231,42 @@ impl Renderer {
                 Shape::Box => &self.cube,
                 Shape::Sphere => &self.sphere,
             };
+            gl.draw_arrays(glow::TRIANGLES, range.start, range.end - range.start);
+        }
+    }
+
+    unsafe fn draw_landscape(&self, gl: &glow::Context, view: &View, program: glow::Program) {
+        let Some(mesh) = &view.landscape else {
+            return;
+        };
+        gl.bind_vertex_array(Some(self.landscape_vao));
+        let mut last = self.uploaded_landscape.lock().unwrap();
+        let current = Arc::downgrade(mesh);
+        if !Weak::ptr_eq(&last, &current) {
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.landscape_vbo));
+            gl.buffer_data_u8_slice(
+                glow::ARRAY_BUFFER,
+                bytemuck::cast_slice(&mesh.vertices),
+                glow::STATIC_DRAW,
+            );
+            *last = current;
+        }
+        drop(last);
+        let loc = |name| gl.get_uniform_location(program, name);
+        gl.uniform_matrix_4_f32_slice(
+            loc("model").as_ref(),
+            false,
+            &Mat4::IDENTITY.to_cols_array(),
+        );
+        if program == self.program {
+            gl.uniform_3_i32(loc("flags").as_ref(), 0, 0, 0);
+        }
+        let color = loc("color");
+        for (range, rgb) in &mesh.sections {
+            if program == self.program {
+                let [r, g, b] = rgb.map(|v| v as f32 / 255.);
+                gl.uniform_3_f32(color.as_ref(), r, g, b);
+            }
             gl.draw_arrays(glow::TRIANGLES, range.start, range.end - range.start);
         }
     }
@@ -275,6 +329,7 @@ impl Renderer {
             gl.enable(glow::POLYGON_OFFSET_FILL);
             gl.polygon_offset(1.6, 3.);
             self.objects(gl, view, self.shadow, light_vp);
+            self.draw_landscape(gl, view, self.shadow);
             gl.disable(glow::POLYGON_OFFSET_FILL);
         }
         gl.bind_framebuffer(glow::FRAMEBUFFER, target);
@@ -313,6 +368,7 @@ impl Renderer {
             gl.polygon_mode(glow::FRONT_AND_BACK, glow::LINE);
         }
         self.objects(gl, view, self.program, vp);
+        self.draw_landscape(gl, view, self.program);
         if view.shading == Shading::Wireframe {
             gl.polygon_mode(glow::FRONT_AND_BACK, glow::FILL);
         }
@@ -327,6 +383,8 @@ impl Renderer {
         }
         gl.delete_vertex_array(self.vao);
         gl.delete_buffer(self.vbo);
+        gl.delete_vertex_array(self.landscape_vao);
+        gl.delete_buffer(self.landscape_vbo);
         gl.delete_texture(self.map);
         gl.delete_framebuffer(self.fbo);
     }

@@ -1,0 +1,223 @@
+{
+  "version": 1,
+  "name": "Motion Lab",
+  "lighting": {
+    "tone_mapping": "aces",
+    "exposure_ev": 0.4,
+    "sky_brightness": 1.1
+  },
+  "shot_camera": {
+    "focus": [
+      -0.25,
+      0.9,
+      0
+    ],
+    "yaw": 0.3,
+    "pitch": 0.33,
+    "radius": 12.9
+  },
+  "objects": [
+    {
+      "name": "Keyed Pusher",
+      "shape": "box",
+      "position": [
+        -3.2,
+        0.58,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "size": [
+        0.66,
+        1.05,
+        2.2
+      ],
+      "color": [
+        47,
+        173,
+        246
+      ],
+      "dynamic": false,
+      "friction": 0.5,
+      "restitution": 0.05,
+      "animate_in_physics": true,
+      "keys": [
+        {
+          "frame": 0,
+          "position": [
+            -3.2,
+            0.58,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "size": [
+            0.66,
+            1.05,
+            2.2
+          ]
+        },
+        {
+          "frame": 12,
+          "position": [
+            -3.2,
+            0.58,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "size": [
+            0.66,
+            1.05,
+            2.2
+          ]
+        },
+        {
+          "frame": 72,
+          "position": [
+            1.52,
+            0.58,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "size": [
+            0.66,
+            1.05,
+            2.2
+          ]
+        },
+        {
+          "frame": 96,
+          "position": [
+            1.52,
+            0.58,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "size": [
+            0.66,
+            1.05,
+            2.2
+          ]
+        },
+        {
+          "frame": 130,
+          "position": [
+            -3.2,
+            0.58,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "size": [
+            0.66,
+            1.05,
+            2.2
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Orange Ball",
+      "shape": "sphere",
+      "position": [
+        -0.65,
+        0.52,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "size": [
+        1,
+        1,
+        1
+      ],
+      "color": [
+        255,
+        133,
+        63
+      ],
+      "dynamic": true,
+      "friction": 0.32,
+      "restitution": 0.05
+    },
+    {
+      "name": "Contact Beacon",
+      "shape": "box",
+      "position": [
+        2.65,
+        0.64,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "size": [
+        0.4,
+        0.97,
+        2.25
+      ],
+      "color": [
+        112,
+        80,
+        139
+      ],
+      "dynamic": false,
+      "friction": 0.5,
+      "restitution": 0.05,
+      "contact_signal": true
+    },
+    {
+      "name": "Test Deck",
+      "shape": "box",
+      "position": [
+        0,
+        -0.3,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "size": [
+        12,
+        0.6,
+        6
+      ],
+      "color": [
+        80,
+        96,
+        113
+      ],
+      "dynamic": false,
+      "friction": 0.5,
+      "restitution": 0.05
+    }
+  ]
+}

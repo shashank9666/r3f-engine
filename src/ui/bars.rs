@@ -112,6 +112,9 @@ impl Editor {
                 item(ui, q, "New Level       Ctrl+N", New, edit);
                 item(ui, q, "Open Level     Ctrl+O", Open, edit);
                 item(ui, q, "Open Drop Yard", Sample, edit);
+                item(ui, q, "Open Motion Lab", MotionLab, edit);
+                item(ui, q, "Open Landscape Lab", LandscapeLab, edit);
+                item(ui, q, "Open Animation Lab", AnimationLab, edit);
                 ui.separator();
                 item(ui, q, "Save Level      Ctrl+S", Save, edit);
                 item(ui, q, "Save Level As...", SaveAs, edit);
@@ -165,6 +168,53 @@ impl Editor {
             });
             ui.menu_button("Tools", |ui| {
                 self.add_menu(ui, q);
+                ui.checkbox(&mut self.landscape_panel, "Landscape & Foliage");
+                ui.checkbox(&mut self.timeline_open, "Animation Dope Sheet");
+                item(
+                    ui,
+                    q,
+                    "Add Practice Rig",
+                    AddPracticeRig,
+                    edit && self.doc.scene.rig.is_none(),
+                );
+                let box_selected = self
+                    .doc
+                    .selected
+                    .is_some_and(|i| self.doc.scene.objects[i].shape == crate::scene::Shape::Box);
+                ui.menu_button("Modeling", |ui| {
+                    for (axis, name) in ["X", "Y", "Z"].into_iter().enumerate() {
+                        item(
+                            ui,
+                            q,
+                            &format!("Split box on local {name}"),
+                            SplitBox(axis),
+                            edit && box_selected,
+                        );
+                        item(
+                            ui,
+                            q,
+                            &format!("Mirror duplicate across world {name} = 0"),
+                            MirrorObject(axis),
+                            edit && picked,
+                        );
+                    }
+                });
+                ui.menu_button("Fracture", |ui| {
+                    item(
+                        ui,
+                        q,
+                        "Box grid: 8 physics pieces",
+                        FractureBox([2; 3]),
+                        edit && box_selected,
+                    );
+                    item(
+                        ui,
+                        q,
+                        "Box grid: 12 physics pieces",
+                        FractureBox([3, 2, 2]),
+                        edit && box_selected,
+                    );
+                });
                 ui.separator();
                 for (name, tool) in [
                     ("Select   Q", Tool::Select),
