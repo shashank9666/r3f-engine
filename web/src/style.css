@@ -2,11 +2,13 @@
 body { margin: 0; background: #12151b; color: #e4eaf1; font: 14px/1.4 "Segoe UI", sans-serif; }
 main { height: 100dvh; display: flex; flex-direction: column; }
 header, footer, nav, .brand, aside { display: flex; align-items: center; gap: 8px; }
-header { padding: 12px 20px; gap: 20px; }
+header { padding: 12px 20px; gap: 12px; flex-wrap: wrap; }
 .brand { font-weight: 700; font-size: 18px; }
 .brand span { letter-spacing: .08em; font-size: 13px; color: #97a5b7; }
 strong { border-left: 1px solid #333a45; padding-left: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-nav { margin-left: auto; }
+header > strong { max-width: min(230px, 24vw); }
+nav { margin-left: auto; flex: 1 1 720px; min-width: 0; flex-wrap: wrap; justify-content: flex-end; }
+header nav button { padding-inline: 10px; }
 button { font: inherit; white-space: nowrap; cursor: pointer; padding: 7px 14px; border: none; border-radius: 6px; background: #252b34; color: inherit; }
 button:hover { filter: brightness(1.25); }
 .play { color: #0e181d; background: #56e0b9; font-weight: 650; min-width: 84px; }

@@ -3,9 +3,11 @@ import { createRoot } from "react-dom/client";
 import { Canvas, useThree } from "@react-three/fiber";
 import { BakeShadows } from "@react-three/drei";
 import { Physics, RigidBody, BallCollider, CuboidCollider, ConvexHullCollider } from "@react-three/rapier";
-import { BufferGeometry, Float32BufferAttribute, Color, MathUtils, Vector3, SRGBColorSpace, TextureLoader, type Texture, type Mesh, type HemisphereLight, type DirectionalLight } from "three";
+import { BufferGeometry, Float32BufferAttribute, Color, MathUtils, Vector3, SRGBColorSpace, TextureLoader, type Texture, type Mesh, type HemisphereLight, type DirectionalLight, type AnimationClip } from "three";
 import { OutdoorSky, StudioShadows, GroundContactShadows, previewSun } from "./DreiEnvironment";
-import { inspectLocalGlb, releaseLocalGlb, LocalGlbModel, ModelBoundary } from "./LocalGlbModel";
+import { AnimatedModel, ModelBoundary, type PreviewRigActions } from "./LocalGlbModel";
+import { AnimationPanel, type AnimationSnapshot } from "./AnimationPanel";
+import type { PreviewAsset } from "./AnimationAsset";
 import { DreiViewport } from "./DreiViewport";
 import { ScenePostEffects, defaultBrowserEffects, type BrowserEffects } from "./PostEffects";
 import { Select, Selection } from "@react-three/postprocessing";
@@ -148,12 +150,21 @@ function Preview() {
   const [error, showError] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const modelInput = useRef<HTMLInputElement>(null);
-  const [model, setModel] = useState<{url: string; name: string} | null>(null);
+  const [model, setModel] = useState<PreviewAsset | null>(null);
   const [shadowMode, setShadowMode] = useState<"live" | "cached" | "off">("cached");
-  const [clips, setClips] = useState<string[]>([]);
+  const [snapshot, setSnapshot] = useState<AnimationSnapshot>({clips:[],bones:[],time:0});
+  const [extraClips, setExtraClips] = useState<AnimationClip[]>([]);
   const [clip, setClip] = useState(0);
+  const [speed, setSpeed] = useState(1);
+  const [loop, setLoop] = useState(true);
+  const [showRig, setShowRig] = useState(false);
+  const [animationOpen, setAnimationOpen] = useState(false);
+  const controlsRef = useRef<PreviewRigActions>(null);
   const modelGeneration = useRef(0);
-  useEffect(() => () => { if (model) releaseLocalGlb(model.url); }, [model]);
+  const motionGeneration = useRef(0);
+  useEffect(() => () => {
+    if (model) void import("./AnimationAsset").then(s => s.releaseAsset(model.scene));
+  }, [model]);
   const [openPost, setOpenPost] = useState(false);
   const [display, setDisplay] = useState<DisplayOverrides>({});
   const [renderScale, setRenderScale] = useState(0);
@@ -231,23 +242,56 @@ function Preview() {
 
   function closeModel() {
     modelGeneration.current++;
+    motionGeneration.current++;
     setModel(null);
-    setClips([]);
+    setSnapshot({clips:[],bones:[],time:0});
+    setExtraClips([]);
+    setAnimationOpen(false);
+    setShowRig(false);
     setClip(0);
     stop();
     home(n => n + 1);
   }
 
-  async function open(file: File) {
+  async function openMotion(file: File) {
+    const request = ++motionGeneration.current;
+    const current = modelGeneration.current;
+    if (!model?.vrm) {showError("Open a VRM avatar before importing a VRMA motion.");return;}
+    try {
+      const {loadVrmMotion} = await import("./AnimationAsset");
+      const clips = await loadVrmMotion(file,model.vrm);
+      if (current !== modelGeneration.current || request !== motionGeneration.current) return;
+      setExtraClips(clips);
+      setClip(model.clips.length);
+      setAnimationOpen(true);
+      stop();
+      showError("");
+    } catch(e) {
+      if(current===modelGeneration.current&&request===motionGeneration.current)
+        showError(e instanceof Error ? e.message : "Could not import the VRMA motion.");
+    }
+  }
+
+  async function open(files: File[]) {
+    const mainAsset = files.find(f=>/\.(glb|gltf|vrm|fbx)$/i.test(f.name));
+    const file = mainAsset ?? files[0];
+    if (!file) return;
+    if (/\.vrma$/i.test(file.name)) {await openMotion(file);return;}
     const request = ++modelGeneration.current;
     try {
-      if (/\.glb$/i.test(file.name)) {
-        const url = await inspectLocalGlb(file);
-        if (modelGeneration.current !== request) { releaseLocalGlb(url); return; }
-        setModel({url, name: file.name}); setClips([]); setClip(0); setVfxLab(false);
-        stop(); home(n => n + 1); showError("");
+      if (mainAsset) {
+        const {loadPreviewAsset,releaseAsset,previewModelFile} = await import("./AnimationAsset");
+        if(files.filter(f=>previewModelFile.test(f.name)).length!==1)
+          throw Error("Open one model at a time with its matching local textures or .bin file.");
+        const asset = await loadPreviewAsset(file,files.filter(f=>f!==file),request);
+        if (modelGeneration.current !== request) {releaseAsset(asset.scene);return;}
+        motionGeneration.current++;
+        setSnapshot({clips:[],bones:[],time:0});setExtraClips([]);setClip(0);setVfxLab(false);
+        setModel(asset);setAnimationOpen(!!asset.clips.length||!!asset.vrm);setShowRig(false);setSpeed(1);
+        stop();home(n=>n+1);showError("");
         return;
       }
+      if(files.length!==1 || !/\.json$/i.test(file.name)) throw Error("Choose a scene JSON, model, or VRMA motion.");
       if (file.size > 1024 * 1024) throw Error("Scene files must be 1 MiB or smaller.");
       const parsed = schema.safeParse(JSON.parse(await file.text()));
       if (!parsed.success) {
@@ -273,8 +317,7 @@ function Preview() {
       onDragOver={(event) => event.preventDefault()}
       onDrop={(event) => {
         event.preventDefault();
-        const file = event.dataTransfer.files[0];
-        if (file) void open(file);
+        void open(Array.from(event.dataTransfer.files));
       }}
     >
       <header>
@@ -291,16 +334,14 @@ function Preview() {
         <nav>
           <input type="file" ref={input} hidden accept=".json" onChange={(event) => {
             const file = event.currentTarget.files?.[0];
-            if (file) void open(file);
+            if (file) void open([file]);
             event.currentTarget.value = "";
           }} />
           <button onClick={() => input.current?.click()}>Open scene</button>
-          <input type="file" ref={modelInput} aria-label="Local GLB file" hidden accept=".glb" onChange={event => {
-            const file = event.currentTarget.files?.[0];
-            if (file) void open(file);
-            event.currentTarget.value = "";
-          }} />
-          <button onClick={() => modelInput.current?.click()}>Open GLB</button>
+          <input type="file" ref={modelInput} aria-label="Local GLB file" hidden multiple
+            accept=".glb,.gltf,.fbx,.vrm,.bin,.png,.jpg,.jpeg,.webp,.avif,.bmp,.tga"
+            onChange={event=>{void open(Array.from(event.currentTarget.files ?? []));event.currentTarget.value="";}} />
+          <button onClick={() => modelInput.current?.click()}>Open Model</button>
           {model && <>
             <select aria-label="Shadow maps" value={shadowMode}
               title="Cached maps reuse the last static shadow; animated playback switches back to live updates."
@@ -309,7 +350,8 @@ function Preview() {
               <option value="live">Live shadow maps</option>
               <option value="off">Shadows off</option>
             </select>
-            <button onClick={closeModel}>Close GLB</button>
+            <button onClick={()=>setAnimationOpen(!animationOpen)} aria-expanded={animationOpen}>Animation &amp; Rig</button>
+            <button onClick={closeModel}>Close Model</button>
           </>}
           <button onClick={() => home((n) => n + 1)}>Home</button>
           <button onClick={() => setOpenPost(!openPost)} aria-expanded={openPost}>Post Effects</button>
@@ -336,6 +378,11 @@ function Preview() {
       </header>
       {error && <aside role="alert">{error} <button onClick={() => showError("")}>Dismiss</button></aside>}
       <section aria-label="3D viewport">
+        {model && animationOpen && <AnimationPanel snapshot={snapshot} clip={clip} playing={playing} speed={speed} loop={loop}
+          showRig={showRig} setClip={setClip} setPlaying={play} setSpeed={setSpeed} setLoop={setLoop} setShowRig={setShowRig}
+          seek={t=>controlsRef.current?.seek(t)} pose={(name,axis,degrees)=>controlsRef.current?.pose(name,axis,degrees)}
+          resetPose={()=>controlsRef.current?.resetPose()} onMotion={model.vrm ? f=>void openMotion(f) : undefined}
+          onClose={()=>setAnimationOpen(false)} />}
         {openPost && <PostPanel scene={scene} post={post} setPost={patch => setOverrides(prev => ({...prev, ...patch}))}
           display={previewLighting ?? {}} setDisplay={patch => setDisplay(prev => ({...prev, ...patch}))}
           browser={browser} setBrowser={setBrowser} outlined={outlined} setOutlined={setOutlined}
@@ -344,15 +391,16 @@ function Preview() {
           wave={() => setPulse(n => n + 1)} reset={resetPost} />}
         <Canvas shadows={!model || shadowMode !== "off"} dpr={renderScale || [1, 1.5]} camera={{ near: 0.03, far: 3000 }}>
           {model && !playing && shadowMode === "cached" &&
-            <BakeShadows key={model.url + ":" + revision + ":" + clip} />}
+            <BakeShadows key={model.id + ":" + revision + ":" + clip} />}
           <StageLight settings={previewLighting} skyActive={outdoor} hemi={hemi} beam={beam}
             rays={browser.godRays && post?.enabled !== false} setSun={setSun} />
           {outdoor && <OutdoorSky settings={scene.lighting} withClouds={clouds} />}
-          <DreiViewport reset={camera} shot={model ? undefined : scene.shot_camera} />
+          <DreiViewport reset={camera} shot={model ? undefined : scene.shot_camera} model={!!model} />
           <Selection enabled={!model && (browser.outline || browser.selectiveBloom) && post?.enabled !== false}>
           <Suspense fallback={null}>
-            {model ? <ModelBoundary key={model.url} report={showError}>
-              <LocalGlbModel url={model.url} clip={clip} playing={playing} revision={revision} publish={setClips} />
+            {model ? <ModelBoundary key={model.id} report={showError}>
+              <AnimatedModel asset={model} extraClips={extraClips} clip={clip} playing={playing} speed={speed} loop={loop}
+                showRig={showRig} revision={revision} publish={setSnapshot} setPlaying={play} controlsRef={controlsRef} />
             </ModelBoundary> : <Physics key={revision} paused={!playing} timeStep={1 / 60} gravity={[0, scene.gravity_y ?? -9.81, 0]}>
               {scene.objects.map((o, index) => <Select key={index} enabled={index === outlined}>
                 <Body object={o} />
@@ -371,16 +419,11 @@ function Preview() {
         </Canvas>
       </section>
       <footer>
-        <b>{playing ? "Playing" : "Preview"} · {scene.objects.length} objects</b>
+        <b>{playing ? "Playing" : "Preview"} · {model ? "Imported model" : scene.objects.length + " objects"}</b>
         <span>Drag to orbit · Right drag to pan · Scroll to zoom</span>
         {model
-          ? <label> {clips.length ? "Animation clip " : "No animation clips"}
-            {!!clips.length && <select aria-label="Animation clip" value={clip}
-              onChange={e => setClip(Number(e.currentTarget.value))}>
-              {clips.map((name, index) => <option key={index} value={index}>{name}</option>)}
-            </select>}
-          </label>
-          : <span>Drop a scene JSON or GLB here</span>}
+          ? <span>{snapshot.clips.length} clips · {snapshot.bones.length} bones</span>
+          : <span>Drop a scene JSON or GLB, glTF, FBX, or VRM here</span>}
       </footer>
     </main>
   );

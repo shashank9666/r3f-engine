@@ -9,6 +9,8 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@pixiv/three-vrm": "3.6.1",
+    "@pixiv/three-vrm-animation": "3.6.1",
     "@react-three/drei": "10.7.7",
     "@react-three/fiber": "^9.8.2",
     "@react-three/postprocessing": "^3.2.2",

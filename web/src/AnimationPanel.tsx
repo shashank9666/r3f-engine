@@ -1,0 +1,168 @@
+import { useId, useState } from "react";
+import "./animation-panel.css";
+
+export type AnimationSnapshot = {
+  clips: { name: string; duration: number }[];
+  bones: { name: string; x: number; y: number; z: number }[];
+  time: number;
+};
+
+type Axis = "x" | "y" | "z";
+
+export type AnimationPanelProps = {
+  snapshot: AnimationSnapshot;
+  clip: number;
+  playing: boolean;
+  speed: number;
+  loop: boolean;
+  showRig: boolean;
+  setClip: (i: number) => void;
+  setPlaying: (v: boolean) => void;
+  setSpeed: (v: number) => void;
+  setLoop: (v: boolean) => void;
+  setShowRig: (v: boolean) => void;
+  seek: (t: number) => void;
+  pose: (name: string, axis: Axis, degrees: number) => void;
+  resetPose: () => void;
+  onMotion?: (file: File) => void;
+  onClose: () => void;
+};
+
+const fps = 24; // Timeline reference only: imported clips are sampled in seconds.
+const axes: readonly Axis[] = ["x", "y", "z"];
+const speeds = [0.25, 0.5, 1, 1.5, 2];
+
+function clamp(value: number, min: number, max: number) {
+  return Math.max(min, Math.min(max, Number.isFinite(value) ? value : min));
+}
+
+function formatTime(value: number) {
+  const frames = Math.floor(value * fps + 1e-7);
+  const minutes = Math.floor(frames / (fps * 60));
+  const seconds = Math.floor(frames / fps) % 60;
+  return [minutes, seconds, frames % fps].map(n => String(n).padStart(2, "0")).join(":");
+}
+
+export function AnimationPanel({
+  snapshot, clip, playing, speed, loop, showRig, setClip, setPlaying, setSpeed,
+  setLoop, setShowRig, seek, pose, resetPose, onMotion, onClose,
+}: AnimationPanelProps) {
+  const titleId = useId();
+  const [boneName, setBoneName] = useState("");
+  const active = snapshot.clips[clip];
+  const duration = active ? clamp(active.duration, 0, Number.MAX_SAFE_INTEGER / fps) : 0;
+  const time = clamp(snapshot.time, 0, duration);
+  const canPlay = Boolean(active && duration > 0);
+  const bone = snapshot.bones.find(entry => entry.name === boneName) ?? snapshot.bones[0];
+
+  return (
+    <section className="anim-panel" aria-labelledby={titleId}>
+      <div className="anim-panel__heading">
+        <div>
+          <p>Preview workspace</p>
+          <h2 id={titleId}>Animation &amp; Rig</h2>
+        </div>
+        <button type="button" className="anim-panel__close" title="Close animation panel"
+          aria-label="Close animation panel" onClick={onClose}>×</button>
+      </div>
+
+      <div className="anim-panel__group" role="group" aria-label="Clip transport">
+        <label className="anim-panel__field">
+          <span>Clip</span>
+          <select aria-label="Animation clip" value={active ? clip : ""}
+            disabled={!snapshot.clips.length} onChange={e => setClip(Number(e.currentTarget.value))}>
+            {!active && <option value="">{snapshot.clips.length ? "Select clip" : "No animation clips"}</option>}
+            {snapshot.clips.map((entry, i) =>
+              <option key={i} value={i}>{entry.name || "Clip " + (i + 1)}</option>
+            )}
+          </select>
+        </label>
+        <div className="anim-panel__transport">
+          <button type="button" title="Go to the beginning" aria-label="Go to animation start"
+            disabled={!canPlay} onClick={() => { setPlaying(false); seek(0); }}>Start</button>
+          <button type="button" className="anim-panel__play" aria-pressed={playing}
+            disabled={!canPlay} onClick={() => {
+              if (!playing && time >= duration) seek(0);
+              setPlaying(!playing);
+            }}>{playing ? "Pause" : "Play"}</button>
+          <label className="anim-panel__inline">
+            <span>Speed</span>
+            <select aria-label="Playback speed" value={speed} disabled={!canPlay}
+              onChange={e => setSpeed(Number(e.currentTarget.value))}>
+              {!speeds.includes(speed) && <option value={speed}>{speed}×</option>}
+              {speeds.map(value => <option key={value} value={value}>{value}×</option>)}
+            </select>
+          </label>
+          <label className="anim-panel__inline">
+            <input type="checkbox" checked={loop} disabled={!canPlay}
+              onChange={e => setLoop(e.currentTarget.checked)} />
+            <span>Loop</span>
+          </label>
+        </div>
+        <div className="anim-panel__timeline">
+          <input type="range" aria-label="Scrub animation" min={0} max={duration || 1}
+            step="any" value={time} disabled={!canPlay}
+            aria-valuetext={time.toFixed(2) + " seconds"}
+            onKeyDown={e => {
+              const direction = e.key === "ArrowLeft" || e.key === "ArrowDown" ? -1
+                : e.key === "ArrowRight" || e.key === "ArrowUp" ? 1 : 0;
+              if (!direction) return;
+              e.preventDefault();
+              setPlaying(false);
+              seek(clamp(time + direction * (e.shiftKey ? 10 : 1) / fps, 0, duration));
+            }}
+            onChange={e => { setPlaying(false); seek(Number(e.currentTarget.value)); }} />
+          <div className="anim-panel__time">
+            <span aria-label="Time at 24 frames per second">{formatTime(time)} / {formatTime(duration)}</span>
+            <span>Frame {Math.floor(time * fps + 1e-7)} · 24 fps display</span>
+          </div>
+        </div>
+        {onMotion && (
+          <label className="anim-panel__motion">
+            <span>VRMA motion</span>
+            <input type="file" accept=".vrma" aria-label="Import VRMA motion" onChange={e => {
+              const input = e.currentTarget;
+              const file = input.files?.[0];
+              input.value = "";
+              if (file) onMotion(file);
+            }} />
+          </label>
+        )}
+      </div>
+
+      <div className="anim-panel__group" role="group" aria-label="Rig controls">
+        <div className="anim-panel__rig-heading">
+          <strong>Rig pose</strong>
+          <label className="anim-panel__inline">
+            <input type="checkbox" checked={showRig} disabled={!snapshot.bones.length}
+              onChange={e => setShowRig(e.currentTarget.checked)} />
+            <span>Show skeleton</span>
+          </label>
+        </div>
+        {bone ? (
+          <>
+            <label className="anim-panel__field">
+              <span>Bone</span>
+              <select aria-label="Rig bone" value={bone.name} onChange={e => setBoneName(e.currentTarget.value)}>
+                {snapshot.bones.map(entry => <option key={entry.name}>{entry.name}</option>)}
+              </select>
+            </label>
+            <div className="anim-panel__axes">
+              {axes.map(axis => (
+                <label className="anim-panel__axis" data-axis={axis} key={axis}>
+                  <span>{axis.toUpperCase()}</span>
+                  <input type="range" aria-label={"Rotate bone " + axis.toUpperCase()} min={-180} max={180}
+                    step={1} value={clamp(bone[axis], -180, 180)}
+                    onChange={e => pose(bone.name, axis, Number(e.currentTarget.value))} />
+                  <span>{Math.round(clamp(bone[axis], -180, 180))}°</span>
+                </label>
+              ))}
+            </div>
+            <button type="button" className="anim-panel__reset" onClick={resetPose}>Reset pose</button>
+            <p className="anim-panel__hint">Manual rotation offsets are for preview; they do not rewrite the imported clip.</p>
+          </>
+        ) : <p className="anim-panel__hint">No controllable bones in this asset.</p>}
+      </div>
+    </section>
+  );
+}

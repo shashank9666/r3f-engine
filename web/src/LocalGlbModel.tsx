@@ -1,91 +1,170 @@
-import { useAnimations, useGLTF } from "@react-three/drei";
-import { useThree } from "@react-three/fiber";
-import { Component, useEffect, useMemo, useRef, type ReactNode } from "react";
-import { Box3, LoadingManager, Mesh, Vector3, type Group } from "three";
-import type { GLTFLoader } from "three-stdlib";
+import { useFrame, useThree } from "@react-three/fiber";
+import { Component, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, type ReactNode, type Ref } from "react";
+import { AnimationMixer, Bone, Box3, Euler, LoopOnce, LoopRepeat, MathUtils, Mesh, Quaternion, SkeletonHelper, Vector3,
+  type AnimationAction, type AnimationClip, type Object3D } from "three";
+import type { VRMHumanBoneName } from "@pixiv/three-vrm";
+import type { AnimationSnapshot } from "./AnimationPanel";
+import type { PreviewAsset } from "./AnimationAsset";
 
-const embeddedData = /^data:(?:application\/(?:octet-stream|gltf-buffer)|image\/(?:png|jpeg|webp|avif));base64,/i;
-
-export async function inspectLocalGlb(file: File) {
-  if (file.size < 20) throw Error("Choose a valid glTF 2.0 binary (.glb) file.");
-  const view = new DataView(await file.slice(0,20).arrayBuffer());
-  if (view.getUint32(0, true) !== 0x46546c67 || view.getUint32(4, true) !== 2
-    || view.getUint32(8, true) !== file.size || view.getUint32(16, true) !== 0x4e4f534a) {
-    throw Error("Choose a valid glTF 2.0 binary (.glb) file.");
-  }
-  const jsonSize = view.getUint32(12, true);
-  if (!jsonSize || jsonSize > file.size - 20 || jsonSize % 4 !== 0)
-    throw Error("The GLB metadata length is invalid.");
-  const metadata = await file.slice(20,20+jsonSize).arrayBuffer();
-  const json: unknown = JSON.parse(new TextDecoder("utf-8", {fatal:true}).decode(metadata));
-  if (!json || typeof json !== "object" || Array.isArray(json)) throw Error("Invalid GLB metadata.");
-  // Iterative walk avoids recursion on untrusted nested JSON. The load-manager guard independently
-  // blocks all requests other than local blobs and explicitly allowed embedded resources.
-  const stack: unknown[] = [json];
-  while (stack.length) {
-    const value = stack.pop();
-    if (!value || typeof value !== "object") continue;
-    for (const [key, child] of Object.entries(value)) {
-      if (key === "uri") {
-        if (typeof child !== "string" || !embeddedData.test(child))
-          throw Error("This GLB references an external or unsupported resource. Export a self-contained GLB.");
-      } else if (child && typeof child === "object") stack.push(child);
-    }
-  }
-  const extensions = (json as {extensionsRequired?: unknown}).extensionsRequired;
-  if (Array.isArray(extensions) && extensions.some(name =>
-    name === "KHR_draco_mesh_compression" || name === "KHR_texture_basisu")) {
-    throw Error("Export the GLB without required Draco geometry or KTX2/Basis textures for offline preview.");
-  }
-  return URL.createObjectURL(file);
-}
-
-function localOnly(loader: GLTFLoader) {
-  loader.manager = new LoadingManager().setURLModifier(url => {
-    if (url.startsWith("blob:") || embeddedData.test(url)) return url;
-    throw Error("External model resources are blocked.");
-  });
-}
-
-export function releaseLocalGlb(url: string) {
-  useGLTF.clear(url);
-  URL.revokeObjectURL(url);
+export interface PreviewRigActions {
+  seek: (seconds:number)=>void;
+  pose: (name:string, axis:"x"|"y"|"z", degrees:number)=>void;
+  resetPose: ()=>void;
 }
 
 export class ModelBoundary extends Component<{ report: (message: string) => void; children: ReactNode }, { failed: boolean }> {
   state = { failed: false };
   static getDerivedStateFromError() { return {failed:true}; }
-  componentDidCatch() { this.props.report("This GLB could not be rendered. Try exporting it with standard geometry and embedded PNG/JPEG textures."); }
+  componentDidCatch() { this.props.report("This model could not be rendered in the preview."); }
   render() { return this.state.failed ? null : this.props.children; }
 }
 
-export function LocalGlbModel({ url, clip, playing, revision, publish }: {
-  url: string; clip: number; playing: boolean; revision: number; publish: (names: string[]) => void;
+export function AnimatedModel({ asset, extraClips, clip, playing, speed, loop, showRig, revision, publish, setPlaying, controlsRef }: {
+  asset:PreviewAsset; extraClips:AnimationClip[]; clip:number; playing:boolean; speed:number;
+  loop:boolean; showRig:boolean; revision:number; publish:(value:AnimationSnapshot)=>void; setPlaying:(value:boolean)=>void;
+  controlsRef:Ref<PreviewRigActions>;
 }) {
-  const { scene, animations } = useGLTF(url, false, true, localOnly);
-  const gl = useThree(state => state.gl);
-  const root = useRef<Group>(null);
-  const { mixer } = useAnimations(animations, root);
-  const fit = useMemo(() => {
+  const gl = useThree(state=>state.gl);
+  const {scene,vrm} = asset;
+  const mixer = useMemo(()=>new AnimationMixer(scene), [scene]);
+  const action = useRef<AnimationAction|null>(null);
+  const clips = useMemo(()=>[...asset.clips, ...extraClips], [asset.clips,extraClips]);
+  const original = useRef(new Map<Object3D,Quaternion>());
+  const offsets = useRef(new Map<string,{x:number;y:number;z:number}>());
+  const scratch = useMemo(()=>({ q:new Quaternion(), e:new Euler() }),[]);
+  const lastReport = useRef(0);
+  const bones = useMemo(()=>{
+    const names = new Map<string,Object3D>();
+    if (vrm) {
+      for (const key of Object.keys(vrm.humanoid.humanBones) as VRMHumanBoneName[]) {
+        const bone = vrm.humanoid.getNormalizedBoneNode(key);
+        if (bone) names.set(key,bone);
+      }
+    } else scene.traverse(object=>{
+      if (!(object instanceof Bone) || names.size>=256) return;
+      const base = object.name || "Unnamed Bone";
+      let label=base;
+      for(let i=2;names.has(label);i++) label=base+" ("+i+")";
+      names.set(label,object);
+    });
+    return names;
+  },[scene,vrm]);
+  const helper = useMemo(()=>{
+    if (!showRig || !bones.size) return null;
+    const helper=new SkeletonHelper(scene);
+    helper.renderOrder=5;
+    for (const mat of Array.isArray(helper.material) ? helper.material : [helper.material]) mat.depthTest=false;
+    return helper;
+  },[scene,showRig,bones]);
+  useEffect(()=>()=>{helper?.dispose();},[helper]);
+
+  const fit = useMemo(()=>{
     const box = new Box3().setFromObject(scene);
     const extent = box.getSize(new Vector3());
     const largest = Math.max(extent.x, extent.y, extent.z);
     const scale = !Number.isFinite(largest) || largest < 1e-7 ? 1 : 7 / largest;
-    if (box.isEmpty() || !Number.isFinite(largest)) return {scale, offset: new Vector3()};
-    const center = box.getCenter(new Vector3()).multiplyScalar(-scale);
-    center.y = -box.min.y * scale;
-    scene.traverse(o => { if (o instanceof Mesh) {o.castShadow = true; o.receiveShadow = true;} });
-    return {scale, offset: center};
-  }, [scene]);
-  useEffect(() => { publish(animations.map((a, i) => a.name || "Clip " + (i + 1))); }, [animations, publish]);
-  useEffect(() => {
-    const action = animations[clip] && root.current ? mixer.clipAction(animations[clip], root.current) : undefined;
-    action?.reset().play();
-    return () => { action?.stop(); };
-  }, [animations, clip, mixer, revision]);
-  useEffect(() => { mixer.timeScale = playing ? 1 : 0; }, [mixer, playing]);
-  // The GLB can resolve after the cache has initialized; refresh after the real
-  // model or its preview pose mounts, but not for camera/effect changes.
-  useEffect(() => { gl.shadowMap.needsUpdate = true; }, [gl, scene, clip, playing, revision]);
-  return <group position={fit.offset} scale={fit.scale}><group ref={root}><primitive object={scene} /></group></group>;
+    const offset = box.isEmpty() || !Number.isFinite(largest) ? new Vector3() : box.getCenter(new Vector3()).multiplyScalar(-scale);
+    if (!box.isEmpty() && Number.isFinite(box.min.y)) offset.y = -box.min.y*scale;
+    scene.traverse(o=>{if(o instanceof Mesh) {o.castShadow=true;o.receiveShadow=true;}});
+    return {scale,offset};
+  },[scene]);
+
+  function clearApplied() {
+    for (const [bone,q] of original.current) bone.quaternion.copy(q);
+    original.current.clear();
+  }
+  function applyPose() {
+    for(const [name,angles] of offsets.current) {
+      const bone=bones.get(name);
+      if(!bone) continue;
+      original.current.set(bone,bone.quaternion.clone());
+      scratch.e.set(MathUtils.degToRad(angles.x),MathUtils.degToRad(angles.y),MathUtils.degToRad(angles.z));
+      bone.quaternion.multiply(scratch.q.setFromEuler(scratch.e));
+    }
+  }
+  function sync() {
+    publish({ clips:clips.map((c,i)=>({name:c.name||"Clip "+(i+1),duration:c.duration})),
+      bones:[...bones.keys()].map(name=>({name,...(offsets.current.get(name)||{x:0,y:0,z:0})})),
+      time: action.current?.time ?? 0 });
+  }
+  useLayoutEffect(()=>{
+    clearApplied();
+    const selected = clips[clip];
+    const current = selected ? mixer.clipAction(selected) : null;
+    action.current = current;
+    current?.reset().play();
+    mixer.update(0);
+    applyPose();
+    vrm?.update(0);
+    gl.shadowMap.needsUpdate=true;
+    sync();
+    return ()=>{
+      clearApplied();
+      current?.stop();
+      if(selected) mixer.uncacheAction(selected);
+      action.current=null;
+    };
+  // Props affecting playback are handled separately; changing speed does not select the clip again.
+  },[clips,clip,revision,mixer,vrm,gl]);
+
+  useLayoutEffect(()=>{
+    const current=action.current;
+    if(!current)return;
+    current.clampWhenFinished=!loop;
+    current.setLoop(loop ? LoopRepeat : LoopOnce, loop ? Infinity : 1);
+    if(playing && current.time>=current.getClip().duration-1e-6) current.reset().play();
+    if(playing) current.paused=false;
+    gl.shadowMap.needsUpdate=true;
+  },[clips,clip,revision,loop,playing,gl]);
+
+  useEffect(()=>{
+    const finish=()=>{setPlaying(false);sync();};
+    mixer.addEventListener("finished",finish);
+    return ()=>{mixer.removeEventListener("finished",finish);};
+  },[mixer,clips,bones,setPlaying]);
+
+  useImperativeHandle(controlsRef,()=>({
+    seek(seconds) {
+      const current=action.current;
+      if(!current || !Number.isFinite(seconds))return;
+      clearApplied();
+      current.enabled=true;
+      current.time=MathUtils.clamp(seconds,0,current.getClip().duration);
+      mixer.update(0);
+      applyPose();
+      vrm?.update(0);
+      gl.shadowMap.needsUpdate=true;
+      sync();
+    },
+    pose(name,axis,degrees) {
+      if(!bones.has(name)||!Number.isFinite(degrees))return;
+      const value={...(offsets.current.get(name)||{x:0,y:0,z:0}),[axis]:MathUtils.clamp(degrees,-180,180)};
+      if(value.x===0&&value.y===0&&value.z===0) offsets.current.delete(name);
+      else offsets.current.set(name,value);
+      clearApplied();applyPose();vrm?.update(0);
+      gl.shadowMap.needsUpdate=true;sync();
+    },
+    resetPose() {
+      offsets.current.clear();clearApplied();vrm?.update(0);
+      gl.shadowMap.needsUpdate=true;sync();
+    },
+  }));
+
+  useFrame((state,delta)=>{
+    if(!playing)return;
+    clearApplied();
+    const dt=Math.min(.1,delta);
+    mixer.update(dt*speed);
+    applyPose();
+    vrm?.update(dt);
+    if(state.clock.elapsedTime-lastReport.current>.1) {
+      lastReport.current=state.clock.elapsedTime;
+      sync();
+    }
+  });
+
+  return <>
+    <group position={fit.offset} scale={fit.scale}><primitive object={scene} dispose={null}/></group>
+    {helper && <primitive object={helper} dispose={null}/>}
+  </>;
 }
