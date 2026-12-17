@@ -11,6 +11,8 @@ uniform vec3 dof; // Strength, focus distance, in-focus transition width
 uniform float ambient_occlusion;
 uniform vec4 lens; // Grain, color fringe, sharpen, signed distortion
 uniform int use_fxaa;
+uniform vec4 post_screen_effects; // pixelation, scanlines, dot screen, tilt shift
+uniform vec2 post_debug; // depth visualization, depth silhouette
 // DISPLAY_COLOR
 
 float linear_depth(float d) {
@@ -86,8 +88,48 @@ vec3 fxaa(vec2 p, vec3 center) {
     return lum < lo || lum > hi ? a : b;
 }
 
+vec3 tilt_shift(vec2 p, vec3 center, float strength) {
+    // In-focus stripe across the image center; no world-depth assumption.
+    float band = smoothstep(0.12, 0.48, abs(p.y - 0.5));
+    float radius = band * strength * clamp(size.y * 0.017, 6.0, 18.0);
+    if (radius < 0.5) return center;
+    vec3 sum = center * 2.0;
+    for (int i = 0; i < 8; ++i) {
+        vec2 q = p + POST_DEPTH_DIRS[i] * (radius / size);
+        sum += source(q);
+    }
+    return sum * 0.1;
+}
+
+float depth_silhouette(vec2 p) {
+    float z = linear_depth(texture(depth_image, p).r);
+    float delta = 0.0;
+    for (int i = 0; i < 8; i += 2) {
+        vec2 q = p + POST_DEPTH_DIRS[i] / size;
+        if (!post_depth_inside(q)) continue;
+        float z2 = linear_depth(texture(depth_image, q).r);
+        delta = max(delta, abs(z2 - z) / max(0.08, min(z2, z)));
+    }
+    return smoothstep(0.025, 0.14, delta);
+}
+
+vec3 print_screen(vec3 rgb, vec2 pixel, float amount) {
+    // Rotate the dot lattice 45 degrees; radius tracks local darkness.
+    vec2 lattice = vec2(pixel.x + pixel.y, pixel.y - pixel.x) / 8.5;
+    float r = length(fract(lattice) - 0.5);
+    float l = dot(rgb, LUMA);
+    float ink_radius = sqrt(clamp(1.0 - l, 0.0, 1.0)) * 0.67;
+    float ink = 1.0 - smoothstep(ink_radius - 0.09, ink_radius + 0.09, r);
+    return mix(rgb, mix(vec3(0.92), vec3(0.06), ink), amount);
+}
+
 void main() {
     vec2 p = uv*0.5+0.5;
+    vec2 pixel = p * size;
+    if (post_screen_effects.x > 1.0) {
+        float block = max(2.0, floor(post_screen_effects.x + 0.5));
+        p = (floor(pixel / block) + 0.5) * block / size;
+    }
     if (lens.w != 0.0) {
         vec2 q = p*2.0-1.0;
         float k = 0.09*lens.w;
@@ -101,6 +143,7 @@ void main() {
     if (dof.x > 0.0) rgb = post_dof(p,rgb,dof.x,dof.y,dof.z);
     if (ambient_occlusion > 0.0) rgb *= post_ao(p,ambient_occlusion);
     if (bloom.x > 0.0) rgb += hdr_bloom(p);
+    if (post_screen_effects.w > 0.0) rgb = tilt_shift(p, rgb, post_screen_effects.w);
     if (lens.z > 0.0) {
         vec2 px = 1.0 / size;
         vec3 average = (source(p+vec2(px.x,0))+source(p-vec2(px.x,0))
@@ -116,6 +159,21 @@ void main() {
     if (lens.x > 0.0) {
         float noise = fract(sin(dot(floor(gl_FragCoord.xy),vec2(12.9898,78.233))) * 43758.5453)-0.5;
         output_color += vec3(noise*(0.25+0.75*(1.0-dot(output_color,LUMA)))*lens.x*0.12);
+    }
+    if (post_screen_effects.y > 0.0) {
+        float line = 0.5 + 0.5 * cos(pixel.y * 2.0943951);
+        output_color *= 1.0 - 0.50 * post_screen_effects.y * line;
+    }
+    if (post_screen_effects.z > 0.0) {
+        output_color = print_screen(output_color, pixel, post_screen_effects.z);
+    }
+    if (post_debug.y > 0.0) {
+        output_color *= 1.0 - 0.83 * post_debug.y * depth_silhouette(p);
+    }
+    if (post_debug.x > 0.0) {
+        float z = linear_depth(texture(depth_image, p).r);
+        float value = 1.0 - clamp(log2(1.0 + z) / log2(301.0), 0.0, 1.0);
+        output_color = mix(output_color, vec3(value), post_debug.x);
     }
     color=vec4(clamp(output_color,0.0,1.0),1.0);
 }

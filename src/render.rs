@@ -463,6 +463,9 @@ impl Renderer {
                 post.vignette_softness,
             );
             gl.uniform_2_f32(loc("post_grade").as_ref(), post.saturation, post.contrast);
+            gl.uniform_2_f32(loc("post_balance").as_ref(), post.brightness, post.hue_shift_deg / 360.);
+            gl.uniform_3_f32(loc("post_tint").as_ref(), post.grayscale, post.sepia, post.gamma);
+            gl.uniform_1_i32(loc("post_color_depth").as_ref(), i32::from(post.color_depth));
         };
         let extent = (view.camera.radius * 0.75).clamp(12., 150.);
         let light_vp = Mat4::orthographic_rh_gl(-extent, extent, -extent, extent, 0.1, extent * 6.)
@@ -566,6 +569,15 @@ impl Renderer {
                 post.lens_distortion,
             );
             gl.uniform_1_i32(uniform("use_fxaa").as_ref(), post.fxaa as i32);
+            gl.uniform_4_f32(
+                uniform("post_screen_effects").as_ref(),
+                post.pixelation, post.scanlines, post.dot_screen, post.tilt_shift,
+            );
+            gl.uniform_2_f32(
+                uniform("post_debug").as_ref(),
+                if perspective { post.depth_debug } else { 0. },
+                if perspective { post.depth_outline } else { 0. },
+            );
             if let Some(motion) = motion.as_mut() { motion.resolve(gl, program, plan); }
         }
         gl.bind_vertex_array(None);

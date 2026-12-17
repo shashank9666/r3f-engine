@@ -63,6 +63,8 @@ pub struct Workspace {
     camera_move: Option<placement::CameraMove>,
     pub(crate) mesh_inspector: static_mesh::MeshInspector,
     pub hidden: HashSet<usize>,
+    actor_favorites: HashSet<usize>,
+    actor_pins: HashSet<usize>,
     pub angle_snap: Option<f32>,
     pub scale_snap: Option<f32>,
     pub speed: f32,
@@ -99,6 +101,8 @@ impl Default for Workspace {
             camera_move: None,
             mesh_inspector: Default::default(),
             hidden: HashSet::new(),
+            actor_favorites: HashSet::new(),
+            actor_pins: HashSet::new(),
             angle_snap: Some(10.),
             scale_snap: Some(0.25),
             speed: 1.,
@@ -146,6 +150,7 @@ impl Workspace {
         self.game_view = false;
         self.camera_move = None;
         self.hidden.clear();
+        self.clear_outliner_marks();
         self.mesh_inspector = Default::default();
         self.query.clear();
         self.details_query.clear();
@@ -159,14 +164,20 @@ impl Workspace {
         }
         self.log.push_back(text);
     }
+    pub fn clear_outliner_marks(&mut self) {
+        self.actor_favorites.clear();
+        self.actor_pins.clear();
+    }
     pub fn object_removed(&mut self, index: usize) {
-        self.hidden = self
-            .hidden
-            .iter()
-            .copied()
-            .filter(|&n| n != index)
-            .map(|n| if n > index { n - 1 } else { n })
-            .collect();
+        fn remap(indices: &mut HashSet<usize>, removed: usize) {
+            *indices = indices.iter().copied()
+                .filter(|&n| n != removed)
+                .map(|n| if n > removed { n - 1 } else { n })
+                .collect();
+        }
+        remap(&mut self.hidden, index);
+        remap(&mut self.actor_favorites, index);
+        remap(&mut self.actor_pins, index);
     }
     fn toggle(&mut self, t: Tray) {
         self.tray = if self.tray == t { Tray::Closed } else { t };

@@ -31,6 +31,8 @@ pub struct PostProcess {
     pub enabled: bool,
     pub saturation: f32,
     pub contrast: f32,
+    pub brightness: f32,
+    pub hue_shift_deg: f32,
     pub vignette_intensity: f32,
     pub vignette_radius: f32,
     pub vignette_softness: f32,
@@ -46,6 +48,16 @@ pub struct PostProcess {
     pub sharpen: f32,
     pub lens_distortion: f32,
     pub fxaa: bool,
+    pub grayscale: f32,
+    pub sepia: f32,
+    pub gamma: f32,
+    pub color_depth: u8,
+    pub pixelation: f32,
+    pub scanlines: f32,
+    pub dot_screen: f32,
+    pub tilt_shift: f32,
+    pub depth_debug: f32,
+    pub depth_outline: f32,
 }
 
 impl Default for PostProcess {
@@ -54,6 +66,8 @@ impl Default for PostProcess {
             enabled: true,
             saturation: 1.,
             contrast: 1.,
+            brightness: 0.,
+            hue_shift_deg: 0.,
             vignette_intensity: 0.,
             vignette_radius: 0.55,
             vignette_softness: 0.45,
@@ -69,6 +83,16 @@ impl Default for PostProcess {
             sharpen: 0.,
             lens_distortion: 0.,
             fxaa: false,
+            grayscale: 0.,
+            sepia: 0.,
+            gamma: 1.,
+            color_depth: 8,
+            pixelation: 0.,
+            scanlines: 0.,
+            dot_screen: 0.,
+            tilt_shift: 0.,
+            depth_debug: 0.,
+            depth_outline: 0.,
         }
     }
 }
@@ -81,6 +105,8 @@ impl PostProcess {
     pub fn valid(self) -> bool {
         (0. ..=2.).contains(&self.saturation)
             && (0. ..=2.).contains(&self.contrast)
+            && (-1. ..=1.).contains(&self.brightness)
+            && (-180. ..=180.).contains(&self.hue_shift_deg)
             && (0. ..=1.).contains(&self.vignette_intensity)
             && (0. ..=1.).contains(&self.vignette_radius)
             && (0.01..=1.).contains(&self.vignette_softness)
@@ -95,6 +121,16 @@ impl PostProcess {
             && (0. ..=1.).contains(&self.chromatic_aberration)
             && (0. ..=1.).contains(&self.sharpen)
             && (-1. ..=1.).contains(&self.lens_distortion)
+            && (0. ..=1.).contains(&self.grayscale)
+            && (0. ..=1.).contains(&self.sepia)
+            && (0.25..=4.).contains(&self.gamma)
+            && (2..=8).contains(&self.color_depth)
+            && (0. ..=32.).contains(&self.pixelation)
+            && (0. ..=1.).contains(&self.scanlines)
+            && (0. ..=1.).contains(&self.dot_screen)
+            && (0. ..=1.).contains(&self.tilt_shift)
+            && (0. ..=1.).contains(&self.depth_debug)
+            && (0. ..=1.).contains(&self.depth_outline)
     }
 
     /// Skip offscreen allocation for a neutral grade or focus parameters alone.
@@ -106,12 +142,25 @@ impl PostProcess {
                 || self.chromatic_aberration > 0.
                 || self.sharpen > 0.
                 || self.lens_distortion != 0.
+                || self.pixelation > 1.
+                || self.scanlines > 0.
+                || self.dot_screen > 0.
+                || self.tilt_shift > 0.
+                || (perspective && (self.depth_debug > 0. || self.depth_outline > 0.))
                 || self.fxaa)
     }
 
     pub fn active(self) -> bool {
         self.enabled
-            && (self.saturation != 1. || self.contrast != 1. || self.vignette_intensity != 0.)
+            && (self.saturation != 1.
+                || self.contrast != 1.
+                || self.brightness != 0.
+                || self.hue_shift_deg != 0.
+                || self.vignette_intensity != 0.
+                || self.grayscale != 0.
+                || self.sepia != 0.
+                || self.gamma != 1.
+                || self.color_depth != 8)
     }
 }
 
@@ -492,6 +541,76 @@ mod post_process_tests {
         );
         post.lens_distortion = f32::INFINITY;
         assert!(!post.valid());
+    }
+
+    #[test]
+    fn catalog_fields_respect_limits_and_only_allocate_when_required() {
+        let legacy: PostProcess = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy, PostProcess::default());
+        assert_eq!(legacy.color_depth, 8);
+
+        let grading = PostProcess {
+            grayscale: 0.75,
+            sepia: 0.4,
+            gamma: 1.5,
+            color_depth: 3,
+            ..legacy
+        };
+        assert!(grading.valid() && grading.active());
+        assert!(!grading.needs_framebuffer(true));
+
+        let lens = PostProcess {
+            pixelation: 12.,
+            scanlines: 0.6,
+            dot_screen: 0.5,
+            tilt_shift: 0.7,
+            ..legacy
+        };
+        assert!(lens.valid() && lens.needs_framebuffer(false));
+
+        let diagnostic = PostProcess {
+            depth_debug: 1.,
+            depth_outline: 0.7,
+            ..legacy
+        };
+        assert!(diagnostic.valid() && diagnostic.needs_framebuffer(true));
+        assert!(!diagnostic.needs_framebuffer(false));
+        assert!(!PostProcess {
+            enabled: false,
+            ..lens
+        }
+        .needs_framebuffer(true));
+        assert!(!PostProcess {
+            enabled: false,
+            ..grading
+        }
+        .active());
+
+        let serialized = serde_json::to_string(&diagnostic).unwrap();
+        assert_eq!(
+            serde_json::from_str::<PostProcess>(&serialized).unwrap(),
+            diagnostic
+        );
+        assert!(!PostProcess {
+            gamma: 0.,
+            ..legacy
+        }
+        .valid());
+        assert!(!PostProcess {
+            color_depth: 1,
+            ..legacy
+        }
+        .valid());
+        assert!(!PostProcess {
+            pixelation: 33.,
+            ..legacy
+        }
+        .valid());
+        assert!(!PostProcess {
+            grayscale: f32::NAN,
+            ..legacy
+        }
+        .valid());
     }
 
     #[test]

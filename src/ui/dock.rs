@@ -141,141 +141,117 @@ fn post_effect_fields(
     post: &mut crate::stage::PostProcess,
     base: crate::stage::PostProcess,
 ) {
-    ui.add_enabled_ui(post.enabled, |ui| {
-        if header(ui, "Lighting & Glow", "") {
-            post_number(
-                ui,
-                "Bloom Intensity",
-                &mut post.bloom_intensity,
-                base.bloom_intensity,
-                0. ..=2.,
-                "",
-            );
-            post_number(
-                ui,
-                "Bloom Threshold",
-                &mut post.bloom_threshold,
-                base.bloom_threshold,
-                0. ..=4.,
-                "",
-            );
-            post_number(
-                ui,
-                "Ambient Occlusion",
-                &mut post.ambient_occlusion,
-                base.ambient_occlusion,
-                0. ..=1.,
-                "",
-            );
+    let id = ui.id().with("post-search");
+    let mut query = ui.data_mut(|data| data.get_temp::<String>(id).unwrap_or_default());
+    ui.horizontal(|ui| {
+        ui.add(
+            TextEdit::singleline(&mut query)
+                .hint_text("Search effects...")
+                .desired_width((ui.available_width() - 32.).max(80.)),
+        );
+        if !query.is_empty() && icon_button(ui, Icon::Close, "Clear effect search", MUTED) {
+            query.clear();
         }
-        if header(ui, "Camera & Focus", "") {
-            post_number(
-                ui,
-                "Depth of Field",
-                &mut post.dof_strength,
-                base.dof_strength,
-                0. ..=1.,
-                "",
-            );
-            post_number(
-                ui,
-                "Focus Distance",
-                &mut post.focus_distance,
-                base.focus_distance,
-                0.1..=500.,
-                " m",
-            );
-            post_number(
-                ui,
-                "Focus Range",
-                &mut post.focus_range,
-                base.focus_range,
-                0.1..=60.,
-                " m",
-            );
-            post_number(
-                ui,
-                "Camera Motion Blur",
-                &mut post.motion_blur,
-                base.motion_blur,
-                0. ..=1.,
-                "",
-            );
-        }
-        if header(ui, "Color Grade", "") {
-            post_number(
-                ui,
-                "Saturation",
-                &mut post.saturation,
-                base.saturation,
-                0. ..=2.,
-                "",
-            );
-            post_number(
-                ui,
-                "Contrast",
-                &mut post.contrast,
-                base.contrast,
-                0. ..=2.,
-                "",
-            );
-        }
-        if header(ui, "Lens & Finishing", "") {
-            post_number(
-                ui,
-                "Vignette Intensity",
-                &mut post.vignette_intensity,
-                base.vignette_intensity,
-                0. ..=1.,
-                "",
-            );
-            post_number(
-                ui,
-                "Vignette Radius",
-                &mut post.vignette_radius,
-                base.vignette_radius,
-                0. ..=1.,
-                "",
-            );
-            post_number(
-                ui,
-                "Vignette Softness",
-                &mut post.vignette_softness,
-                base.vignette_softness,
-                0.01..=1.,
-                "",
-            );
-            post_number(
-                ui,
-                "Film Grain",
-                &mut post.film_grain,
-                base.film_grain,
-                0. ..=1.,
-                "",
-            );
-            post_number(
-                ui,
-                "Chromatic Aberration",
-                &mut post.chromatic_aberration,
-                base.chromatic_aberration,
-                0. ..=1.,
-                "",
-            );
-            post_number(
-                ui,
-                "Lens Distortion",
-                &mut post.lens_distortion,
-                base.lens_distortion,
-                -1. ..=1.,
-                "",
-            );
-            post_number(ui, "Sharpen", &mut post.sharpen, base.sharpen, 0. ..=1., "");
-            prop(ui, "FXAA", |ui| {
-                ui.checkbox(&mut post.fxaa, "Screen-space edge AA");
-                if icon_button(ui, Icon::Reset, "Reset FXAA", MUTED) {
-                    post.fxaa = base.fxaa;
+    });
+    ui.data_mut(|data| data.insert_temp(id, query.clone()));
+    let query = query.trim().to_lowercase();
+    ui.add_space(4.);
+    let mut found = false;
+    let matches = |label: &str| label.to_lowercase().contains(&query);
+
+    macro_rules! numeric {
+        ($u:expr, $label:literal, $field:ident, $range:expr, $suffix:literal, $all:expr) => {
+            if $all || matches($label) {
+                post_number($u, $label, &mut post.$field, base.$field, $range, $suffix);
+            }
+        };
+    }
+    macro_rules! numeric_group {
+        ($u:expr, $group:literal; $(($label:literal, $field:ident, $range:expr, $suffix:literal)),+ $(,)?) => {{
+            let all = matches($group);
+            if all $(|| matches($label))+ {
+                found = true;
+                if header($u, $group, &query) {
+                    $(numeric!($u, $label, $field, $range, $suffix, all);)+
                 }
-            });
+            }
+        }};
+    }
+    ui.add_enabled_ui(post.enabled, |ui| {
+        numeric_group!(ui, "Lighting & Glow";
+            ("Bloom Intensity", bloom_intensity, 0. ..=2., ""),
+            ("Bloom Threshold", bloom_threshold, 0. ..=4., ""),
+            ("Ambient Occlusion", ambient_occlusion, 0. ..=1., ""),
+        );
+        numeric_group!(ui, "Camera & Focus";
+            ("Depth of Field", dof_strength, 0. ..=1., ""),
+            ("Focus Distance", focus_distance, 0.1..=500., " m"),
+            ("Focus Range", focus_range, 0.1..=60., " m"),
+            ("Camera Motion Blur", motion_blur, 0. ..=1., ""),
+            ("Tilt Shift", tilt_shift, 0. ..=1., ""),
+        );
+        numeric_group!(ui, "Color Grade";
+            ("Saturation", saturation, 0. ..=2., ""),
+            ("Contrast", contrast, 0. ..=2., ""),
+            ("Brightness", brightness, -1. ..=1., ""),
+            ("Hue Shift", hue_shift_deg, -180. ..=180., " deg"),
+            ("Grayscale", grayscale, 0. ..=1., ""),
+            ("Sepia", sepia, 0. ..=1., ""),
+            ("Gamma", gamma, 0.25..=4., ""),
+        );
+        if matches("Stylization")
+            || matches("Color Depth")
+            || matches("Pixelation")
+            || matches("Scanlines")
+            || matches("Dot Screen")
+        {
+            found = true;
+            if header(ui, "Stylization", &query) {
+                let all = matches("Stylization");
+                if all || matches("Color Depth") {
+                    prop(ui, "Color Depth", |ui| {
+                        ui.add(
+                            DragValue::new(&mut post.color_depth)
+                                .range(2..=8)
+                                .suffix(" bits/ch"),
+                        )
+                        .on_hover_text("8 bits preserves the image; lower values quantize color.");
+                        if icon_button(ui, Icon::Reset, "Reset Color Depth", MUTED) {
+                            post.color_depth = base.color_depth;
+                        }
+                    });
+                }
+                numeric!(ui, "Pixelation", pixelation, 0. ..=32., " px", all);
+                numeric!(ui, "Scanlines", scanlines, 0. ..=1., "", all);
+                numeric!(ui, "Dot Screen", dot_screen, 0. ..=1., "", all);
+            }
+        }
+        numeric_group!(ui, "Lens & Finishing";
+            ("Vignette Intensity", vignette_intensity, 0. ..=1., ""),
+            ("Vignette Radius", vignette_radius, 0. ..=1., ""),
+            ("Vignette Softness", vignette_softness, 0.01..=1., ""),
+            ("Film Grain", film_grain, 0. ..=1., ""),
+            ("Chromatic Aberration", chromatic_aberration, 0. ..=1., ""),
+            ("Lens Distortion", lens_distortion, -1. ..=1., ""),
+            ("Sharpen", sharpen, 0. ..=1., ""),
+        );
+        if matches("Anti-Aliasing") || matches("FXAA") {
+            found = true;
+            if header(ui, "Anti-Aliasing", &query) {
+                prop(ui, "FXAA", |ui| {
+                    ui.checkbox(&mut post.fxaa, "Screen-space edge AA");
+                    if icon_button(ui, Icon::Reset, "Reset FXAA", MUTED) {
+                        post.fxaa = base.fxaa;
+                    }
+                });
+            }
+        }
+        numeric_group!(ui, "Depth Diagnostics";
+            ("Depth Preview", depth_debug, 0. ..=1., ""),
+            ("Depth Outline", depth_outline, 0. ..=1., ""),
+        );
+        if !found {
+            ui.weak("No matching native effects.");
         }
     });
 }
@@ -490,7 +466,7 @@ fn environment_row(
 ) -> Response {
     let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 20.), Sense::click());
     let p = ui.painter();
-    let c = r.left_center() + vec2(71. + depth as f32 * 15., 0.);
+    let c = r.left_center() + vec2(72. + depth as f32 * 15., 0.);
     if response.hovered() {
         p.rect_filled(r, 0, HOVER);
     } else if folder_open.is_some() {
@@ -512,18 +488,61 @@ fn environment_row(
         11.8,
         TEXT,
     );
-    label(p, r.right_center() - vec2(104., 0.), kind, 11., MUTED);
+    label(&ui.painter_at(Rect::from_min_max(pos2(r.right() - 108., r.top()), r.max)), r.right_center() - vec2(104., 0.), kind, 11., MUTED);
     response
 }
 
-fn folder_row(ui: &mut Ui, name: &str, depth: u32, default_open: bool) -> bool {
-    let id = ui.id().with(("environment-folder", name));
-    let mut open = ui.data_mut(|d| d.get_temp::<bool>(id).unwrap_or(default_open));
-    if environment_row(ui, name, "Folder", Icon::Folder, depth, Some(open)).clicked() {
+fn folder_row(
+    ui: &mut Ui,
+    name: &str,
+    kind: &str,
+    icon: Icon,
+    depth: u32,
+    default_open: bool,
+    searching: bool,
+) -> bool {
+    let id = ui.id().with(("outliner-folder", name));
+    let mut open = ui.data(|d| d.get_temp::<bool>(id).unwrap_or(default_open));
+    if environment_row(ui, name, kind, icon, depth, Some(open || searching)).clicked() && !searching {
         open = !open;
         ui.data_mut(|d| d.insert_temp(id, open));
     }
-    open
+    open || searching
+}
+
+fn matches_outliner(query: &str, name: &str, kind: &str) -> bool {
+    let name = name.to_lowercase();
+    let kind = kind.to_lowercase();
+    query.split_whitespace().all(|part| name.contains(part) || kind.contains(part))
+}
+
+fn actor_kind(actor: &Object) -> &'static str {
+    if let Some(volume) = actor.volume {
+        volume.label()
+    } else if actor.blueprint.is_some() {
+        "Blueprint Actor"
+    } else if actor.dynamic {
+        "Rigid Body"
+    } else {
+        "Static Mesh"
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ActorColumn {
+    Visibility,
+    Favorite,
+    Pin,
+    Label,
+}
+
+fn actor_column(x: Option<f32>) -> ActorColumn {
+    match x.unwrap_or(f32::INFINITY) {
+        x if x < 22. => ActorColumn::Visibility,
+        x if x < 44. => ActorColumn::Favorite,
+        x if x < 66. => ActorColumn::Pin,
+        _ => ActorColumn::Label,
+    }
 }
 
 impl Editor {
@@ -567,332 +586,250 @@ impl Editor {
     fn outliner(&mut self, ui: &mut Ui, q: &mut Option<Action>) {
         ui.spacing_mut().item_spacing.y = 0.;
         ui.painter().rect_filled(ui.max_rect(), 0, PANEL);
+        #[cfg(feature = "capture")]
+        if ui.ctx().cumulative_pass_nr() == 0 && std::env::var_os("R3F_CAPTURE_OUTLINER").is_some()
+            && !self.doc.scene.objects.is_empty()
+        {
+            self.workspace.actor_pins.insert(0);
+            self.workspace.actor_favorites.insert(0);
+        }
         let r = strip(ui, 23., TITLE);
         let mut tabs = local(ui, r);
         tabs.spacing_mut().interact_size.y = 22.;
-        if tab(
-            &mut tabs,
-            Icon::Outliner,
-            "Outliner",
-            112.,
-            !self.workspace.layers,
-        ) {
+        if tab(&mut tabs, Icon::Outliner, "Outliner", 112., !self.workspace.layers) {
             self.workspace.layers = false;
         }
         if !self.workspace.layers && icon_button(&mut tabs, Icon::Close, "Close Outliner", MUTED) {
             self.workspace.show_tree = false;
         }
-        if tab(
-            &mut tabs,
-            Icon::Layers,
-            "Layers",
-            92.,
-            self.workspace.layers,
-        ) {
+        if tab(&mut tabs, Icon::Layers, "Layers", 92., self.workspace.layers) {
             self.workspace.layers = true;
         }
+
         let r = strip(ui, 31., PANEL);
         let mut tools = local(ui, r.shrink2(vec2(5., 2.)));
         let filters = control(
-            &mut tools,
-            Icon::Filter,
-            "",
-            22.,
-            if self.workspace.filter == 0 {
-                TEXT
-            } else {
-                BLUE
-            },
-            PANEL,
-        );
+            &mut tools, Icon::Filter, "", 22.,
+            if self.workspace.filter == 0 { TEXT } else { BLUE }, PANEL,
+        ).on_hover_text("Filter actors");
         popup(&tools, filters, |ui| {
-            for (i, name) in ["All Actors", "Movable", "Static", "Visible", "Hidden"]
-                .iter()
-                .enumerate()
-            {
-                if ui
-                    .selectable_value(&mut self.workspace.filter, i, *name)
-                    .clicked()
-                {
+            for (filter, name) in ["All Items", "Movable", "Static", "Visible", "Hidden", "Favorites", "Pinned", "Volumes"].iter().enumerate() {
+                if ui.selectable_value(&mut self.workspace.filter, filter, *name).clicked() {
                     ui.memory_mut(|m| m.close_popup());
                 }
             }
         });
         search(&mut tools, &mut self.workspace.query, r.width() - 90.);
-        if icon_button(&mut tools, Icon::Eye, "Show all actors", TEXT) {
+        if icon_button(&mut tools, Icon::Eye, "Unhide all actors in the viewport", TEXT) {
             self.workspace.hidden.clear();
         }
         let opts = control(&mut tools, Icon::Settings, "", 22., MUTED, PANEL);
         popup(&tools, opts, |ui| {
             ui.checkbox(&mut self.workspace.tree_collapsed, "Collapse level");
-            if ui.button("Clear filters").clicked() {
+            if ui.button("Clear filters and search").clicked() {
                 self.workspace.filter = 0;
                 self.workspace.query.clear();
                 ui.memory_mut(|m| m.close_popup());
             }
+            if ui.add_enabled(
+                !self.workspace.actor_favorites.is_empty() || !self.workspace.actor_pins.is_empty(),
+                Button::new("Clear favorites and pins"),
+            ).clicked() {
+                self.workspace.clear_outliner_marks();
+                ui.memory_mut(|m| m.close_popup());
+            }
         });
-        let r = strip(ui, 20., FIELD);
-        glyph(
-            ui.painter(),
-            r.left_center() + vec2(11., 0.),
-            Icon::Eye,
-            MUTED,
-        );
-        glyph(
-            ui.painter(),
-            r.left_center() + vec2(32., 0.),
-            Icon::Pin,
-            MUTED,
-        );
-        label(
-            ui.painter(),
-            r.left_center() + vec2(52., 0.),
-            "Item Label",
-            11.5,
-            TEXT,
-        );
-        label(
-            ui.painter(),
-            r.right_center() - vec2(104., 0.),
-            "Type",
-            11.5,
-            TEXT,
-        );
+
+        let r = strip(ui, 21., FIELD);
+        let p = ui.painter();
+        for (x, icon, description) in [
+            (11., Icon::Eye, "Viewport visibility"),
+            (33., Icon::Favorite, "Favorite"),
+            (55., Icon::Pin, "Pin above the scene list"),
+        ] {
+            let center = r.left_center() + vec2(x, 0.);
+            glyph(p, center, icon, MUTED);
+            ui.interact(Rect::from_center_size(center, vec2(21., 20.)), ui.id().with(description), Sense::hover())
+                .on_hover_text(description);
+        }
+        let type_boundary = r.right() - 109.;
+        p.vline(type_boundary, r.y_range(), Stroke::new(1_f32, HOVER));
+        label(p, r.left_center() + vec2(74., 0.), "Item Label", 11.5, TEXT);
+        label(p, r.right_center() - vec2(104., 0.), "Type", 11.5, TEXT);
+
         let h = (ui.available_height() - 27.).max(22.);
-        let filter = self.workspace.query.trim().to_lowercase();
-        let mut count = 0;
-        let layered = self.workspace.layers;
+        let query = self.workspace.query.trim().to_lowercase();
+        let searching = !query.is_empty();
+        let filtered = self.workspace.filter != 0;
+        let indices: Vec<_> = self.doc.scene.objects.iter().enumerate()
+            .filter(|(i, actor)| {
+                let hidden = self.workspace.hidden.contains(i);
+                let filter_match = match self.workspace.filter {
+                    1 => actor.dynamic,
+                    2 => !actor.dynamic,
+                    3 => !hidden,
+                    4 => hidden,
+                    5 => self.workspace.actor_favorites.contains(i),
+                    6 => self.workspace.actor_pins.contains(i),
+                    7 => actor.volume.is_some(),
+                    _ => true,
+                };
+                filter_match && matches_outliner(&query, &actor.name, actor_kind(actor))
+            }).map(|(i, _)| i).collect();
         let remaining = ui.available_width();
         ui.allocate_ui_with_layout(vec2(remaining, h), Layout::top_down(Align::Min), |ui| {
             ui.set_min_height(h);
             ui.painter().rect_filled(ui.max_rect(), 0, STRIP);
-            ScrollArea::vertical()
-                .id_salt("actor-rows")
-                .auto_shrink([false, false])
-                .max_height(h)
-                .show(ui, |ui| {
-                    let r = strip(ui, 19., Color32::from_rgb(41, 47, 54));
-                    let center = r.left_center();
-                    let collapsed = self.workspace.tree_collapsed;
-                    glyph(
-                        ui.painter(),
-                        center + vec2(52., 0.),
-                        if collapsed { Icon::Arrow } else { Icon::Down },
-                        MUTED,
-                    );
-                    glyph(ui.painter(), center + vec2(70., 0.), Icon::World, MUTED);
-                    label(
-                        &ui.painter_at(Rect::from_min_max(r.min, r.max - vec2(107., 0.))),
-                        center + vec2(81., 0.),
-                        &format!("{} (Editor)", self.doc.scene.name),
-                        11.5,
-                        TEXT,
-                    );
-                    label(
-                        ui.painter(),
-                        r.right_center() - vec2(104., 0.),
-                        "World",
-                        11.5,
-                        MUTED,
-                    );
-                    if ui
-                        .interact(r, ui.id().with("level"), Sense::click())
-                        .clicked()
-                    {
-                        self.workspace.tree_collapsed = !collapsed;
-                    }
-                    if collapsed {
-                        return;
-                    }
-                    if !layered && self.workspace.filter == 0 {
-                        self.environment_tree(ui, q, &filter);
-                    }
-                    for level in 0..if layered { 2 } else { 1 } {
-                        if layered {
-                            let r = strip(ui, 20., PANEL);
-                            glyph(
-                                ui.painter(),
-                                r.left_center() + vec2(72., 0.),
-                                Icon::Folder,
-                                GOLD,
-                            );
-                            label(
-                                ui.painter(),
-                                r.left_center() + vec2(86., 0.),
-                                if level == 0 { "Movable" } else { "Static" },
-                                12.,
-                                TEXT,
-                            );
-                        }
-                        for (i, o) in self.doc.scene.objects.iter().enumerate() {
-                            let hidden = self.workspace.hidden.contains(&i);
-                            if layered && o.dynamic != (level == 0) {
-                                continue;
-                            }
-                            if !match self.workspace.filter {
-                                1 => o.dynamic,
-                                2 => !o.dynamic,
-                                3 => !hidden,
-                                4 => hidden,
-                                _ => true,
-                            } {
-                                continue;
-                            }
-                            if !o.name.to_lowercase().contains(&filter) {
-                                continue;
-                            }
-                            count += 1;
-                            let selected = self.doc.selected == Some(i);
-                            let (r, res) = ui.allocate_exact_size(
-                                vec2(ui.available_width(), 19.),
-                                Sense::click(),
-                            );
-                            let bg = if selected {
-                                SELECT
-                            } else if res.hovered() {
-                                HOVER
-                            } else if count % 2 == 0 {
-                                Color32::from_gray(28)
-                            } else {
-                                Color32::from_gray(32)
-                            };
-                            ui.painter().rect_filled(r, 0, bg);
-                            let c = r.left_center();
-                            let clr = if hidden {
-                                MUTED.gamma_multiply(0.6)
-                            } else {
-                                TEXT
-                            };
-                            if res.hovered() || hidden || selected {
-                                glyph(
-                                    ui.painter(),
-                                    c + vec2(11., 0.),
-                                    if hidden { Icon::Hidden } else { Icon::Eye },
-                                    clr,
-                                );
-                            }
-                            let offset = if layered { 92. } else { 71. };
-                            glyph(
-                                ui.painter(),
-                                c + vec2(offset, 0.),
-                                if o.shape == Primitive::Box {
-                                    Icon::Box
-                                } else {
-                                    Icon::Sphere
-                                },
-                                clr,
-                            );
-                            label(
-                                &ui.painter_at(Rect::from_min_max(r.min, r.max - vec2(108., 0.))),
-                                c + vec2(offset + 12., 0.),
-                                &o.name,
-                                11.8,
-                                clr,
-                            );
-                            label(
-                                ui.painter(),
-                                r.right_center() - vec2(104., 0.),
-                                if let Some(kind) = o.volume {
-                                    kind.label()
-                                } else if o.dynamic {
-                                    "RigidBodyActor"
-                                } else {
-                                    "StaticMeshActor"
-                                },
-                                11.,
-                                MUTED,
-                            );
-                            if res.clicked() {
-                                if res
-                                    .interact_pointer_pos()
-                                    .is_some_and(|pos| pos.x < c.x + 24.)
-                                {
-                                    if hidden {
-                                        self.workspace.hidden.remove(&i);
-                                    } else {
-                                        self.workspace.hidden.insert(i);
-                                    }
-                                } else {
-                                    self.doc.selected = Some(i);
-                                    self.workspace.world = false;
-                                    self.workspace.show_details = true;
-                                }
-                            }
-                            if res.double_clicked() {
-                                self.doc.selected = Some(i);
-                                *q = Some(Action::Focus);
-                            }
-                            if res.secondary_clicked() {
-                                self.doc.selected = Some(i);
-                            }
-                            res.context_menu(|ui| {
-                                item(ui, q, "Focus", Action::Focus, true);
-                                item(
-                                    ui,
-                                    q,
-                                    "Duplicate",
-                                    Action::Duplicate,
-                                    self.sim.is_none() && self.doc.scene.objects.len() < LIMIT,
-                                );
-                                item(ui, q, "Delete", Action::Delete, self.sim.is_none());
-                            });
+            ScrollArea::vertical().id_salt("actor-rows").auto_shrink([false, false]).max_height(h).show(ui, |ui| {
+                let r = strip(ui, 20., Color32::from_rgb(41, 47, 54));
+                let collapsed = self.workspace.tree_collapsed && !searching && !filtered;
+                let center = r.left_center();
+                glyph(ui.painter(), center + vec2(73., 0.),
+                    if collapsed { Icon::Arrow } else { Icon::Down }, MUTED);
+                glyph(ui.painter(), center + vec2(87., 0.), Icon::World, MUTED);
+                let running = if self.sim.is_some() { "Play" } else { "Editor" };
+                label(&ui.painter_at(Rect::from_min_max(r.min,r.max-vec2(109.,0.))),
+                    center + vec2(100., 0.), &format!("{} ({running})", self.doc.scene.name), 11.5, TEXT);
+                label(ui.painter(), r.right_center() - vec2(104., 0.), "World", 11.5, MUTED);
+                if ui.interact(r, ui.id().with("level"), Sense::click()).clicked() && !searching && !filtered {
+                    self.workspace.tree_collapsed = !collapsed;
+                }
+                if collapsed { return; }
+
+                let pinned: Vec<_> = indices.iter().copied().filter(|i| self.workspace.actor_pins.contains(i)).collect();
+                if !pinned.is_empty() && folder_row(ui, "Pinned", "Folder", Icon::Folder, 1, true, searching || filtered) {
+                    for &i in &pinned { self.actor_outliner_row(ui, q, i, 2); }
+                }
+                if !self.workspace.layers && !filtered { self.environment_tree(ui, q, &query); }
+                if self.workspace.layers {
+                    for (dynamic, name) in [(true, "Movable"), (false, "Static")] {
+                        let rows: Vec<_> = indices.iter().copied().filter(|i| {
+                            !pinned.contains(i) && self.doc.scene.objects[*i].dynamic == dynamic
+                        }).collect();
+                        if !rows.is_empty() && folder_row(ui, name, "Folder", Icon::Folder, 1, true, searching || filtered) {
+                            for i in rows { self.actor_outliner_row(ui, q, i, 2); }
                         }
                     }
-                });
+                } else {
+                    for i in indices.iter().copied().filter(|i| !pinned.contains(i)) {
+                        self.actor_outliner_row(ui, q, i, 1);
+                    }
+                }
+                if indices.is_empty() && filtered {
+                    ui.weak("No actors match these filters.");
+                }
+            });
         });
         let r = strip(ui, 27., FIELD);
         let total = self.doc.scene.objects.len();
-        let msg = if count != total && !self.workspace.tree_collapsed {
-            format!("{count} of {total} actors")
+        let active = self.sim.as_ref().map(|sim| (0..total).filter(|&i| !sim.is_destroyed(i)).count());
+        let selected = self.doc.selected.is_some() as usize;
+        let msg = if let Some(active) = active {
+            format!("{total} actors ({active} active, {selected} selected)")
+        } else if indices.len() != total {
+            format!("{} of {total} actors ({selected} selected)", indices.len())
         } else {
-            format!("{total} actors")
+            format!("{total} actors ({selected} selected)")
         };
-        label(
-            ui.painter(),
-            r.left_center() + vec2(10., 0.),
-            &format!("{msg} ({} selected)", self.doc.selected.is_some() as usize),
-            11.5,
-            TEXT,
-        );
+        label(ui.painter(), r.left_center() + vec2(10., 0.), &msg, 11.5, TEXT);
+    }
+
+    fn actor_outliner_row(&mut self, ui: &mut Ui, q: &mut Option<Action>, i: usize, depth: u32) {
+        let hidden = self.workspace.hidden.contains(&i);
+        let favored = self.workspace.actor_favorites.contains(&i);
+        let pinned = self.workspace.actor_pins.contains(&i);
+        let selected = self.doc.selected == Some(i);
+        let actor = &self.doc.scene.objects[i];
+        let kind = actor_kind(actor);
+        let name = &actor.name;
+        let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), 20.), Sense::click());
+        let bg = if selected { SELECT } else if res.hovered() { HOVER } else if i % 2 == 0 {
+            Color32::from_gray(28)
+        } else { Color32::from_gray(32) };
+        ui.painter().rect_filled(r, 0, bg);
+        let c = r.left_center();
+        let clr = if hidden || self.sim.as_ref().is_some_and(|sim| sim.is_destroyed(i)) {
+            MUTED.gamma_multiply(0.65)
+        } else { TEXT };
+        for (x, icon, active, on) in [
+            (11., if hidden { Icon::Hidden } else { Icon::Eye }, hidden || selected, clr),
+            (33., Icon::Favorite, favored, GOLD),
+            (55., Icon::Pin, pinned, BLUE),
+        ] {
+            if res.hovered() || active {
+                glyph(ui.painter(), c + vec2(x, 0.), icon, if active { on } else { MUTED });
+            }
+        }
+        let offset = 72. + depth as f32 * 15.;
+        let icon = if actor.volume.is_some() { Icon::Grid } else if actor.blueprint.is_some() {
+            Icon::Graph
+        } else if actor.shape == Primitive::Box { Icon::Box } else { Icon::Sphere };
+        glyph(ui.painter(), c + vec2(offset, 0.), icon, clr);
+        label(&ui.painter_at(Rect::from_min_max(r.min, r.max - vec2(109., 0.))),
+            c + vec2(offset + 14., 0.), name, 11.8, clr);
+        label(&ui.painter_at(Rect::from_min_max(pos2(r.right() - 108., r.top()), r.max)),
+            r.right_center() - vec2(104., 0.), kind, 11., MUTED);
+        let col = actor_column(res.interact_pointer_pos().map(|p| p.x - r.left()));
+        if res.clicked() {
+            let marks = match col {
+                ActorColumn::Visibility => Some(&mut self.workspace.hidden),
+                ActorColumn::Favorite => Some(&mut self.workspace.actor_favorites),
+                ActorColumn::Pin => Some(&mut self.workspace.actor_pins),
+                ActorColumn::Label => None,
+            };
+            if let Some(marks) = marks {
+                if !marks.remove(&i) { marks.insert(i); }
+            } else {
+                self.doc.selected = Some(i);
+                self.workspace.world = false;
+                self.workspace.post_tab = false;
+                self.workspace.show_details = true;
+            }
+        }
+        if res.double_clicked() && col == ActorColumn::Label {
+            self.doc.selected = Some(i);
+            *q = Some(Action::Focus);
+        }
+        if res.secondary_clicked() { self.doc.selected = Some(i); }
+        res.context_menu(|ui| {
+            item(ui, q, "Focus Actor", Action::Focus, true);
+            for (label, marks) in [
+                (if favored { "Remove Favorite" } else { "Add Favorite" }, &mut self.workspace.actor_favorites),
+                (if pinned { "Unpin Actor" } else { "Pin Actor" }, &mut self.workspace.actor_pins),
+            ] {
+                if ui.button(label).clicked() {
+                    if !marks.remove(&i) { marks.insert(i); }
+                    ui.close_menu();
+                }
+            }
+            item(ui, q, "Duplicate", Action::Duplicate,
+                self.sim.is_none() && self.doc.scene.objects.len() < LIMIT);
+            item(ui, q, "Delete", Action::Delete, self.sim.is_none());
+        });
     }
 
     fn environment_tree(&mut self, ui: &mut Ui, q: &mut Option<Action>, filter: &str) {
-        let Some(land) = &self.doc.scene.landscape else {
-            return;
-        };
-        let group_matches = |names: &[&str]| {
-            filter.is_empty()
-                || names
-                    .iter()
-                    .any(|n| n.to_ascii_lowercase().contains(filter))
-        };
+        let searching = !filter.is_empty();
         let mut frame = None;
-        if let Some(distance) = land.hlod_distance {
-            if group_matches(&["HLOD", "Terrain Proxies", "Proxy Tile"])
-                && folder_row(ui, "HLOD", 1, true)
-            {
-                if folder_row(ui, "Terrain Proxies", 2, false) {
-                    for z in 0..land.tile_count() {
-                        for x in 0..land.tile_count() {
+        if let Some(land) = &self.doc.scene.landscape {
+            if let Some(distance) = land.hlod_distance {
+                let group = matches_outliner(filter, "HLOD Foliage Proxies", "Folder");
+                let tile_match = |x, z| matches_outliner(filter, &format!("Tile {x},{z}"), "Foliage LOD");
+                let side = land.tile_count();
+                let any_tile = (0..side).any(|z| (0..side).any(|x| tile_match(x,z)));
+                if (group || any_tile)
+                    && folder_row(ui, "HLOD", "Folder", Icon::Folder, 1, true, searching)
+                    && folder_row(ui, "Foliage Proxies", "Folder", Icon::Folder, 2, false, searching)
+                {
+                    for z in 0..side {
+                        for x in 0..side {
+                            if !group && !tile_match(x,z) { continue; }
                             let center = land.tile_center(x, z);
                             let eye = self.camera.eye();
-                            let tier = if glam::Vec2::new(eye.x - center.x, eye.z - center.z)
-                                .length()
-                                > distance
-                            {
-                                "Proxy"
-                            } else {
-                                "Detail"
-                            };
-                            if environment_row(
-                                ui,
-                                &format!("Tile {x},{z}"),
-                                tier,
-                                Icon::Grid,
-                                3,
-                                None,
-                            )
-                            .clicked()
+                            let far = glam::Vec2::new(eye.x-center.x,eye.z-center.z).length() > distance;
+                            let tier = if far { "Foliage Proxy" } else { "Foliage Detail" };
+                            if environment_row(ui, &format!("Tile {x},{z}"), tier, Icon::Grid, 3, None)
+                                .on_hover_text("Frame this tile. Only foliage detail changes with distance; the terrain surface is shared.").clicked()
                             {
                                 frame = Some(center);
                             }
@@ -901,29 +838,21 @@ impl Editor {
                 }
             }
         }
+
         let lights = [
-            ("Directional Light", "Environment", Icon::Sun),
+            ("Directional Light", "Sun Settings", Icon::Sun),
+            ("Height Haze", "Haze Settings", Icon::Layers),
             ("Sky Atmosphere", "Procedural Sky", Icon::Globe),
-            ("Sky Fill", "Environment", Icon::Sun),
-            ("Height Haze", "Depth Haze", Icon::Layers),
-            ("Procedural Clouds", "Sky Shading", Icon::World),
+            ("Sky Fill", "Ambient Light", Icon::Sun),
+            ("Procedural Clouds", "Sky Settings", Icon::World),
         ];
-        if group_matches(&[
-            "Lighting",
-            "Directional Light",
-            "Sky Atmosphere",
-            "Sky Fill",
-            "Height Haze",
-            "Procedural Clouds",
-        ]) && folder_row(ui, "Lighting", 1, true)
+        let group = matches_outliner(filter, "Lighting", "Folder");
+        if (group || lights.iter().any(|(name, kind, _)| matches_outliner(filter, name, kind)))
+            && folder_row(ui, "Lighting", "Folder", Icon::Folder, 1, true, searching)
         {
             for (name, kind, icon) in lights {
-                if (filter.is_empty()
-                    || "lighting".contains(filter)
-                    || name.to_ascii_lowercase().contains(filter))
-                    && environment_row(ui, name, kind, icon, 2, None)
-                        .on_hover_text("Open environment settings")
-                        .clicked()
+                if (group || matches_outliner(filter, name, kind))
+                    && environment_row(ui, name, kind, icon, 2, None).on_hover_text("Open environment settings").clicked()
                 {
                     self.workspace.post_tab = false;
                     self.workspace.world = true;
@@ -931,41 +860,30 @@ impl Editor {
                 }
             }
         }
-        if group_matches(&["Landscape", "Manage Landscape", "Terrain Component"])
-            && folder_row(ui, "Landscape", 1, false)
-        {
-            if environment_row(
-                ui,
-                "Manage Landscape",
-                "Terrain Settings",
-                Icon::Settings,
-                2,
-                None,
-            )
-            .clicked()
+        if let Some(land) = &self.doc.scene.landscape {
+            let group = matches_outliner(filter, "Landscape", "Landscape");
+            let manage = matches_outliner(filter, "Manage Landscape", "Terrain Settings");
+            let tile_match = |x,z| matches_outliner(filter, &format!("Component {x},{z}"), "Landscape Tile");
+            let side = land.tile_count();
+            let any_tile = (0..side).any(|z| (0..side).any(|x| tile_match(x,z)));
+            if (group || manage || any_tile)
+                && folder_row(ui, "Landscape", "Landscape", Icon::World, 1, false, searching)
             {
-                *q = Some(Action::SelectWorkspace(2));
-            }
-            for z in 0..land.tile_count() {
-                for x in 0..land.tile_count() {
-                    if environment_row(
-                        ui,
-                        &format!("Component {x},{z}"),
-                        "Landscape Tile",
-                        Icon::World,
-                        2,
-                        None,
-                    )
-                    .clicked()
-                    {
-                        frame = Some(land.tile_center(x, z));
+                if (group || manage) && environment_row(ui, "Manage Landscape", "Terrain Settings", Icon::Settings, 2, None).clicked() {
+                    *q = Some(Action::SelectWorkspace(2));
+                }
+                for z in 0..side {
+                    for x in 0..side {
+                        if (group || tile_match(x,z)) && environment_row(ui, &format!("Component {x},{z}"),
+                            "Landscape Tile", Icon::World, 2, None).clicked()
+                        {
+                            frame = Some(land.tile_center(x,z));
+                        }
                     }
                 }
             }
         }
-        if let Some(point) = frame {
-            self.focus_terrain_chunk(point);
-        }
+        if let Some(point) = frame { self.focus_terrain_chunk(point); }
     }
 
     fn post_processing(&mut self, ui: &mut Ui, edit: bool) {
@@ -1329,5 +1247,35 @@ impl Editor {
                     properties(ui, o, &query, self.workspace.category)
                 });
             });
+    }
+}
+
+#[cfg(test)]
+mod outliner_tests {
+    use super::*;
+    #[test]
+    fn marks_follow_surviving_actor_indices_after_delete() {
+        let mut ws = Workspace::default();
+        ws.actor_pins.extend([0, 2, 4]);
+        ws.actor_favorites.extend([1, 2, 3]);
+        ws.hidden.extend([2, 4]);
+        ws.object_removed(2);
+        assert_eq!(ws.actor_pins, [0, 3].into_iter().collect());
+        assert_eq!(ws.actor_favorites, [1, 2].into_iter().collect());
+        assert_eq!(ws.hidden, [3].into_iter().collect());
+        ws.reset_scene();
+        assert!(ws.actor_pins.is_empty() && ws.actor_favorites.is_empty() && ws.hidden.is_empty());
+    }
+
+    #[test]
+    fn search_combines_label_and_type_and_column_clicks_are_disjoint() {
+        assert!(matches_outliner("player mesh", "Player Start Marker", "Static Mesh"));
+        assert!(matches_outliner("1,2 tile", "Component 1,2", "Landscape Tile"));
+        assert!(!matches_outliner("player audio", "Player Start Marker", "Static Mesh"));
+        for (x, col) in [(11., ActorColumn::Visibility), (33., ActorColumn::Favorite),
+            (55., ActorColumn::Pin), (99., ActorColumn::Label)] {
+            assert_eq!(actor_column(Some(x)), col);
+        }
+        assert_eq!(actor_column(None), ActorColumn::Label);
     }
 }

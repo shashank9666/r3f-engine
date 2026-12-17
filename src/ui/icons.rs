@@ -53,6 +53,7 @@ pub(super) enum Icon {
     Tree,
     Focus,
     Pin,
+    Favorite,
 }
 
 pub(super) fn glyph(p: &Painter, c: Pos2, icon: Icon, col: Color32) {
@@ -313,6 +314,14 @@ pub(super) fn glyph(p: &Painter, c: Pos2, icon: Icon, col: Color32) {
             line(2., 0., 7., 0.);
             line(0., -7., 0., -2.);
             line(0., 2., 0., 7.);
+        }
+        Favorite => {
+            let points = (0..10).map(|i| {
+                let angle = i as f32 * std::f32::consts::PI / 5. - std::f32::consts::FRAC_PI_2;
+                let radius = if i % 2 == 0 { 6. } else { 2.7 };
+                at(angle.cos() * radius, angle.sin() * radius)
+            }).collect::<Vec<_>>();
+            p.add(Shape::closed_line(points, s));
         }
         Pin => {
             rect(-3., -6., 6., 6., col);

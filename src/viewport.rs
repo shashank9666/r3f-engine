@@ -29,6 +29,18 @@ fn lens_source(ndc: glam::Vec2, amount: f32) -> glam::Vec2 {
     ndc * ((1. + k * ndc.length_squared()) / (1. + 2. * k.max(0.)))
 }
 
+// The scene underneath each stylized pixel is sampled at the center of the
+// same framebuffer block as the fullscreen pass. Guides stay unpixelated.
+fn pick_source(ndc: glam::Vec2, pixels: glam::Vec2, pixelation: f32, distortion: f32) -> glam::Vec2 {
+    if pixelation <= 1. {
+        return lens_source(ndc, distortion);
+    }
+    let block = pixelation.round().max(2.);
+    let p = (ndc * 0.5 + 0.5) * pixels;
+    let p = ((p / block).floor() + 0.5) * block / pixels;
+    lens_source(p * 2. - 1., distortion).clamp(glam::Vec2::splat(-1.), glam::Vec2::ONE)
+}
+
 // Invert the compositor's monotonic radial mapping for guide/gizmo projection.
 fn lens_output(ndc: glam::Vec2, amount: f32) -> glam::Vec2 {
     let k = 0.09 * amount;
@@ -158,14 +170,17 @@ impl Editor {
             (lighting.post, None)
         };
         lighting.post = post;
-        let distortion = if self.shading == crate::render::Shading::Lit
+        let render_lens = self.shading == crate::render::Shading::Lit
             && self.workspace.show_post
-            && post.enabled
-        {
-            post.lens_distortion
-        } else {
-            0.
-        };
+            && post.enabled;
+        let distortion = if render_lens { post.lens_distortion } else { 0. };
+        let pixelation = if render_lens { post.pixelation } else { 0. };
+        let scale = ui.ctx().pixels_per_point();
+        let pixels = glam::vec2(
+            (rect.right() * scale).round() - (rect.left() * scale).round(),
+            (rect.bottom() * scale).round() - (rect.top() * scale).round(),
+        ).max(glam::Vec2::ONE);
+        let source = |point: glam::Vec2| pick_source(point, pixels, pixelation, distortion);
         let pointer = res.interact_pointer_pos().or_else(|| res.hover_pos());
         let brushing = !game_view
             && self.brush != Brush::Off
@@ -180,7 +195,7 @@ impl Editor {
                 .and_then(|point| {
                     let delta = (point - rect.center()) / rect.size();
                     let (origin, ray) = self.camera.ray(
-                        lens_source(glam::vec2(delta.x * 2., -2. * delta.y), distortion),
+                        source(glam::vec2(delta.x * 2., -2. * delta.y)),
                         aspect,
                     );
                     self.doc.scene.landscape.as_ref()?.ray_hit(origin, ray)
@@ -315,7 +330,7 @@ impl Editor {
             if let Some(point) = pointer {
                 let uv = (point - rect.center()) / rect.size();
                 let (origin, ray) = view_camera.ray(
-                    lens_source(glam::vec2(uv.x * 2., -uv.y * 2.), distortion),
+                    source(glam::vec2(uv.x * 2., -uv.y * 2.)),
                     aspect,
                 );
                 if fracture_active {
@@ -741,6 +756,18 @@ mod tests {
         assert_eq!(h.drag(vec2(-30., 0.), Some(0.25)), -0.25);
         assert!((h.drag(vec2(0., 0.), None) + 0.15).abs() < 1e-6);
     }
+    #[test]
+    fn picker_maps_pixelated_blocks_before_lens_distortion() {
+        let size = glam::vec2(1920., 1080.);
+        let from_px = |p: glam::Vec2| p / size * 2. - 1.;
+        let a = from_px(glam::vec2(103., 202.));
+        let b = from_px(glam::vec2(108., 206.));
+        let expected = lens_source(from_px(glam::vec2(105., 205.)), 0.35);
+        assert!(pick_source(a, size, 10., 0.35).abs_diff_eq(expected, 0.000001));
+        assert!(pick_source(b, size, 10., 0.35).abs_diff_eq(expected, 0.000001));
+        assert_eq!(pick_source(a, size, 1., 0.35), lens_source(a, 0.35));
+    }
+
     #[test]
     fn lens_warp_and_picker_round_trip_at_viewport_edges() {
         for strength in [-1., -0.5, 0., 0.5, 1.] {

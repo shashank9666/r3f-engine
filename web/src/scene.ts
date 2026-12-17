@@ -122,6 +122,18 @@ const postSettings = z.strictObject({
       lens_distortion: z.number().min(-1).max(1).optional(),
       fxaa: z.boolean().optional(),
       vignette_softness: z.number().min(0.01).max(1).optional(),
+      hue_shift_deg: z.number().min(-180).max(180).optional(),
+      brightness: z.number().min(-1).max(1).optional(),
+      grayscale: fraction.optional(),
+      sepia: fraction.optional(),
+      gamma: z.number().min(0.25).max(4).optional(),
+      color_depth: z.int().min(2).max(8).optional(),
+      pixelation: z.number().min(0).max(32).optional(),
+      scanlines: fraction.optional(),
+      dot_screen: fraction.optional(),
+      tilt_shift: fraction.optional(),
+      depth_debug: fraction.optional(),
+      depth_outline: fraction.optional(),
     });
 
 const volume = z.discriminatedUnion("kind",[

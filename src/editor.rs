@@ -674,6 +674,9 @@ impl Editor {
                 self.dope.selection.clear();
                 self.workspace.hidden.clear();
                 if let Some(prev) = self.undo.pop() {
+                    if self.doc.scene.objects.len() != prev.scene.objects.len() {
+                        self.workspace.clear_outliner_marks();
+                    }
                     self.redo.push(std::mem::replace(&mut self.doc, prev));
                     self.resync_pilot();
                 }
@@ -682,6 +685,9 @@ impl Editor {
                 self.dope.selection.clear();
                 self.workspace.hidden.clear();
                 if let Some(next) = self.redo.pop() {
+                    if self.doc.scene.objects.len() != next.scene.objects.len() {
+                        self.workspace.clear_outliner_marks();
+                    }
                     self.undo.push(std::mem::replace(&mut self.doc, next));
                     self.resync_pilot();
                 }
@@ -947,6 +953,31 @@ impl eframe::App for Editor {
                 }
                 if std::env::var_os("R3F_CAPTURE_MATERIAL").is_some() {
                     self.capture_material_fixture();
+                    self.saved = self.doc.scene.clone();
+                }
+                if let Ok(effect) = std::env::var("R3F_CAPTURE_POST_CATALOG") {
+                    match effect.as_str() {
+                        "panel" => self.workspace.capture_post_tab(),
+                        "grayscale" => self.doc.scene.lighting.post.grayscale = 1.,
+                        "sepia" => self.doc.scene.lighting.post.sepia = 0.85,
+                        "gamma" => self.doc.scene.lighting.post.gamma = 1.65,
+                        "brightness" => self.doc.scene.lighting.post.brightness = 0.17,
+                        "hue" => self.doc.scene.lighting.post.hue_shift_deg = 70.,
+                        "color_depth" => self.doc.scene.lighting.post.color_depth = 3,
+                        "pixelation" => self.doc.scene.lighting.post.pixelation = 12.,
+                        "scanlines" => self.doc.scene.lighting.post.scanlines = 0.70,
+                        "dot_screen" => self.doc.scene.lighting.post.dot_screen = 0.65,
+                        "tilt_shift" => self.doc.scene.lighting.post.tilt_shift = 0.9,
+                        "depth_debug" => self.doc.scene.lighting.post.depth_debug = 1.,
+                        "depth_outline" => self.doc.scene.lighting.post.depth_outline = 1.,
+                        "bypass" => {
+                            self.doc.scene.lighting.post.sepia = 1.;
+                            self.doc.scene.lighting.post.pixelation = 18.;
+                            self.doc.scene.lighting.post.gamma = 1.7;
+                            self.workspace.show_post = false;
+                        }
+                        _ => {}
+                    }
                     self.saved = self.doc.scene.clone();
                 }
                 if std::env::var_os("R3F_CAPTURE_POST_PANEL").is_some() {

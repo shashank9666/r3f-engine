@@ -1,16 +1,29 @@
-# Native and React Three post-processing controls
+# Post processing in R3F Engine
 
-Start in Lit view, and open **Window → Post Processing**. Each effect is saved with the level. **Preview in viewport** compares on/off without modifying the file, and exposure/tone mapping stay active. If no image effect needs an offscreen frame, the desktop uses the legacy direct path.
+Open **Window > Post Processing** in Lit view. Use search to find a working control, reset settings individually, or bypass all effects with **Preview in viewport** without changing the saved level. **Exposure / Tone Mapping** opens the scene's display controls. For a local grade, place a **Post Process Volume** and edit its effects under Details. The native perspective camera uses those settings only while inside the volume.
 
-| Group | Native controls | What they actually do |
-| --- | --- | --- |
-| Lighting & Glow | Bloom intensity (0–2), threshold (0–4), ambient occlusion (0–1) | HDR bright-pass glow before tone mapping; threshold is exposed-linear. Short-range depth-based contact occlusion (perspective only), not indirect light. |
-| Camera & Focus | Depth of field (0–1), focus distance (0.1–500 m), focus range (0.1–60 m), camera motion blur (0–1) | Manual depth blur rejects depth discontinuities; start with focus on the subject distance. Camera-only reprojection from the prior viewport view; no independently moving-object, sky, or deformation blur. Both depth effects are perspective-only. |
-| Color Grade | Saturation, contrast, vignette intensity, radius, softness | Display-space grade. Quick link to scene exposure and tone mapping. |
-| Lens & Finishing | Grain, chromatic aberration, sharpening, signed radial lens distortion, FXAA | Grain is a stable spatial pattern; chromatic aberration shifts color channels toward screen edges. Sharpen is a local filter; FXAA is a native luma-edge filter, not temporal AA. Distortion also remaps native mouse picking and transform handles. |
+## Reference and compatibility
 
-For a quick bloom test, try **0.35 intensity**, **0.8 threshold** on a well-lit scene. A setting of zero intensity disables that effect. Lens controls alter the viewport image but not saved camera lens parameters.
+The [pmndrs effect reference](https://pmndrs.github.io/postprocessing/public/docs/identifiers.html) is a catalog for a Three.js/WebGL library. The native Windows EXE has a separate OpenGL renderer and does not load npm effects. Matching names describe comparable controls, not pixel-identical rendering or the same underlying shaders. Asset-dependent effects need a real asset/selection workflow, not just a toggle.
 
-The optional web viewer uses the installed [React Three Postprocessing library](https://react-postprocessing.docs.pmnd.rs/) for Bloom, DepthOfField, SSAO, Noise, ChromaticAberration, Sharpness, LensDistortion, FXAA, HueSaturation, BrightnessContrast, and ToneMapping. It uses a custom composer vignette for the native radius/softness controls. WebGL HDR-dependent effects are gated on support; appearance need not be pixel-identical to native. No browser motion vectors are supplied.
+| Effect group | Native behavior |
+| --- | --- |
+| Lighting and glow | HDR bloom with exposed-linear threshold. Ambient occlusion is a short-range, depth-based contact effect rather than an indirect-light solution. |
+| Camera and focus | Depth of field and adjustable focus distance/range, camera-only reprojection blur, and screen-space tilt shift. Native DoF has one implementation rather than separate Bokeh and Realistic Bokeh classes. |
+| Grade | Saturation, hue shift, brightness, contrast, grayscale, sepia, gamma, exposure and tone mapping. Color Depth sets bits per channel; 8 leaves the display output unquantized. |
+| Stylization | Pixelation uses screen pixels per block. Scanlines and dot screen have separate intensity controls. |
+| Lens and detail | Vignette, grain, chromatic aberration, radial lens distortion, sharpening, and FXAA. |
+| Depth diagnostics | Depth Preview displays the scene depth buffer. Depth Outline draws depth edges; this is not selection-based outlining. |
 
-Still open: local post-process volumes, LUT assets, lens flares and god rays, auto exposure, temporal AA/SMAA, true velocity-buffer blur, physically calibrated bokeh, and the library's additional selection, mask, debug and stylization effects. There are no placeholders for these controls. See the upstream [effect reference](https://pmndrs.github.io/postprocessing/public/docs/identifiers.html) for the broader catalog.
+Bypass and neutral defaults preserve the old render path. Depth options depend on actual depth data. Native effect controls are shared by level and volume settings and use the same saved ranges.
+
+## Browser preview
+
+The browser uses [React Three Postprocessing](https://react-postprocessing.docs.pmnd.rs/) and pmndrs effects where available. It reads the shared effect values from a level JSON. The browser also has session-only controls for ASCII, Screen Grid, Glitch, SMAA, simple/realistic bokeh, actor outlines, and a Shock Wave preview. Import a local `.cube` file for a 3D LUT where the preview supports it. These browser extras are not written into native scene settings.
+
+| Catalog item | Status |
+| --- | --- |
+| ASCII, Glitch, Screen Grid, SMAA, Shock Wave, additional Bokeh modes, selection Outline, 3D LUT | Browser preview only. |
+| Vignette, Tone Mapping, Brightness/Contrast, Hue/Saturation, FXAA, Bloom, DoF, SSAO, Noise, Chromatic Aberration, Lens Distortion, Color Average, Sepia, Gamma, Color Depth, Pixelation, Scanline, Dot Screen, Tilt Shift, Depth | Browser and native controls; algorithms and option ranges can differ. |
+| God Rays, Selective Bloom, Texture overlays, 1D LUTs | Not implemented in this build. |
+| Native lens flares, temporal AA, auto exposure, per-object motion vectors | Not implemented in this build. |

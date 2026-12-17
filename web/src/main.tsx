@@ -2,40 +2,15 @@ import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Canvas, useThree } from "@react-three/fiber";
 import { Physics, RigidBody, BallCollider, CuboidCollider, ConvexHullCollider } from "@react-three/rapier";
-import { BufferGeometry, Float32BufferAttribute, Color, MathUtils, PerspectiveCamera, Vector3 } from "three";
-import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import { ScenePostEffects } from "./PostEffects";
+import { BufferGeometry, Float32BufferAttribute, Color, MathUtils, Vector3 } from "three";
+import { DreiViewport } from "./DreiViewport";
+import { ScenePostEffects, defaultBrowserEffects, type BrowserEffects } from "./PostEffects";
+import { Select, Selection } from "@react-three/postprocessing";
+import { LUTCubeLoader, type LookupTexture } from "postprocessing";
+import { PostPanel, type PostOverrides } from "./PostPanel";
 import example from "../../scenes/drop-yard.json";
 import { materialSurface, schema, type SceneObject, type Scene } from "./scene";
 import "./style.css";
-
-function Camera({ reset, shot }: { reset: number; shot: Scene["shot_camera"] }) {
-  const { camera, gl, size } = useThree();
-  useEffect(() => {
-    const orbit = new OrbitControls(camera, gl.domElement);
-    orbit.target.set(0, 1.12, 0);
-    camera.position.set(9.6, 10.22, 15.66);
-    if (shot) {
-      orbit.target.fromArray(shot.focus);
-      camera.position.copy(orbit.target).add(new Vector3(
-        Math.sin(shot.yaw) * Math.cos(shot.pitch),
-        Math.sin(shot.pitch),
-        Math.cos(shot.yaw) * Math.cos(shot.pitch),
-      ).multiplyScalar(shot.radius));
-    }
-    orbit.minDistance = 0.4;
-    orbit.maxDistance = 750;
-    orbit.update();
-    return () => orbit.dispose();
-  }, [camera, gl, reset, shot]);
-  useEffect(() => {
-    if (camera instanceof PerspectiveCamera) {
-      camera.fov = MathUtils.radToDeg(2 * Math.atan(0.505 / Math.min(1.30, size.width / size.height)));
-      camera.updateProjectionMatrix();
-    }
-  }, [camera, size]);
-  return null;
-}
 
 function StageLight({ settings }: { settings: Scene["lighting"] }) {
   const { gl } = useThree();
@@ -159,6 +134,37 @@ function Preview() {
   const [playing, play] = useState(false);
   const [error, showError] = useState("");
   const input = useRef<HTMLInputElement>(null);
+  const [openPost, setOpenPost] = useState(false);
+  const [overrides, setOverrides] = useState<PostOverrides>({});
+  const [browser, setBrowser] = useState<BrowserEffects>(defaultBrowserEffects);
+  const [outlined, setOutlined] = useState(-1);
+  const [pulse, setPulse] = useState(0);
+  const [lut, setLut] = useState<LookupTexture | null>(null);
+  const [lutName, setLutName] = useState("");
+  const lutRequest = useRef(0);
+  useEffect(() => () => { lut?.dispose(); }, [lut]);
+  const post = Object.keys(overrides).length ? { ...scene.lighting?.post, ...overrides } : scene.lighting?.post;
+  const previewLighting = post === scene.lighting?.post ? scene.lighting : { ...scene.lighting, post };
+
+  function resetPost() {
+    setOverrides({}); setBrowser(defaultBrowserEffects); setOutlined(-1); setPulse(0);
+    lutRequest.current++; setLut(null); setLutName("");
+  }
+
+  async function openLut(file: File) {
+    const request = ++lutRequest.current;
+    try {
+      if (file.size > 10 * 1024 * 1024) throw Error("Choose a LUT file no larger than 10 MiB.");
+      const source = await file.text();
+      const edge = Number(/^\s*LUT_3D_SIZE[ \t]+(\d+)[ \t]*(?:\r?$)/m.exec(source)?.[1]);
+      if (!Number.isInteger(edge) || edge < 2 || edge > 64) throw Error("Choose a 3D .cube LUT with 2–64 entries per axis.");
+      const lookup = new LUTCubeLoader().parse(source);
+      if (request !== lutRequest.current) { lookup.dispose(); return; }
+      setLut(lookup); setLutName(file.name); showError("");
+    } catch (e) {
+      if (request === lutRequest.current) showError(e instanceof Error ? e.message : "Invalid CUBE LUT.");
+    }
+  }
 
   function stop() {
     play(false);
@@ -174,6 +180,7 @@ function Preview() {
         throw Error(issue.path.join(".") + " · " + issue.message);
       }
       setScene(parsed.data);
+      resetPost();
       stop();
       home((n) => n + 1);
       showError("");
@@ -210,22 +217,33 @@ function Preview() {
           }} />
           <button onClick={() => input.current?.click()}>Open scene</button>
           <button onClick={() => home((n) => n + 1)}>Home</button>
+          <button onClick={() => setOpenPost(!openPost)} aria-expanded={openPost}>Post Effects</button>
           <button className="play" onClick={() => play(!playing)}>{playing ? "Pause" : "Play"}</button>
           <button onClick={stop}>Stop</button>
         </nav>
       </header>
       {error && <aside role="alert">{error} <button onClick={() => showError("")}>Dismiss</button></aside>}
       <section aria-label="3D viewport">
+        {openPost && <PostPanel scene={scene} post={post} setPost={patch => setOverrides(prev => ({...prev, ...patch}))}
+          browser={browser} setBrowser={setBrowser} outlined={outlined} setOutlined={setOutlined}
+          lutName={lutName} openLut={file => void openLut(file)} clearLut={() => { lutRequest.current++; setLut(null); setLutName(""); }}
+          wave={() => setPulse(n => n + 1)} reset={resetPost} />}
         <Canvas shadows dpr={[1, 1.5]} camera={{ near: 0.03, far: 3000 }}>
           <StageLight settings={scene.lighting} />
-          <Camera reset={camera} shot={scene.shot_camera} />
-          <gridHelper args={[100, 100, "#7590a6", "#647e98"]} position-y={-0.68} />
+          <DreiViewport reset={camera} shot={scene.shot_camera} />
+          <Selection enabled={browser.outline && post?.enabled !== false}>
           <Suspense fallback={null}>
             <Physics key={revision} paused={!playing} timeStep={1 / 60} gravity={[0, scene.gravity_y ?? -9.81, 0]}>
-              {scene.objects.map((o, index) => <Body object={o} key={index} />)}
+              {scene.objects.map((o, index) => <Select key={index} enabled={index === outlined}>
+                <Body object={o} />
+              </Select>)}
             </Physics>
           </Suspense>
-          <ScenePostEffects lighting={scene.lighting} />
+          <Suspense fallback={null}>
+            <ScenePostEffects lighting={previewLighting} displayTone={!!scene.lighting}
+              browser={browser} lut={lut} pulse={pulse} />
+          </Suspense>
+          </Selection>
         </Canvas>
       </section>
       <footer>

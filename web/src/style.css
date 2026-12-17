@@ -22,3 +22,13 @@ b { color: #56e0b9; }
   footer span:first-of-type { display: none; }
   footer { font-size: 11px; padding: 7px 10px; }
 }
+
+[aria-label="3D viewport"] { position: relative; }
+.post-panel { position: absolute; inset: 8px 8px auto auto; width: min(350px, calc(100% - 16px)); max-height: calc(100% - 16px); overflow: auto; z-index: 3; background: #181d26f5; border: 1px solid #3d4957; border-radius: 7px; padding: 10px; display: grid; gap: 7px; }
+.post-panel label { display: flex; align-items: center; gap: 6px; }
+.post-panel small { color: #a7b4c6; }
+.post-panel fieldset { padding: 6px 8px; min-width: 0; display: grid; gap: 5px; border: 1px solid #3d4957; border-radius: 5px; }
+.post-head { display: flex; align-items: center; justify-content: space-between; }
+.post-panel .post-slider { display: grid; grid-template-columns: 1fr 104px 28px; }
+.post-panel input[type=range] { width: 100%; }
+.post-panel input[type=file] { min-width: 0; max-width: 180px; }

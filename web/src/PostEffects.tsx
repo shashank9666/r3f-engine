@@ -1,7 +1,21 @@
 
 import { useThree } from "@react-three/fiber";
 import {
+  ASCII,
   Bloom,
+  ColorAverage,
+  ColorDepth,
+  Depth,
+  DotScreen,
+  Glitch,
+  Grid,
+  LUT,
+  Outline,
+  Pixelation,
+  Scanline,
+  Sepia,
+  SMAA,
+  TiltShift,
   BrightnessContrast,
   ChromaticAberration,
   DepthOfField,
@@ -16,8 +30,8 @@ import {
   ToneMapping,
 } from "@react-three/postprocessing";
 import { useEffect, useMemo } from "react";
-import { BlendFunction, Effect, ToneMappingMode } from "postprocessing";
-import { HalfFloatType, Uniform, UnsignedByteType } from "three";
+import { BokehEffect, BlendFunction, Effect, EffectAttribute, GammaCorrectionEffect, GlitchMode, RealisticBokehEffect, SMAAPreset, ShockWaveEffect, ToneMappingMode } from "postprocessing";
+import { HalfFloatType, Texture, Uniform, UnsignedByteType, Vector3 } from "three";
 import type { Scene } from "./scene";
 
 const vignetteShader =
@@ -49,9 +63,59 @@ function SceneVignette({ intensity, radius, softness }: { intensity: number; rad
   return <primitive object={effect} />;
 }
 
-export function ScenePostEffects({ lighting }: { lighting: Scene["lighting"] }) {
+export type BrowserEffects = {
+  ascii: boolean; grid: boolean; glitch: boolean; smaa: boolean;
+  bokeh: "off" | "simple" | "realistic"; outline: boolean;
+};
+export const defaultBrowserEffects: BrowserEffects = {
+  ascii: false, grid: false, glitch: false, smaa: false, bokeh: "off", outline: false,
+};
+
+function Gamma({ value }: { value: number }) {
+  const effect = useMemo(() => new GammaCorrectionEffect({ gamma: value }), [value]);
+  useEffect(() => () => effect.dispose(), [effect]);
+  return <primitive object={effect} />;
+}
+
+function AdditionalBokeh({ mode, focus }: { mode: BrowserEffects["bokeh"]; focus: number }) {
+  const effect = useMemo(() => mode === "simple"
+    ? new BokehEffect({ focus: 0.992, dof: 0.001, aperture: 0.03, maxBlur: 0.6 })
+    : new RealisticBokehEffect({ focus, focalLength: 50, fStop: 1.4, maxBlur: 0.8 }), [mode, focus]);
+  useEffect(() => () => effect.dispose(), [effect]);
+  return <primitive object={effect} />;
+}
+
+function Wave({ pulse }: { pulse: number }) {
+  const camera = useThree((state) => state.camera);
+  const effect = useMemo(() => new ShockWaveEffect(camera, new Vector3(0, 1.1, 0), {
+    speed: 1.25, maxRadius: 1.2, waveSize: 0.16, amplitude: 0.12,
+  }), [camera]);
+  useEffect(() => { if (pulse) effect.explode(); }, [pulse, effect]);
+  useEffect(() => () => effect.dispose(), [effect]);
+  return <primitive object={effect} />;
+}
+
+function DepthEdges({ opacity }: { opacity: number }) {
+  const effect = useMemo(() => new Effect("R3FDepthEdges", `
+    void mainImage(const in vec4 color, const in vec2 uv, const in float depth, out vec4 result) {
+      float d = max(abs(depth - readDepth(clamp(uv + vec2(texelSize.x, 0.0), 0.0, 1.0))),
+                    abs(depth - readDepth(clamp(uv + vec2(0.0, texelSize.y), 0.0, 1.0))));
+      float edge = smoothstep(0.00018, 0.0016, d);
+      result = vec4(color.rgb * (1.0 - edge * 0.85), color.a);
+    }
+  `, { attributes: EffectAttribute.DEPTH, blendFunction: BlendFunction.NORMAL }), []);
+  useEffect(() => { effect.blendMode.opacity.value = opacity; }, [effect, opacity]);
+  useEffect(() => () => effect.dispose(), [effect]);
+  return <primitive object={effect} />;
+}
+
+export function ScenePostEffects({ lighting, browser = defaultBrowserEffects, lut, pulse = 0, displayTone = !!lighting }: {
+  lighting: Scene["lighting"]; browser?: BrowserEffects; lut?: Texture | null; pulse?: number; displayTone?: boolean;
+}) {
   const gl = useThree((state) => state.gl);
-  const settings = lighting?.post?.enabled === false ? undefined : lighting?.post;
+  const bypass = lighting?.post?.enabled === false;
+  const settings = bypass ? undefined : lighting?.post;
+  if (bypass) { browser = defaultBrowserEffects; lut = null; pulse = 0; }
   const depthAvailable = "drawBuffers" in gl.getContext();
   const hdrAvailable = depthAvailable && gl.extensions.has("EXT_color_buffer_float");
   const ao = hdrAvailable ? (settings?.ambient_occlusion ?? 0) : 0;
@@ -61,10 +125,22 @@ export function ScenePostEffects({ lighting }: { lighting: Scene["lighting"] }) 
   const fringing = settings?.chromatic_aberration ?? 0;
   const sharpen = settings?.sharpen ?? 0;
   const distortion = (settings?.lens_distortion ?? 0) * 0.12;
-  const fxaa = settings?.fxaa ?? false;
+  const fxaa = (settings?.fxaa ?? false) && !browser.smaa;
+  const grayscale = settings?.grayscale ?? 0;
+  const sepia = settings?.sepia ?? 0;
+  const gamma = settings?.gamma ?? 1;
+  const bits = settings?.color_depth ?? 8;
+  const pixels = settings?.pixelation ?? 0;
+  const scans = settings?.scanlines ?? 0;
+  const dots = settings?.dot_screen ?? 0;
+  const tilt = settings?.tilt_shift ?? 0;
+  const depth = depthAvailable ? settings?.depth_debug ?? 0 : 0;
+  const edges = depthAvailable ? settings?.depth_outline ?? 0 : 0;
   const vignette = settings?.vignette_intensity ?? 0;
   const saturation = (settings?.saturation ?? 1) - 1;
   const contrast = (settings?.contrast ?? 1) - 1;
+  const hue = (settings?.hue_shift_deg ?? 0) * Math.PI / 180;
+  const brightness = settings?.brightness ?? 0;
   const toneMode = lighting?.tone_mapping === "aces"
     ? ToneMappingMode.ACES_FILMIC
     : lighting?.tone_mapping === "neutral"
@@ -74,7 +150,7 @@ export function ScenePostEffects({ lighting }: { lighting: Scene["lighting"] }) 
   return (
     <EffectComposer
       frameBufferType={hdrAvailable ? HalfFloatType : UnsignedByteType}
-      multisampling={hdrAvailable && !fxaa ? Math.min(gl.capabilities.maxSamples, 2) : 0}
+      multisampling={hdrAvailable && !fxaa && !browser.smaa ? Math.min(gl.capabilities.maxSamples, 2) : 0}
       enableNormalPass={ao > 0}
       resolutionScale={ao > 0 ? 0.5 : undefined}
       mergeMode="none"
@@ -84,7 +160,8 @@ export function ScenePostEffects({ lighting }: { lighting: Scene["lighting"] }) 
           luminanceInfluence={0.3} worldDistanceThreshold={65} worldDistanceFalloff={20}
           worldProximityThreshold={1.4} worldProximityFalloff={1.1} />
       )}
-      {dof > 0 && (
+      {browser.bokeh !== "off" && depthAvailable && <AdditionalBokeh mode={browser.bokeh} focus={settings?.focus_distance ?? 20} />}
+      {dof > 0 && browser.bokeh === "off" && (
         <DepthOfField focusDistance={settings?.focus_distance ?? 20}
           focusRange={settings?.focus_range ?? 4} bokehScale={8 * dof} resolutionScale={0.5} />
       )}
@@ -92,12 +169,12 @@ export function ScenePostEffects({ lighting }: { lighting: Scene["lighting"] }) 
         <Bloom intensity={bloom} luminanceThreshold={settings?.bloom_threshold ?? 1}
           luminanceSmoothing={0.2} mipmapBlur />
       )}
-      {(lighting || saturation !== 0 || contrast !== 0 || vignette > 0) && (
+      {(displayTone || saturation !== 0 || hue !== 0 || contrast !== 0 || brightness !== 0 || vignette > 0) && (
         <EffectGroup>
           {/* Display tone mapping remains in place even when cosmetic post-processing is bypassed. */}
-          {lighting && <ToneMapping mode={toneMode} />}
-          {saturation !== 0 && <HueSaturation saturation={saturation} />}
-          {contrast !== 0 && <BrightnessContrast contrast={contrast} />}
+          {displayTone && <ToneMapping mode={toneMode} />}
+          {(saturation !== 0 || hue !== 0) && <HueSaturation saturation={saturation} hue={hue} />}
+          {(contrast !== 0 || brightness !== 0) && <BrightnessContrast contrast={contrast} brightness={brightness} />}
           {vignette > 0 && <SceneVignette intensity={vignette}
             radius={settings?.vignette_radius ?? 0.55} softness={settings?.vignette_softness ?? 0.45} />}
         </EffectGroup>
@@ -106,6 +183,24 @@ export function ScenePostEffects({ lighting }: { lighting: Scene["lighting"] }) 
       {fringing > 0 && <ChromaticAberration offset={[0.006 * fringing, 0.003 * fringing]}
         radialModulation modulationOffset={0.15} />}
       {sharpen > 0 && <Sharpness sharpness={sharpen} radius={1} />}
+      {tilt > 0 && <TiltShift opacity={tilt} focusArea={0.4} feather={0.3} resolutionScale={0.5} />}
+      {grayscale > 0 && <ColorAverage opacity={grayscale} />}
+      {sepia > 0 && <Sepia opacity={sepia} />}
+      {gamma !== 1 && <Gamma value={gamma} />}
+      {bits < 8 && <ColorDepth bits={bits * 4} />}
+      {lut && hdrAvailable && <LUT lut={lut} />}
+      {edges > 0 && <DepthEdges opacity={edges} />}
+      {browser.outline && <Outline visibleEdgeColor={0x56e0b9} hiddenEdgeColor={0x213d32}
+        edgeStrength={3} blur xRay={false} resolutionScale={0.75} />}
+      {depth > 0 && <Depth opacity={depth} />}
+      {pixels > 1 && <Pixelation granularity={pixels} />}
+      {scans > 0 && <Scanline opacity={scans} density={0.55} />}
+      {dots > 0 && <DotScreen opacity={dots} scale={0.8} />}
+      {browser.grid && <Grid scale={1.5} lineWidth={0.08} opacity={0.4} />}
+      {browser.glitch && <Glitch active mode={GlitchMode.SPORADIC} />}
+      {browser.ascii && <ASCII cellSize={14} />}
+      {pulse > 0 && <Wave pulse={pulse} />}
+      {browser.smaa && <SMAA preset={SMAAPreset.HIGH} />}
       {fxaa && <FXAA />}
       {grain > 0 && <Noise blendFunction={BlendFunction.SOFT_LIGHT} opacity={0.4 * grain} />}
     </EffectComposer>
