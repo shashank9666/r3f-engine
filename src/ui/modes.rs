@@ -157,6 +157,7 @@ impl Editor {
         if !can_edit {
             ui.weak("Return to Edit to use brushes.");
         }
+        let mut imported = false;
         ui.add_enabled_ui(can_edit, |ui| {
             let Some(land) = &mut self.doc.scene.landscape else {
                 if ui.button("Create Landscape").clicked() {
@@ -164,6 +165,127 @@ impl Editor {
                 }
                 return;
             };
+            if mode == Mode::Landscape {
+                let id = ui.id().with("landscape-management-tab");
+                let mut manage = ui.data_mut(|d| d.get_temp::<bool>(id).unwrap_or(true));
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut manage, true, "Manage");
+                    if ui.selectable_value(&mut manage, false, "Sculpt").clicked()
+                        && self.brush == Brush::Off
+                    {
+                        self.brush = Brush::Raise;
+                    }
+                });
+                ui.data_mut(|d| d.insert_temp(id, manage));
+                ui.separator();
+                if manage {
+                    self.brush = Brush::Off;
+                    ui.label("Origin   X 0.0   Y 0.0   Z 0.0");
+                    ui.horizontal(|ui| {
+                        ui.label("Size");
+                        ui.add(
+                            DragValue::new(&mut land.size_m)
+                                .range(crate::landscape::SIZE_RANGE)
+                                .speed(0.5)
+                                .suffix(" m"),
+                        );
+                    });
+                    let changed = ui
+                        .horizontal(|ui| {
+                            ui.label("Components");
+                            let before = land.components;
+                            ComboBox::from_id_salt("landscape-components")
+                                .selected_text(format!("{} × {}", land.components, land.components))
+                                .show_ui(ui, |ui| {
+                                    for n in crate::landscape::COMPONENT_CHOICES {
+                                        ui.selectable_value(
+                                            &mut land.components,
+                                            n,
+                                            format!("{n} × {n}"),
+                                        );
+                                    }
+                                });
+                            before != land.components
+                        })
+                        .inner;
+                    if changed && land.hlod_distance.is_none() {
+                        land.hlod_distance = Some((land.size_m * 0.75).clamp(10., 200.));
+                    }
+                    let quads = (crate::landscape::SIDE - 1) / land.tile_count();
+                    ui.weak(format!("{quads} × {quads} quads per component"));
+                    ui.weak(format!(
+                        "{} × {} height samples",
+                        crate::landscape::SIDE,
+                        crate::landscape::SIDE
+                    ));
+                    if let Some(distance) = &mut land.hlod_distance {
+                        ui.horizontal(|ui| {
+                            ui.label("Proxy Distance");
+                            ui.add(
+                                DragValue::new(distance)
+                                    .range(10. ..=200.)
+                                    .speed(0.4)
+                                    .suffix(" m"),
+                            );
+                        });
+                    }
+                    if ui.button("Frame Landscape").clicked() {
+                        *action = Some(Action::FrameLandscape);
+                    }
+                    ui.separator();
+                    ui.strong("Heightmap");
+                    if ui
+                        .button("Import grayscale PNG…")
+                        .on_hover_text("Replace heights; undo restores the previous heightmap")
+                        .clicked()
+                    {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("Grayscale PNG", &["png"])
+                            .pick_file()
+                        {
+                            match crate::terrain_io::read_png(&path) {
+                                Ok((heights, dims)) => {
+                                    land.heights = heights;
+                                    self.workspace.log(format!(
+                                        "Imported {} × {} heightmap into the {} × {} native grid",
+                                        dims[0],
+                                        dims[1],
+                                        crate::landscape::SIDE,
+                                        crate::landscape::SIDE
+                                    ));
+                                    imported = true;
+                                }
+                                Err(error) => {
+                                    rfd::MessageDialog::new()
+                                        .set_title("Import Heightmap")
+                                        .set_description(error)
+                                        .show();
+                                }
+                            }
+                        }
+                    }
+                    if ui.button("Export 16-bit PNG…").clicked() {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("PNG Heightmap", &["png"])
+                            .set_file_name("heightmap.png")
+                            .save_file()
+                        {
+                            match crate::terrain_io::write_png(&path, &land.heights) {
+                                Ok(()) => {
+                                    self.workspace.log(format!("Exported {}", path.display()))
+                                }
+                                Err(error) => {
+                                    rfd::MessageDialog::new()
+                                        .set_title("Export Heightmap")
+                                        .set_description(error)
+                                        .show();
+                                }
+                            }
+                        }
+                    }
+                    return;
+                }
+            }
             ui.strong(if mode == Mode::Foliage {
                 "Paint foliage"
             } else {
@@ -188,17 +310,6 @@ impl Editor {
                 );
             });
             if mode == Mode::Landscape {
-                if let Some(distance) = &mut land.hlod_distance {
-                    ui.horizontal(|ui| {
-                        ui.label("HLOD distance");
-                        ui.add(
-                            DragValue::new(distance)
-                                .range(10. ..=200.)
-                                .speed(0.4)
-                                .suffix(" m"),
-                        );
-                    });
-                }
                 ui.horizontal(|ui| {
                     ui.label("Strength");
                     ui.add(
@@ -211,6 +322,9 @@ impl Editor {
                 ui.weak(format!("{} trees", land.trees.len()));
             }
         });
+        if imported {
+            self.fresh_key_edit();
+        }
     }
 
     fn mesh_tools(&self, ui: &mut Ui, mode: Mode, action: &mut Option<Action>) {
@@ -237,20 +351,28 @@ impl Editor {
             }
         };
         if mode == Mode::Fracture {
-            ui.strong("Box Fracture");
-            ui.weak("Split a box into dynamic pieces.");
+            let sphere = selected.is_some_and(|o| o.shape == Primitive::Sphere);
+            ui.strong("Geometry Fracture");
+            ui.weak(match selected.map(|o| o.shape) {
+                Some(Primitive::Sphere) => "Split into 8 curved, capped pieces.",
+                Some(Primitive::Box) => "Split into dynamic box pieces.",
+                Some(_) => "These pieces are already fractured.",
+                None => "Choose a box or sphere.",
+            });
             button(
                 ui,
                 "Fracture into 8 pieces",
-                can_split,
-                Action::FractureBox([2; 3]),
+                can_split || sphere,
+                Action::Fracture([2; 3]),
             );
-            button(
-                ui,
-                "Fracture into 12 pieces",
-                can_split,
-                Action::FractureBox([3, 2, 2]),
-            );
+            if can_split {
+                button(
+                    ui,
+                    "Fracture into 12 pieces",
+                    true,
+                    Action::Fracture([3, 2, 2]),
+                );
+            }
         } else {
             ui.strong("Split Box (Local)");
             for (axis, name) in ["Split X", "Split Y", "Split Z"].into_iter().enumerate() {

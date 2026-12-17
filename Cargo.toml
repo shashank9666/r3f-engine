@@ -8,6 +8,7 @@ description = "Native scene editor and Rapier physics playground"
 eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
 egui_glow = "0.31.1"
 glam = "0.29.3"
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 bytemuck = "1"
 rapier3d = "0.22"
 rfd = "0.15.4"

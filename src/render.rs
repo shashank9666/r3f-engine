@@ -55,9 +55,10 @@ pub struct Renderer {
     fbo: glow::Framebuffer,
     cube: Range<i32>,
     sphere: Range<i32>,
+    octants: [Range<i32>; 2],
 }
 
-fn meshes() -> (Vec<f32>, Range<i32>, Range<i32>) {
+fn meshes() -> (Vec<f32>, Range<i32>, Range<i32>, [Range<i32>; 2]) {
     let mut data = Vec::new();
     let corners = [(0, 0), (1, 0), (1, 1), (0, 0), (1, 1), (0, 1)];
     // A rounded edge is shared by adjacent faces of a subdivided cube.
@@ -93,7 +94,17 @@ fn meshes() -> (Vec<f32>, Range<i32>, Range<i32>) {
         }
     }
     let sphere = cube.end..(data.len() / 6) as i32;
-    (data, cube, sphere)
+    let octants = [Shape::SphereOctant, Shape::SphereOctantMirrored].map(|shape| {
+        let start = (data.len() / 6) as i32;
+        for tri in crate::mesh_ops::sphere_octant_mesh(shape.sphere_octant_sign().unwrap()) {
+            for (point, normal) in tri {
+                data.extend(point.to_array());
+                data.extend(normal.to_array());
+            }
+        }
+        start..(data.len() / 6) as i32
+    });
+    (data, cube, sphere, octants)
 }
 
 // All GL calls run on eframe's rendering thread with its context current.
@@ -131,7 +142,7 @@ impl Renderer {
             include_str!("sky.vert"),
             &include_str!("sky.frag").replace("// DISPLAY_COLOR", display),
         )?;
-        let (data, cube, sphere) = meshes();
+        let (data, cube, sphere, octants) = meshes();
         let vao = gl.create_vertex_array()?;
         let vbo = gl.create_buffer()?;
         gl.bind_vertex_array(Some(vao));
@@ -216,6 +227,7 @@ impl Renderer {
             fbo,
             cube,
             sphere,
+            octants,
         })
     }
 
@@ -246,6 +258,8 @@ impl Renderer {
             let range = match o.shape {
                 Shape::Box => &self.cube,
                 Shape::Sphere => &self.sphere,
+                Shape::SphereOctant => &self.octants[0],
+                Shape::SphereOctantMirrored => &self.octants[1],
             };
             gl.draw_arrays(glow::TRIANGLES, range.start, range.end - range.start);
         }
@@ -284,11 +298,21 @@ impl Renderer {
                 .iter()
                 .map(|chunk| chunk.sections(eye, mesh.lod_distance)),
         );
-        for (range, rgb) in batches.flatten() {
+        for (section, (range, rgb)) in batches.flat_map(|sections| sections.iter().enumerate()) {
             if range.is_empty() {
                 continue;
             }
             if program == self.program {
+                gl.uniform_3_i32(
+                    loc("flags").as_ref(),
+                    0,
+                    if section == 0 && mesh.pale_ground {
+                        2
+                    } else {
+                        0
+                    },
+                    0,
+                );
                 let [r, g, b] = rgb.map(|v| v as f32 / 255.);
                 gl.uniform_3_f32(color.as_ref(), r, g, b);
             }
@@ -347,6 +371,8 @@ impl Renderer {
             && post.needs_framebuffer(perspective);
         let blur = motion.prepare(gl, view.camera, vp, rect, intensity, advanced);
         let [draw_x, draw_y] = if blur.is_some() { [0, 0] } else { [x, y] };
+        let sun_tint = view.lighting.sun_tint();
+        let pale = view.landscape.as_ref().is_some_and(|mesh| mesh.pale_ground);
         let display_uniforms = |program, raw: bool, origin_x: i32, origin_y: i32| {
             let loc = |name| gl.get_uniform_location(program, name);
             gl.uniform_1_f32(loc("exposure").as_ref(), gain);
@@ -365,6 +391,23 @@ impl Renderer {
                 loc("cloud_cover").as_ref(),
                 if lit { view.lighting.cloud_cover } else { 0. },
             );
+            gl.uniform_3_f32_slice(loc("sun_tint").as_ref(), &sun_tint.to_array());
+            gl.uniform_1_f32(
+                loc("sun_radius").as_ref(),
+                if lit && view.lighting.sun_disk {
+                    (view.lighting.sun_source_angle_deg * 0.5).to_radians()
+                } else {
+                    0.
+                },
+            );
+            if let Some(mesh) = &view.landscape {
+                gl.uniform_2_f32(
+                    loc("terrain_grid").as_ref(),
+                    mesh.terrain_grid[0],
+                    mesh.terrain_grid[1],
+                );
+            }
+            gl.uniform_1_i32(loc("terrain_grid_on").as_ref(), (view.grid && pale) as i32);
             gl.uniform_3_f32_slice(loc("sun").as_ref(), &light.to_array());
             let post = view.lighting.post;
             gl.uniform_1_i32(
@@ -429,7 +472,7 @@ impl Renderer {
         );
         gl.uniform_1_i32(
             gl.get_uniform_location(self.sky, "grid").as_ref(),
-            view.grid as i32,
+            (view.grid && !pale) as i32,
         );
         gl.draw_arrays(glow::TRIANGLES, 0, 3);
         gl.enable(glow::DEPTH_TEST);

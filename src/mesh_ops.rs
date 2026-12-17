@@ -4,6 +4,7 @@ use crate::{
 };
 use glam::{EulerRot, Mat3, Quat, Vec3};
 
+pub const OCTANT_ORIGIN: f32 = 0.1875; // Ball-octant volume centroid for radius 0.5.
 const MIN_SIZE: f32 = 0.05;
 const WITHIN_WORLD: &str = "A piece would lie outside the editor's world bounds.";
 
@@ -99,8 +100,14 @@ pub fn mirror_duplicate(source: &Object, axis: usize) -> Result<Object, &'static
     let mut flip = Vec3::ONE;
     flip[axis] = -1.0;
     let reflection = Mat3::from_diagonal(flip);
+    let octant = source.shape.sphere_octant_sign().is_some();
+    let local_reflection = if octant {
+        Mat3::from_diagonal(Vec3::new(-1., 1., 1.))
+    } else {
+        reflection
+    };
     let mirror_rotation = |rotation| {
-        let basis = reflection * Mat3::from_quat(orientation(rotation)) * reflection;
+        let basis = reflection * Mat3::from_quat(orientation(rotation)) * local_reflection;
         let (x, y, z) = Quat::from_mat3(&basis).to_euler(EulerRot::XYZ);
         [x.to_degrees(), y.to_degrees(), z.to_degrees()]
     };
@@ -110,6 +117,11 @@ pub fn mirror_duplicate(source: &Object, axis: usize) -> Result<Object, &'static
         result
     };
     let mut copy = source.clone();
+    copy.shape = match source.shape {
+        Shape::SphereOctant => Shape::SphereOctantMirrored,
+        Shape::SphereOctantMirrored => Shape::SphereOctant,
+        primitive => primitive,
+    };
     copy.name = with_suffix(&source.name, " - Mirror");
     copy.position = mirror_position(copy.position);
     copy.rotation = mirror_rotation(copy.rotation);
@@ -163,6 +175,93 @@ pub fn fracture_box(source: &Object, cells: [u8; 3]) -> Result<Vec<Object>, &'st
         }
     }
     Ok(pieces)
+}
+
+/// Fracture into eight capped curved octants around the actor's local axes.
+/// Each shard has its own centered body and a tiny outward seam for collision.
+pub fn fracture_sphere(source: &Object) -> Result<Vec<Object>, &'static str> {
+    if source.shape != Shape::Sphere || !valid_source(source) {
+        return Err("Choose an intact sphere with a valid transform.");
+    }
+    let mut pieces = Vec::with_capacity(8);
+    for bits in 0..8 {
+        let signs = Vec3::from_array(std::array::from_fn(|i| {
+            if bits & (1 << i) != 0 {
+                -1.
+            } else {
+                1.
+            }
+        }));
+        let size = Vec3::from(source.size);
+        let clearance = (size.x * 0.001).min(0.001);
+        let mut child = piece(
+            source,
+            &format!(" - Shard {:02}", bits + 1),
+            signs * (size * OCTANT_ORIGIN + Vec3::splat(clearance)),
+            size,
+            true,
+        )?;
+        let parity = signs.x * signs.y * signs.z;
+        child.shape = if parity > 0. {
+            Shape::SphereOctant
+        } else {
+            Shape::SphereOctantMirrored
+        };
+        let proper = signs * child.shape.sphere_octant_sign().unwrap();
+        let basis = Mat3::from_diagonal(proper);
+        let q = source.orientation() * Quat::from_mat3(&basis);
+        let (x, y, z) = q.to_euler(EulerRot::XYZ);
+        child.rotation = [x.to_degrees(), y.to_degrees(), z.to_degrees()];
+        pieces.push(child);
+    }
+    Ok(pieces)
+}
+
+/// The same watertight geometry drives GPU rendering and convex hull collision.
+/// Smooth radial normals on the sphere, flat normals on the three cut faces.
+pub fn sphere_octant_mesh(sign: Vec3) -> Vec<[(Vec3, Vec3); 3]> {
+    const N: usize = 16;
+    let angle = |i: usize| i as f32 * std::f32::consts::FRAC_PI_2 / N as f32;
+    let ring = |lat, lon| {
+        let (a, b) = (angle(lat), angle(lon));
+        Vec3::new(
+            if lon == N { 0. } else { a.sin() * b.cos() },
+            if lat == N { 0. } else { a.cos() },
+            a.sin() * b.sin(),
+        )
+    };
+    let mut triangles = Vec::new();
+    let mut emit = |vertices: [Vec3; 3], normal: Option<Vec3>| {
+        let mut tri = vertices.map(|v| {
+            (
+                sign * (v * 0.5 - Vec3::splat(OCTANT_ORIGIN)),
+                sign * normal.unwrap_or(v),
+            )
+        });
+        let cross = (tri[1].0 - tri[0].0).cross(tri[2].0 - tri[0].0);
+        if cross.length_squared() > 1e-14 {
+            if cross.dot(tri[0].1 + tri[1].1 + tri[2].1) < 0. {
+                tri.swap(1, 2);
+            }
+            triangles.push(tri);
+        }
+    };
+    for i in 0..N {
+        for j in 0..N {
+            let (a, b, c, d) = (
+                ring(i, j),
+                ring(i + 1, j),
+                ring(i + 1, j + 1),
+                ring(i, j + 1),
+            );
+            emit([a, b, c], None);
+            emit([a, c, d], None);
+        }
+        emit([Vec3::ZERO, ring(i, N), ring(i + 1, N)], Some(Vec3::NEG_X));
+        emit([Vec3::ZERO, ring(N, i), ring(N, i + 1)], Some(Vec3::NEG_Y));
+        emit([Vec3::ZERO, ring(i, 0), ring(i + 1, 0)], Some(Vec3::NEG_Z));
+    }
+    triangles
 }
 
 #[cfg(test)]
@@ -233,6 +332,65 @@ mod tests {
         let mut stage = Scene::example();
         stage.objects = vec![copy];
         assert!(stage.validate().is_ok());
+    }
+
+    #[test]
+    fn saved_sphere_shards_reconstruct_rotated_surface_with_caps_and_correct_picking() {
+        use std::collections::BTreeMap;
+        let mut source = rotated_box();
+        source.shape = Shape::Sphere;
+        source.size = [4.; 3];
+        source.set_key(10);
+        let pieces = fracture_sphere(&source).unwrap();
+        assert_eq!(pieces.len(), 8);
+        assert!(fracture_sphere(&pieces[0]).is_err());
+        for (bits, shard) in pieces.iter().enumerate() {
+            let expected = Vec3::from_array(std::array::from_fn(|i| {
+                if bits & (1 << i) != 0 {
+                    -1.
+                } else {
+                    1.
+                }
+            }));
+            let sign = shard.shape.sphere_octant_sign().unwrap();
+            let vertices = sphere_octant_mesh(sign);
+            let point_key = |p: Vec3| (p * 1e6).round().to_array().map(|x| x as i32);
+            let mut edges = BTreeMap::new();
+            let mut signed_volume = 0.;
+            for tri in vertices {
+                let [a, b, c] = tri.map(|(p, _)| p);
+                signed_volume += a.dot(b.cross(c)) / 6.;
+                for (p, q) in [(a, b), (b, c), (c, a)] {
+                    let mut edge = [point_key(p), point_key(q)];
+                    edge.sort();
+                    *edges.entry(edge).or_insert(0) += 1;
+                }
+                for (point, normal) in tri {
+                    let source_local = source.orientation().inverse()
+                        * (shard.model().transform_point3(point) - Vec3::from(source.position));
+                    assert!((source_local * expected).min_element() >= 0.00098);
+                    if !normal.abs().to_array().contains(&1.) {
+                        assert!((source_local.length() - 2.).abs() < 0.002);
+                    }
+                }
+            }
+            assert!(edges.values().all(|n| *n == 2));
+            assert!((signed_volume - std::f32::consts::PI / 48.).abs() < 0.001);
+            let approach = source.orientation() * expected.normalize();
+            let center = Vec3::from(source.position);
+            assert!(
+                (shard.hit(center + approach * 8., -approach, None).unwrap() - 6.).abs() < 0.002
+            );
+            assert!(shard.hit(center - approach * 8., -approach, None).is_none());
+            assert!(shard.dynamic && shard.keys.is_empty());
+        }
+        let mut scene = Scene::example();
+        scene.objects = pieces;
+        scene.validate().unwrap();
+        let reopened: Scene =
+            serde_json::from_str(&serde_json::to_string(&scene).unwrap()).unwrap();
+        reopened.validate().unwrap();
+        assert_eq!(reopened, scene);
     }
 
     #[test]

@@ -113,6 +113,14 @@ impl Default for Workspace {
 }
 
 impl Workspace {
+    #[cfg(feature = "capture")]
+    pub(crate) fn capture_post_tab(&mut self) {
+        self.post_tab = true;
+        self.world = false;
+        self.show_dock = true;
+        self.show_details = true;
+    }
+
     pub fn reset_scene(&mut self) {
         self.mode = modes::Mode::Selection;
         self.game_view = false;

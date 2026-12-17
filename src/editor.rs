@@ -62,7 +62,7 @@ pub enum Action {
     CreateLandscape,
     SplitBox(usize),
     MirrorObject(usize),
-    FractureBox([u8; 3]),
+    Fracture([u8; 3]),
     Save,
     SaveAs,
     Undo,
@@ -74,6 +74,7 @@ pub enum Action {
     Stop,
     Step,
     Focus,
+    FrameLandscape,
     SaveShotCamera,
     Projection(crate::camera::Projection),
     SaveBookmark(u8),
@@ -111,8 +112,11 @@ impl Editor {
             },
             None => (Scene::example(), None),
         };
-        let selected = (!scene.objects.is_empty()).then_some(0);
+        let selected = (!scene.objects.is_empty()
+            && scene.landscape.as_ref().is_none_or(|land| !land.pale_basin))
+        .then_some(0);
         let landscape_panel = scene.landscape.is_some();
+        let width = scene.landscape.as_ref().map_or(32., |land| land.size_m);
         let outdoor = scene
             .landscape
             .as_ref()
@@ -123,7 +127,7 @@ impl Editor {
             saved: scene.clone(),
             doc: Snapshot { scene, selected },
             camera: if outdoor {
-                Self::outdoor_camera()
+                Self::outdoor_camera(width)
             } else {
                 Camera::default()
             },
@@ -135,7 +139,7 @@ impl Editor {
             animation_preview: false,
             animation_playing: false,
             animation_frame: 0.,
-            grid: !outdoor,
+            grid: true,
             dragging: None,
             snap: None,
             shading: Shading::Lit,
@@ -173,11 +177,11 @@ impl Editor {
                 == MessageDialogResult::Yes
     }
 
-    fn outdoor_camera() -> Camera {
+    fn outdoor_camera(width: f32) -> Camera {
         Camera {
             focus: Vec3::new(0., 1.0, 0.),
             pitch: 0.22,
-            radius: 29.,
+            radius: (width * 0.93).clamp(6., 540.),
             ..Camera::default()
         }
     }
@@ -185,21 +189,24 @@ impl Editor {
     fn load(&mut self, scene: Scene, path: Option<PathBuf>) {
         self.workspace.reset_scene();
         self.dope = crate::dope::Sheet::default();
+        let width = scene.landscape.as_ref().map_or(32., |land| land.size_m);
         let outdoor = scene
             .landscape
             .as_ref()
             .is_some_and(|land| land.hlod_distance.is_some());
         self.landscape_panel = scene.landscape.is_some() && !outdoor;
-        self.grid = !outdoor;
+        self.grid = true;
         self.brush = Brush::Off;
         self.landscape_cache = None;
         self.landscape_stroke = None;
-        let selected = (!scene.objects.is_empty()).then_some(0);
+        let selected = (!scene.objects.is_empty()
+            && scene.landscape.as_ref().is_none_or(|land| !land.pale_basin))
+        .then_some(0);
         self.saved = scene.clone();
         self.doc = Snapshot { scene, selected };
         self.path = path;
         self.camera = if outdoor {
-            Self::outdoor_camera()
+            Self::outdoor_camera(width)
         } else {
             Camera::default()
         };
@@ -317,7 +324,9 @@ impl Editor {
         self.animation_playing = false;
         self.animation_preview = false;
         self.camera.focus = center;
-        self.camera.radius = 13.;
+        self.camera.radius = self.doc.scene.landscape.as_ref().map_or(13., |land| {
+            (land.size_m / land.tile_count() as f32 * 1.55).clamp(3., 550.)
+        });
     }
 
     pub fn landscape_mesh(&mut self) -> Option<Arc<LandscapeMesh>> {
@@ -427,6 +436,17 @@ impl Editor {
             }
             Immersive => self.immersive = !self.immersive,
             Shade(mode) => self.shading = mode,
+            FrameLandscape => {
+                if let Some(land) = &self.doc.scene.landscape {
+                    let size = land.size_m;
+                    let projection = self.camera.projection;
+                    self.eject();
+                    self.animation_playing = false;
+                    self.animation_preview = false;
+                    self.camera = Self::outdoor_camera(size);
+                    self.camera.projection = projection;
+                }
+            }
             Focus => {
                 self.eject();
                 if let Some(i) = self.doc.selected {
@@ -601,7 +621,7 @@ impl Editor {
                 self.landscape_panel = true;
                 self.start_terrain_tool();
             }
-            SplitBox(_) | MirrorObject(_) | FractureBox(_) => {
+            SplitBox(_) | MirrorObject(_) | Fracture(_) => {
                 let Some(index) = self.doc.selected else {
                     return;
                 };
@@ -611,7 +631,14 @@ impl Editor {
                     MirrorObject(axis) => {
                         crate::mesh_ops::mirror_duplicate(object, axis).map(|o| vec![o])
                     }
-                    FractureBox(cells) => crate::mesh_ops::fracture_box(object, cells),
+                    Fracture(cells) => match object.shape {
+                        Shape::Box => crate::mesh_ops::fracture_box(object, cells),
+                        Shape::Sphere if cells == [2; 3] => {
+                            crate::mesh_ops::fracture_sphere(object)
+                        }
+                        Shape::Sphere => Err("Sphere fracture uses the 8-piece curved split."),
+                        _ => Err("These are already fracture pieces."),
+                    },
                     _ => unreachable!(),
                 };
                 let pieces = match result {
@@ -787,6 +814,39 @@ impl eframe::App for Editor {
         if let Some(file) = std::env::var_os("R3F_CAPTURE") {
             use eframe::icon_data::IconDataExt;
             ctx.request_repaint();
+            if ctx.cumulative_pass_nr() == 0 {
+                if std::env::var_os("R3F_CAPTURE_POST_PANEL").is_some() {
+                    self.workspace.capture_post_tab();
+                }
+                if std::env::var_os("R3F_CAPTURE_LAND_MANAGE").is_some() {
+                    self.select_workspace(2);
+                }
+                if let Ok(ticks) = std::env::var("R3F_CAPTURE_SPHERE_FRACTURE") {
+                    self.doc.scene.objects.truncate(2);
+                    self.doc.selected = Some(0);
+                    self.select_workspace(6);
+                    self.action(Action::Fracture([2; 3]));
+                    assert_eq!(
+                        self.doc
+                            .scene
+                            .objects
+                            .iter()
+                            .filter(|o| o.shape.sphere_octant_sign().is_some())
+                            .count(),
+                        8
+                    );
+                    self.saved = self.doc.scene.clone();
+                    if let Ok(ticks) = ticks.parse::<u32>() {
+                        let mut sim = Simulation::new(&self.doc.scene);
+                        for _ in 0..ticks.min(600) {
+                            sim.tick();
+                        }
+                        sim.paused = true;
+                        self.sim = Some(sim);
+                    }
+                }
+            }
+
             if let Ok(setting) = std::env::var("R3F_CAPTURE_BLUR_TEST") {
                 if let Ok(amount) = setting.parse::<f32>() {
                     self.doc.scene.lighting.post.motion_blur = amount.clamp(0., 1.);

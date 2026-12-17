@@ -87,6 +87,17 @@ impl Simulation {
             let collider = match o.shape {
                 Shape::Sphere => ColliderBuilder::ball(x),
                 Shape::Box => ColliderBuilder::cuboid(x, y, z),
+                Shape::SphereOctant | Shape::SphereOctantMirrored => {
+                    let points: Vec<_> =
+                        crate::mesh_ops::sphere_octant_mesh(o.shape.sphere_octant_sign().unwrap())
+                            .into_iter()
+                            .flatten()
+                            .map(|(p, _)| p * sizes[index])
+                            .map(|p| point![p.x, p.y, p.z])
+                            .collect();
+                    // A non-degenerate closed octant scaled by validated positive dimensions.
+                    ColliderBuilder::convex_hull(&points).expect("nondegenerate sphere octant")
+                }
             };
             colliders.insert_with_parent(
                 collider
@@ -386,6 +397,37 @@ mod tests {
     }
 
     #[test]
+    fn sphere_shards_own_convex_colliders_and_fall_onto_a_floor() {
+        let mut scene = Scene::example();
+        let mut floor = Object::new(Shape::Box, 0, Vec3::NEG_Y * 0.5);
+        floor.size = [30., 1., 30.];
+        floor.dynamic = false;
+        let mut sphere = Object::new(Shape::Sphere, 1, Vec3::Y * 4.);
+        sphere.rotation = [23., 47., 12.];
+        scene.objects = vec![floor];
+        scene
+            .objects
+            .extend(crate::mesh_ops::fracture_sphere(&sphere).unwrap());
+        scene.validate().unwrap();
+        let mut sim = Simulation::new(&scene);
+        assert_eq!(
+            sim.colliders
+                .iter()
+                .filter(|(_, c)| c.shape().as_convex_polyhedron().is_some())
+                .count(),
+            8
+        );
+        for _ in 0..180 {
+            sim.tick();
+        }
+        assert!(sim.contact_starts >= 8);
+        for index in 1..9 {
+            let y = sim.model(index).w_axis.y;
+            assert!((0.04..2.).contains(&y), "shard {index} height {y}");
+        }
+    }
+
+    #[test]
     fn landscape_collider_matches_sculpted_surface() {
         let mut scene = Scene::motion_lab();
         let mut land = crate::landscape::Landscape::default();
@@ -417,6 +459,25 @@ mod tests {
                 1.4,
             );
         }
+    }
+
+    #[test]
+    fn resized_landscape_collider_exists_outside_legacy_terrain_bounds() {
+        let mut scene = Scene::motion_lab();
+        let mut land = crate::landscape::Landscape::default();
+        land.size_m = 96.;
+        land.components = 8;
+        let center = glam::Vec2::new(33., 9.);
+        land.dab(crate::landscape::Brush::Flatten, center, 7., 4., 1.4);
+        let h = land.height(center).unwrap();
+        scene.landscape = Some(land);
+        let ball = Object::new(Shape::Sphere, 1, Vec3::new(center.x, 6., center.y));
+        scene.objects = vec![ball];
+        let mut sim = Simulation::new(&scene);
+        for _ in 0..245 {
+            sim.tick();
+        }
+        assert!((sim.model(0).w_axis.y - h - 0.5).abs() < 0.06);
     }
 
     #[test]

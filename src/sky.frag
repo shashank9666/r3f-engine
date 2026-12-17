@@ -6,7 +6,8 @@ uniform int grid;
 uniform int projection;
 out vec4 result;
 uniform float sky_brightness, cloud_cover, fog_density, sun_strength;
-uniform vec3 sun;
+uniform vec3 sun, sun_tint;
+uniform float sun_radius;
 float hash2(vec2 v) {
     return fract(sin(dot(v,vec2(127.1,311.7))) * 43758.5453);
 }
@@ -42,8 +43,10 @@ void main() {
         vec3 cloud_light = mix(vec3(.59,.66,.75),vec3(.97,.95,.87),smoothstep(.42,.72,n));
         sky = mix(sky,cloud_light,cloud*.94);
     }
-    sky += vec3(1.,.74,.42)*pow(max(dot(rd,sun),0.),96.)*.17*sun_strength
-        * step(0.001, cloud_cover);
+    float direct = dot(rd,sun);
+    if (sun_radius > 0.0 && sun.y>0.) {
+        sky += sun_tint*pow(max(direct,0.),120.)*.24*sun_strength;
+    }
     vec3 floorColor=mix(vec3(.47,.59,.69),vec3(.13,.18,.245),smoothstep(-.045,.79,-rd.y));
     float t=(-.68-eye.y)/min(rd.y,-.0001);
     vec2 p=eye.xz+rd.xz*t;
@@ -58,6 +61,11 @@ void main() {
     float is_sky = smoothstep(-.16,.08,rd.y);
     vec3 linear_sky = pow(max(rgb, vec3(0.0)), vec3(2.2));
     linear_sky *= mix(1.0, sky_brightness, is_sky);
+    if (sun_radius > 0.0 && sun.y > 0.0) {
+        float pixel = max(fwidth(direct),0.000001);
+        float disk = smoothstep(cos(sun_radius)-pixel, cos(sun_radius)+pixel, direct);
+        linear_sky += sun_tint * disk * 8.0 * sun_strength;
+    }
     if (fog_density > 0.) {
         float horizon = (1. - smoothstep(.0,.65,abs(rd.y))) * clamp(fog_density*25.,0.,.78);
         linear_sky = mix(linear_sky,vec3(.36,.49,.65)*sky_brightness,horizon);

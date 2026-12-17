@@ -1,17 +1,36 @@
 use glam::{vec3, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
 pub const SIDE: usize = 33;
 const CELLS: usize = SIDE - 1;
 pub const TILE_COUNT: usize = 4;
-const TILE_CELLS: usize = CELLS / TILE_COUNT;
-const HALF: f32 = 16.;
+pub const COMPONENT_CHOICES: [usize; 4] = [1, 2, 4, 8];
+pub const SIZE_RANGE: RangeInclusive<f32> = 8. ..=512.;
+const DEFAULT_SIZE: f32 = 32.;
 const BASE: f32 = -0.55;
 const MIN: f32 = -8.;
 const MAX: f32 = 14.;
 const FOLIAGE_SIDE: usize = 24;
-const SPACING: f32 = 2. * HALF / FOLIAGE_SIDE as f32;
+fn default_size() -> f32 {
+    DEFAULT_SIZE
+}
+
+fn default_components() -> usize {
+    TILE_COUNT
+}
+
+fn is_default_size(size: &f32) -> bool {
+    *size == DEFAULT_SIZE
+}
+
+fn is_default_components(components: &usize) -> bool {
+    *components == TILE_COUNT
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Brush {
@@ -47,6 +66,15 @@ pub struct Landscape {
     pub trees: Vec<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hlod_distance: Option<f32>,
+    #[serde(default = "default_size", skip_serializing_if = "is_default_size")]
+    pub size_m: f32,
+    #[serde(
+        default = "default_components",
+        skip_serializing_if = "is_default_components"
+    )]
+    pub components: usize,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pale_basin: bool,
 }
 
 impl Default for Landscape {
@@ -55,12 +83,17 @@ impl Default for Landscape {
             heights: vec![BASE; SIDE * SIDE],
             trees: Vec::new(),
             hlod_distance: None,
+            size_m: DEFAULT_SIZE,
+            components: TILE_COUNT,
+            pale_basin: false,
         }
     }
 }
 
 pub struct LandscapeMesh {
     pub vertices: Vec<f32>,
+    pub pale_ground: bool,
+    pub terrain_grid: [f32; 2],
     pub sections: [(Range<i32>, [u8; 3]); 3],
     pub chunks: Vec<TerrainChunk>,
     pub lod_distance: f32,
@@ -84,35 +117,60 @@ impl TerrainChunk {
 }
 
 impl Landscape {
-    pub fn outdoor() -> Self {
+    pub fn basin() -> Self {
         let mut landscape = Self {
-            hlod_distance: Some(25.),
+            size_m: 96.,
+            hlod_distance: Some(89.),
+            pale_basin: true,
             ..Self::default()
         };
         for z in 0..SIDE {
             for x in 0..SIDE {
-                let p = Vec2::new(x as f32 - HALF, z as f32 - HALF);
-                let ridge = ((p.length() - 5.) / 9.).clamp(0., 1.);
-                let broad = 0.48
-                    + 0.22 * (p.x * 0.29 + p.y * 0.18).sin()
-                    + 0.17 * (p.x * 0.37 - p.y * 0.45).cos();
-                let small = 0.19 * (p.x * 0.81).sin() * (p.y * 0.66 + 0.7).cos();
-                landscape.heights[z * SIDE + x] = BASE + ridge * ridge * (5.1 * broad + small);
+                let p = Vec2::new(x as f32, z as f32) / (CELLS as f32 * 0.5) - Vec2::ONE;
+                let r = (p * Vec2::new(0.88, 1.13)).length();
+                let distorted = r + 0.1 * (basin_noise(p * 3.25 + Vec2::new(0.3, 1.7)) - 0.5);
+                let rim = soft01((distorted - 0.23) / 0.64);
+                let broad = basin_noise(p * 3.5 + Vec2::new(9.1, 5.4));
+                let fine = basin_noise(p * 9. + Vec2::new(0.3, -4.6));
+                let striation = (p.x * 13. + p.y * 7.0 + 4.0 * broad).sin().abs();
+                let ridge = 2.7 + 5.0 * broad + 1.5 * fine + 0.7 * striation;
+                let shallow = (broad - 0.5) * soft01(r * 3.0) * 0.40;
+                landscape.heights[z * SIDE + x] = shallow + rim * ridge;
             }
         }
+        landscape.heights[(CELLS / 2) * SIDE + CELLS / 2] = 0.0;
         landscape
     }
 
+    pub fn tile_count(&self) -> usize {
+        self.components
+    }
+
+    fn tile_cells(&self) -> usize {
+        CELLS / self.tile_count()
+    }
+
     pub fn tile_center(&self, x: usize, z: usize) -> Vec3 {
-        self.point(
-            x * TILE_CELLS + TILE_CELLS / 2,
-            z * TILE_CELLS + TILE_CELLS / 2,
-        )
+        let cells = self.tile_cells();
+        let x = x.min(self.tile_count() - 1);
+        let z = z.min(self.tile_count() - 1);
+        self.point(x * cells + cells / 2, z * cells + cells / 2)
+    }
+
+    fn coord(&self, sample: usize) -> f32 {
+        (sample as f32 / CELLS as f32 - 0.5) * self.size_m
+    }
+
+    fn world_to_grid(&self, pos: Vec2) -> Vec2 {
+        (pos / self.size_m + Vec2::splat(0.5)) * CELLS as f32
     }
 
     pub fn valid(&self) -> bool {
-        self.hlod_distance
-            .is_none_or(|d| (10. ..=200.).contains(&d))
+        SIZE_RANGE.contains(&self.size_m)
+            && COMPONENT_CHOICES.contains(&self.components)
+            && self
+                .hlod_distance
+                .is_none_or(|d| (10. ..=200.).contains(&d))
             && self.heights.len() == SIDE * SIDE
             && self
                 .heights
@@ -126,7 +184,7 @@ impl Landscape {
     }
 
     fn point(&self, x: usize, z: usize) -> Vec3 {
-        vec3(x as f32 - HALF, self.heights[z * SIDE + x], z as f32 - HALF)
+        vec3(self.coord(x), self.heights[z * SIDE + x], self.coord(z))
     }
 
     fn normal(&self, x: usize, z: usize) -> Vec3 {
@@ -136,10 +194,12 @@ impl Landscape {
     }
 
     pub fn height(&self, pos: Vec2) -> Option<f32> {
-        let g = pos + Vec2::splat(HALF);
-        if !g.is_finite() || g.min_element() < 0. || g.max_element() > CELLS as f32 {
+        if !pos.is_finite() || pos.abs().max_element() > self.size_m * 0.5 {
             return None;
         }
+        let g = self
+            .world_to_grid(pos)
+            .clamp(Vec2::ZERO, Vec2::splat(CELLS as f32));
         let x = (g.x.floor() as usize).min(CELLS - 1);
         let z = (g.y.floor() as usize).min(CELLS - 1);
         let u = g.x - x as f32;
@@ -201,24 +261,33 @@ impl Landscape {
         closest.is_finite().then(|| eye + ray * closest)
     }
 
-    fn tree_cell(id: u16) -> (Vec2, f32) {
+    fn tree_cell(&self, id: u16) -> (Vec2, f32) {
         let x = id as usize % FOLIAGE_SIDE;
         let z = id as usize / FOLIAGE_SIDE;
         // Stable sub-cell variation. Repainting the same location is idempotent.
         let h = (id as u32 + 217).wrapping_mul(1_664_525).rotate_left(13);
         let jitter =
             Vec2::new((h & 255) as f32, ((h >> 12) & 255) as f32) / 255. - Vec2::splat(0.5);
-        let position = (Vec2::new(x as f32, z as f32) + Vec2::splat(0.5) + jitter * 0.55) * SPACING
-            - Vec2::splat(HALF);
+        let position = ((Vec2::new(x as f32, z as f32) + Vec2::splat(0.5) + jitter * 0.55)
+            * (self.size_m / FOLIAGE_SIDE as f32))
+            - Vec2::splat(self.size_m * 0.5);
         (position, 1.35 + 1.25 * ((h >> 20) & 255) as f32 / 255.)
     }
 
     pub fn dab(&mut self, mode: Brush, center: Vec2, radius: f32, strength: f32, target: f32) {
+        if !center.is_finite()
+            || !radius.is_finite()
+            || radius <= 0.
+            || !strength.is_finite()
+            || !target.is_finite()
+        {
+            return;
+        }
         match mode {
             Brush::Off => return,
             Brush::PaintTrees => {
                 for id in 0..(FOLIAGE_SIDE * FOLIAGE_SIDE) as u16 {
-                    let (pos, _) = Self::tree_cell(id);
+                    let (pos, _) = self.tree_cell(id);
                     if pos.distance_squared(center) <= radius * radius {
                         if let Err(i) = self.trees.binary_search(&id) {
                             self.trees.insert(i, id);
@@ -228,8 +297,17 @@ impl Landscape {
                 return;
             }
             Brush::EraseTrees => {
-                self.trees
-                    .retain(|id| Self::tree_cell(*id).0.distance_squared(center) > radius * radius);
+                let removal = self
+                    .trees
+                    .iter()
+                    .copied()
+                    .filter(|id| self.tree_cell(*id).0.distance_squared(center) <= radius * radius)
+                    .collect::<Vec<_>>();
+                for id in removal {
+                    if let Ok(index) = self.trees.binary_search(&id) {
+                        self.trees.remove(index);
+                    }
+                }
                 return;
             }
             _ => {}
@@ -237,7 +315,7 @@ impl Landscape {
         let snapshot = (mode == Brush::Smooth).then(|| self.heights.clone());
         for z in 0..SIDE {
             for x in 0..SIDE {
-                let d = center.distance(Vec2::new(x as f32 - HALF, z as f32 - HALF)) / radius;
+                let d = center.distance(Vec2::new(self.coord(x), self.coord(z))) / radius;
                 if d >= 1. {
                     continue;
                 }
@@ -264,8 +342,8 @@ impl Landscape {
     }
 
     pub fn mesh(&self) -> LandscapeMesh {
-        if let Some(distance) = self.hlod_distance {
-            return self.chunked_mesh(distance);
+        if self.hlod_distance.is_some() || self.tile_count() != TILE_COUNT {
+            return self.chunked_mesh(self.hlod_distance);
         }
         let points = self.points();
         let normals: Vec<_> = (0..SIDE)
@@ -286,7 +364,7 @@ impl Landscape {
             .trees
             .iter()
             .map(|&id| {
-                let (p, h) = Self::tree_cell(id);
+                let (p, h) = self.tree_cell(id);
                 (vec3(p.x, self.height(p).unwrap_or(BASE), p.y), h)
             })
             .collect();
@@ -310,21 +388,32 @@ impl Landscape {
         let leaves_end = (vertices.len() / 6) as i32;
         LandscapeMesh {
             vertices,
+            pale_ground: self.pale_basin,
+            terrain_grid: [self.size_m * 0.5, self.size_m / self.tile_count() as f32],
             chunks: Vec::new(),
             lod_distance: 0.,
             sections: [
-                (0..terrain_end, [109, 139, 80]),
+                (
+                    0..terrain_end,
+                    if self.pale_basin {
+                        [194, 178, 145]
+                    } else {
+                        [109, 139, 80]
+                    },
+                ),
                 (terrain_end..trunks_end, [113, 78, 48]),
                 (trunks_end..leaves_end, [47, 114, 75]),
             ],
         }
     }
-    fn chunked_mesh(&self, distance: f32) -> LandscapeMesh {
+    fn chunked_mesh(&self, distance: Option<f32>) -> LandscapeMesh {
         let mut mesh = LandscapeMesh {
+            pale_ground: self.pale_basin,
+            terrain_grid: [self.size_m * 0.5, self.size_m / self.tile_count() as f32],
             vertices: Vec::new(),
             sections: [(0..0, [0; 3]), (0..0, [0; 3]), (0..0, [0; 3])],
             chunks: Vec::new(),
-            lod_distance: distance,
+            lod_distance: distance.unwrap_or(f32::INFINITY),
         };
         let normals: Vec<_> = (0..SIDE)
             .flat_map(|z| (0..SIDE).map(move |x| self.normal(x, z)))
@@ -335,16 +424,17 @@ impl Landscape {
                 vertices.extend(normals[z * SIDE + x].to_array());
             }
         };
-        for zt in 0..TILE_COUNT {
-            for xt in 0..TILE_COUNT {
-                let (x0, z0) = (xt * TILE_CELLS, zt * TILE_CELLS);
-                let (x1, z1) = (x0 + TILE_CELLS, z0 + TILE_CELLS);
+        let cells = self.tile_cells();
+        for zt in 0..self.tile_count() {
+            for xt in 0..self.tile_count() {
+                let (x0, z0) = (xt * cells, zt * cells);
+                let (x1, z1) = (x0 + cells, z0 + cells);
                 let trees: Vec<_> = self
                     .trees
                     .iter()
                     .filter_map(|&id| {
-                        let (p, h) = Self::tree_cell(id);
-                        let c = p + Vec2::splat(HALF);
+                        let (p, h) = self.tree_cell(id);
+                        let c = self.world_to_grid(p);
                         if c.x >= x0 as f32
                             && c.x < x1 as f32
                             && c.y >= z0 as f32
@@ -419,13 +509,24 @@ impl Landscape {
                     }
                     let leaves = (vertices.len() / 6) as i32;
                     [
-                        (start..ground, [157, 144, 105]),
+                        (
+                            start..ground,
+                            if self.pale_basin {
+                                [194, 178, 145]
+                            } else {
+                                [157, 144, 105]
+                            },
+                        ),
                         (ground..trunk, [113, 78, 48]),
                         (trunk..leaves, [47, 114, 75]),
                     ]
                 };
                 let near = make_sections(false);
-                let far = make_sections(true);
+                let far = if distance.is_some() {
+                    make_sections(true)
+                } else {
+                    near.clone()
+                };
                 mesh.chunks.push(TerrainChunk {
                     center: self.tile_center(xt, zt),
                     near,
@@ -435,6 +536,32 @@ impl Landscape {
         }
         mesh
     }
+}
+
+fn soft01(t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+fn basin_noise(p: Vec2) -> f32 {
+    let grid = p.floor();
+    let x = grid.x as i32;
+    let z = grid.y as i32;
+    let t = p - grid;
+    let hash = |x: i32, z: i32| {
+        let mut h = (x as u32).wrapping_mul(0x9e3779b1) ^ (z as u32).rotate_left(16) ^ 0x61c88647;
+        h ^= h >> 16;
+        h = h.wrapping_mul(0x7feb352d);
+        h ^= h >> 15;
+        h = h.wrapping_mul(0x846ca68b);
+        ((h ^ (h >> 16)) & 0xffff) as f32 / 65_535.0
+    };
+    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    lerp(
+        lerp(hash(x, z), hash(x + 1, z), soft01(t.x)),
+        lerp(hash(x, z + 1), hash(x + 1, z + 1), soft01(t.x)),
+        soft01(t.y),
+    )
 }
 
 fn cone(out: &mut Vec<f32>, pos: Vec3, radius: f32, height: f32, sides: usize) {
@@ -488,12 +615,89 @@ mod tests {
     }
 
     #[test]
+    fn basin_centers_at_zero_and_sized_brush_ray_and_geometry_agree() {
+        let mut land = Landscape::basin();
+        assert!(land.valid() && land.trees.is_empty());
+        assert_eq!(land.height(Vec2::ZERO), Some(0.0));
+        assert_eq!(land.point(0, 0).x, -48.);
+        assert_eq!(land.point(CELLS, CELLS).z, 48.);
+        assert!(land.heights.iter().copied().fold(0.0, f32::max) > 7.);
+        land.size_m = 120.;
+        let p = Vec2::new(38.5, -20.75);
+        let before = land.height(p).unwrap();
+        land.dab(Brush::Raise, p, 7., 2., 0.);
+        let after = land.height(p).unwrap();
+        assert!(after > before + 0.6);
+        let hit = land.ray_hit(vec3(p.x, 19., p.y), Vec3::NEG_Y).unwrap();
+        assert!((hit.y - after).abs() < 1e-5);
+        assert_eq!(
+            land.height(Vec2::new(60., 0.)),
+            Some(land.point(CELLS, CELLS / 2).y)
+        );
+        assert_eq!(land.height(Vec2::new(60.01, 0.)), None);
+        land.dab(Brush::PaintTrees, p, 8., 1., 0.);
+        assert!(!land.trees.is_empty());
+        let tree = land.tree_cell(land.trees[0]).0;
+        land.size_m *= 2.;
+        assert!(land.tree_cell(land.trees[0]).0.abs_diff_eq(tree * 2., 1e-5));
+        let reopened: Landscape =
+            serde_json::from_str(&serde_json::to_string(&land).unwrap()).unwrap();
+        assert_eq!(reopened, land);
+        land.components = 3;
+        assert!(!land.valid());
+        land.components = 4;
+        land.size_m = 0.;
+        assert!(!land.valid());
+    }
+
+    #[test]
+    fn each_component_partition_keeps_crack_free_neighbor_edges() {
+        let mut land = Landscape::basin();
+        land.size_m = 73.5;
+        for count in COMPONENT_CHOICES {
+            land.components = count;
+            let cells = land.tile_cells();
+            let mesh = land.mesh();
+            assert_eq!(mesh.chunks.len(), count * count);
+            let has = |section: &Range<i32>, point: Vec3| {
+                section
+                    .clone()
+                    .any(|i| mesh.vertices[i as usize * 6..i as usize * 6 + 3] == point.to_array())
+            };
+            for zt in 0..count {
+                for xt in 0..count {
+                    let tile = &mesh.chunks[zt * count + xt];
+                    assert_eq!(tile.near[0].0.len(), cells * cells * 6);
+                    assert!(tile.far[0].0.len() < tile.near[0].0.len());
+                    for n in 0..=cells {
+                        if xt + 1 < count {
+                            let p = land.point((xt + 1) * cells, zt * cells + n);
+                            assert!(
+                                has(&tile.far[0].0, p)
+                                    && has(&mesh.chunks[zt * count + xt + 1].near[0].0, p)
+                            );
+                        }
+                        if zt + 1 < count {
+                            let p = land.point(xt * cells + n, (zt + 1) * cells);
+                            assert!(
+                                has(&tile.far[0].0, p)
+                                    && has(&mesh.chunks[(zt + 1) * count + xt].near[0].0, p)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn outdoor_chunks_reduce_geometry_and_keep_every_high_detail_edge_vertex() {
-        let land = Landscape::outdoor();
+        let land = Landscape::basin();
         let mesh = land.mesh();
         assert_eq!(mesh.chunks.len(), TILE_COUNT * TILE_COUNT);
         let tile = &mesh.chunks[0];
-        assert_eq!(tile.near[0].0.len(), TILE_CELLS * TILE_CELLS * 6);
+        let tile_cells = land.tile_cells();
+        assert_eq!(tile.near[0].0.len(), tile_cells * tile_cells * 6);
         assert!(tile.far[0].0.len() < tile.near[0].0.len());
         let has = |sections: &[(Range<i32>, [u8; 3]); 3], point: Vec3| {
             sections[0]
@@ -501,8 +705,8 @@ mod tests {
                 .clone()
                 .any(|i| mesh.vertices[i as usize * 6..i as usize * 6 + 3] == point.to_array())
         };
-        for z in 0..=TILE_CELLS {
-            let point = land.point(TILE_CELLS, z);
+        for z in 0..=tile_cells {
+            let point = land.point(tile_cells, z);
             assert!(has(&mesh.chunks[0].far, point) && has(&mesh.chunks[1].near, point));
         }
         assert_eq!(tile.sections(tile.center, 25.)[0], tile.near[0]);

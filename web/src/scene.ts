@@ -39,7 +39,7 @@ const key = z.strictObject({
 });
 const object = z.strictObject({
   name,
-  shape: z.enum(["sphere", "box"]),
+  shape: z.enum(["sphere", "box", "sphere_octant", "sphere_octant_mirrored"]),
   position: vector(-1000, 1000),
   rotation: vector(-360, 360),
   size: vector(0.05, 100),
@@ -75,6 +75,10 @@ export const schema = z.strictObject({
     sun_azimuth: z.number().min(-180).max(180).optional(),
     sun_elevation: z.number().min(-90).max(90).optional(),
     sun_strength: z.number().min(0).max(8).optional(),
+    use_sun_temperature: z.boolean().optional(),
+    sun_temperature_k: z.number().min(1700).max(12000).optional(),
+    sun_disk: z.boolean().optional(),
+    sun_source_angle_deg: z.number().min(0.1).max(5).optional(),
     fog_density: z.number().min(0).max(0.08).optional(),
     cloud_cover: z.number().min(0).max(1).optional(),
     post: z.strictObject({
@@ -100,6 +104,9 @@ export const schema = z.strictObject({
   }).optional(),
   landscape: z.strictObject({
     heights: z.array(z.number().min(-8).max(14)).length(1089),
+    size_m: z.number().min(8).max(512).optional(),
+    components: z.int().refine((v) => [1, 2, 4, 8].includes(v)).optional(),
+    pale_basin: z.boolean().optional(),
     hlod_distance: z.number().min(10).max(200).nullable().optional(),
     trees: z.array(z.int().min(0).max(575))
       .refine((ids) => ids.every((id, i) => i === 0 || id > ids[i - 1]), "Foliage cells must be sorted and unique")

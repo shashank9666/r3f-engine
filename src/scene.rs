@@ -18,6 +18,20 @@ fn is_false(value: &bool) -> bool {
 pub enum Shape {
     Box,
     Sphere,
+    #[serde(rename = "sphere_octant")]
+    SphereOctant,
+    #[serde(rename = "sphere_octant_mirrored")]
+    SphereOctantMirrored,
+}
+
+impl Shape {
+    pub fn sphere_octant_sign(self) -> Option<Vec3> {
+        match self {
+            Self::SphereOctant => Some(Vec3::ONE),
+            Self::SphereOctantMirrored => Some(Vec3::new(-1., 1., 1.)),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -135,14 +149,31 @@ impl Object {
                 }
                 (near, far)
             }
-            Shape::Sphere => {
+            Shape::Sphere | Shape::SphereOctant | Shape::SphereOctantMirrored => {
+                let sign = self.shape.sphere_octant_sign();
+                let p = p + sign.unwrap_or(Vec3::ZERO) * crate::mesh_ops::OCTANT_ORIGIN;
                 let a = v.length_squared();
                 let b = p.dot(v);
                 let delta = b * b - a * (p.length_squared() - 0.25);
                 if delta < 0. {
                     return None;
                 }
-                ((-b - delta.sqrt()) / a, (-b + delta.sqrt()) / a)
+                let (mut near, mut far) = ((-b - delta.sqrt()) / a, (-b + delta.sqrt()) / a);
+                if let Some(sign) = sign {
+                    let (p, d) = (p * sign, v * sign);
+                    for axis in 0..3 {
+                        if d[axis].abs() < 1e-8 {
+                            if p[axis] < 0. {
+                                return None;
+                            }
+                        } else if d[axis] > 0. {
+                            near = near.max(-p[axis] / d[axis]);
+                        } else {
+                            far = far.min(-p[axis] / d[axis]);
+                        }
+                    }
+                }
+                (near, far)
             }
         };
         (near <= far && far >= 0.).then_some(near.max(0.))
@@ -228,15 +259,7 @@ impl Scene {
         let mut scene = Self::example();
         scene.name = "Basic Outdoor".into();
         scene.objects.clear();
-        let mut land = crate::landscape::Landscape::outdoor();
-        for point in [
-            Vec2::new(-11., -9.),
-            Vec2::new(11., -8.),
-            Vec2::new(-12., 6.),
-            Vec2::new(12., 6.),
-        ] {
-            land.dab(crate::landscape::Brush::PaintTrees, point, 3.0, 1., 0.);
-        }
+        let land = crate::landscape::Landscape::basin();
         let mut marker = Object::new(
             Shape::Box,
             0,
@@ -254,8 +277,12 @@ impl Scene {
         scene.lighting.sun_azimuth = -45.;
         scene.lighting.sun_elevation = 28.;
         scene.lighting.sun_strength = 1.22;
-        scene.lighting.fog_density = 0.006;
-        scene.lighting.cloud_cover = 0.42;
+        scene.lighting.use_sun_temperature = true;
+        scene.lighting.sun_temperature_k = 5550.;
+        scene.lighting.sun_disk = true;
+        scene.lighting.sun_source_angle_deg = 0.75;
+        scene.lighting.fog_density = 0.0028;
+        scene.lighting.cloud_cover = 0.57;
         scene
     }
 

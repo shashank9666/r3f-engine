@@ -12,6 +12,7 @@ mod render;
 mod rig;
 mod scene;
 mod stage;
+mod terrain_io;
 mod ui;
 mod viewport;
 

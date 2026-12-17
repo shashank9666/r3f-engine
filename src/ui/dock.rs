@@ -280,6 +280,52 @@ fn properties(ui: &mut Ui, o: &mut Object, search: &str, category: usize) {
     }
 }
 
+fn environment_row(
+    ui: &mut Ui,
+    name: &str,
+    kind: &str,
+    icon: Icon,
+    depth: u32,
+    folder_open: Option<bool>,
+) -> Response {
+    let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 20.), Sense::click());
+    let p = ui.painter();
+    let c = r.left_center() + vec2(71. + depth as f32 * 15., 0.);
+    if response.hovered() {
+        p.rect_filled(r, 0, HOVER);
+    } else if folder_open.is_some() {
+        p.rect_filled(r, 0, Color32::from_rgb(35, 38, 43));
+    }
+    if let Some(open) = folder_open {
+        glyph(
+            p,
+            c - vec2(13., 0.),
+            if open { Icon::Down } else { Icon::Arrow },
+            MUTED,
+        );
+    }
+    glyph(p, c, icon, if folder_open.is_some() { GOLD } else { MUTED });
+    label(
+        &ui.painter_at(Rect::from_min_max(r.min, r.max - vec2(108., 0.))),
+        c + vec2(14., 0.),
+        name,
+        11.8,
+        TEXT,
+    );
+    label(p, r.right_center() - vec2(104., 0.), kind, 11., MUTED);
+    response
+}
+
+fn folder_row(ui: &mut Ui, name: &str, depth: u32, default_open: bool) -> bool {
+    let id = ui.id().with(("environment-folder", name));
+    let mut open = ui.data_mut(|d| d.get_temp::<bool>(id).unwrap_or(default_open));
+    if environment_row(ui, name, "Folder", Icon::Folder, depth, Some(open)).clicked() {
+        open = !open;
+        ui.data_mut(|d| d.insert_temp(id, open));
+    }
+    open
+}
+
 impl Editor {
     pub(super) fn dock(&mut self, ctx: &Context, q: &mut Option<Action>) {
         if !self.workspace.show_tree && !self.workspace.show_details {
@@ -299,7 +345,13 @@ impl Editor {
                     TopBottomPanel::top("outliner")
                         .frame(Frame::NONE.fill(PANEL))
                         .resizable(true)
-                        .default_height(h * 0.36)
+                        .default_height(
+                            h * if self.doc.scene.landscape.is_some() {
+                                0.48
+                            } else {
+                                0.36
+                            },
+                        )
                         .height_range(126.0..=(h - 145.).max(126.))
                         .show_inside(ui, |ui| self.outliner(ui, q));
                     ui.add_space(4.);
@@ -453,69 +505,7 @@ impl Editor {
                         return;
                     }
                     if !layered && self.workspace.filter == 0 {
-                        if self.doc.scene.landscape.is_some()
-                            && (filter.is_empty()
-                                || "lighting sun sky clouds fog haze".contains(&filter))
-                        {
-                            CollapsingHeader::new("Lighting")
-                                .default_open(false)
-                                .show(ui, |ui| {
-                                    for name in [
-                                        "Directional Light",
-                                        "Sky Fill",
-                                        "Height Haze",
-                                        "Procedural Clouds",
-                                    ] {
-                                        if ui
-                                            .button(name)
-                                            .on_hover_text("Open live environment controls")
-                                            .clicked()
-                                        {
-                                            self.workspace.world = true;
-                                            self.workspace.show_details = true;
-                                        }
-                                    }
-                                });
-                        }
-                        if let Some(land) = &self.doc.scene.landscape {
-                            if land.hlod_distance.is_some()
-                                && (filter.is_empty()
-                                    || "landscape terrain hlod chunks".contains(&filter))
-                            {
-                                let mut focus = None;
-                                CollapsingHeader::new("Landscape / HLOD Chunks")
-                                    .default_open(false)
-                                    .show(ui, |ui| {
-                                        for z in 0..crate::landscape::TILE_COUNT {
-                                            for x in 0..crate::landscape::TILE_COUNT {
-                                                let center = land.tile_center(x, z);
-                                                let distance = glam::Vec2::new(
-                                                    self.camera.eye().x - center.x,
-                                                    self.camera.eye().z - center.z,
-                                                )
-                                                .length();
-                                                let lod = if distance
-                                                    > land.hlod_distance.unwrap_or_default()
-                                                {
-                                                    "Proxy"
-                                                } else {
-                                                    "Detail"
-                                                };
-                                                if ui
-                                                    .button(format!("Tile {x},{z}   ·   {lod}"))
-                                                    .on_hover_text("Frame terrain chunk")
-                                                    .clicked()
-                                                {
-                                                    focus = Some(center);
-                                                }
-                                            }
-                                        }
-                                    });
-                                if let Some(center) = focus {
-                                    self.focus_terrain_chunk(center);
-                                }
-                            }
-                        }
+                        self.environment_tree(ui, q, &filter);
                     }
                     for level in 0..if layered { 2 } else { 1 } {
                         if layered {
@@ -662,6 +652,118 @@ impl Editor {
             11.5,
             TEXT,
         );
+    }
+
+    fn environment_tree(&mut self, ui: &mut Ui, q: &mut Option<Action>, filter: &str) {
+        let Some(land) = &self.doc.scene.landscape else {
+            return;
+        };
+        let group_matches = |names: &[&str]| {
+            filter.is_empty()
+                || names
+                    .iter()
+                    .any(|n| n.to_ascii_lowercase().contains(filter))
+        };
+        let mut frame = None;
+        if let Some(distance) = land.hlod_distance {
+            if group_matches(&["HLOD", "Terrain Proxies", "Proxy Tile"])
+                && folder_row(ui, "HLOD", 1, true)
+            {
+                if folder_row(ui, "Terrain Proxies", 2, false) {
+                    for z in 0..land.tile_count() {
+                        for x in 0..land.tile_count() {
+                            let center = land.tile_center(x, z);
+                            let eye = self.camera.eye();
+                            let tier = if glam::Vec2::new(eye.x - center.x, eye.z - center.z)
+                                .length()
+                                > distance
+                            {
+                                "Proxy"
+                            } else {
+                                "Detail"
+                            };
+                            if environment_row(
+                                ui,
+                                &format!("Tile {x},{z}"),
+                                tier,
+                                Icon::Grid,
+                                3,
+                                None,
+                            )
+                            .clicked()
+                            {
+                                frame = Some(center);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let lights = [
+            ("Directional Light", "Environment", Icon::Sun),
+            ("Sky Atmosphere", "Procedural Sky", Icon::Globe),
+            ("Sky Fill", "Environment", Icon::Sun),
+            ("Height Haze", "Depth Haze", Icon::Layers),
+            ("Procedural Clouds", "Sky Shading", Icon::World),
+        ];
+        if group_matches(&[
+            "Lighting",
+            "Directional Light",
+            "Sky Atmosphere",
+            "Sky Fill",
+            "Height Haze",
+            "Procedural Clouds",
+        ]) && folder_row(ui, "Lighting", 1, true)
+        {
+            for (name, kind, icon) in lights {
+                if (filter.is_empty()
+                    || "lighting".contains(filter)
+                    || name.to_ascii_lowercase().contains(filter))
+                    && environment_row(ui, name, kind, icon, 2, None)
+                        .on_hover_text("Open environment settings")
+                        .clicked()
+                {
+                    self.workspace.post_tab = false;
+                    self.workspace.world = true;
+                    self.workspace.show_details = true;
+                }
+            }
+        }
+        if group_matches(&["Landscape", "Manage Landscape", "Terrain Component"])
+            && folder_row(ui, "Landscape", 1, false)
+        {
+            if environment_row(
+                ui,
+                "Manage Landscape",
+                "Terrain Settings",
+                Icon::Settings,
+                2,
+                None,
+            )
+            .clicked()
+            {
+                *q = Some(Action::SelectWorkspace(2));
+            }
+            for z in 0..land.tile_count() {
+                for x in 0..land.tile_count() {
+                    if environment_row(
+                        ui,
+                        &format!("Component {x},{z}"),
+                        "Landscape Tile",
+                        Icon::World,
+                        2,
+                        None,
+                    )
+                    .clicked()
+                    {
+                        frame = Some(land.tile_center(x, z));
+                    }
+                }
+            }
+        }
+        if let Some(point) = frame {
+            self.focus_terrain_chunk(point);
+        }
     }
 
     fn post_processing(&mut self, ui: &mut Ui, edit: bool) {
@@ -900,97 +1002,130 @@ impl Editor {
         }
 
         if self.workspace.world {
-            if !header(ui, "World", "") {
-                return;
-            }
-            prop(ui, "Level Name", |ui| {
-                ui.add_enabled(
-                    edit,
-                    TextEdit::singleline(&mut self.doc.scene.name)
-                        .char_limit(64)
-                        .desired_width(ui.available_width()),
-                );
-            });
-            prop(ui, "Gravity", |ui| {
-                ui.label("−9.81 m/s² on Y");
-            });
-            prop(ui, "Physics", |ui| {
-                ui.label("Rapier  ·  60 Hz");
-            });
-            prop(ui, "Grid", |ui| {
-                ui.checkbox(&mut self.grid, "Show grid");
-            });
-            prop(ui, "Camera speed", |ui| {
-                ui.add(Slider::new(&mut self.workspace.speed, 0.1..=3.));
-            });
-            if header(ui, "Color & Environment", "") {
-                ui.add_enabled_ui(edit, |ui| {
-                    use crate::stage::{Lighting, ToneMap};
-                    let light = &mut self.doc.scene.lighting;
-                    prop(ui, "Tone Mapping", |ui| {
-                        ComboBox::from_id_salt("tone_mapping")
-                            .selected_text(light.tone_mapping.label())
-                            .show_ui(ui, |ui| {
-                                for mode in ToneMap::ALL {
-                                    ui.selectable_value(
-                                        &mut light.tone_mapping,
-                                        mode,
-                                        mode.label(),
-                                    );
-                                }
+            ScrollArea::vertical()
+                .id_salt("world_and_environment_details")
+                .show(ui, |ui| {
+                    if !header(ui, "World", "") {
+                        return;
+                    }
+                    prop(ui, "Level Name", |ui| {
+                        ui.add_enabled(
+                            edit,
+                            TextEdit::singleline(&mut self.doc.scene.name)
+                                .char_limit(64)
+                                .desired_width(ui.available_width()),
+                        );
+                    });
+                    prop(ui, "Gravity", |ui| {
+                        ui.label("−9.81 m/s² on Y");
+                    });
+                    prop(ui, "Physics", |ui| {
+                        ui.label("Rapier  ·  60 Hz");
+                    });
+                    prop(ui, "Grid", |ui| {
+                        ui.checkbox(&mut self.grid, "Show grid (G)").on_hover_text(
+                            "Show the viewport grid and surface-aligned terrain tile boundaries",
+                        );
+                    });
+                    prop(ui, "Camera speed", |ui| {
+                        ui.add(Slider::new(&mut self.workspace.speed, 0.1..=3.));
+                    });
+                    if header(ui, "Color & Environment", "") {
+                        ui.add_enabled_ui(edit, |ui| {
+                            use crate::stage::{Lighting, ToneMap};
+                            let light = &mut self.doc.scene.lighting;
+                            prop(ui, "Tone Mapping", |ui| {
+                                ComboBox::from_id_salt("tone_mapping")
+                                    .selected_text(light.tone_mapping.label())
+                                    .show_ui(ui, |ui| {
+                                        for mode in ToneMap::ALL {
+                                            ui.selectable_value(
+                                                &mut light.tone_mapping,
+                                                mode,
+                                                mode.label(),
+                                            );
+                                        }
+                                    });
                             });
-                    });
-                    prop(ui, "Exposure", |ui| {
-                        ui.add(
-                            DragValue::new(&mut light.exposure_ev)
-                                .speed(0.04)
-                                .range(-6. ..=6.)
-                                .suffix(" EV"),
-                        );
-                    });
-                    prop(ui, "Sky Brightness", |ui| {
-                        ui.add(
-                            DragValue::new(&mut light.sky_brightness)
-                                .speed(0.03)
-                                .range(0. ..=4.)
-                                .suffix("×"),
-                        );
-                    });
-                    prop(ui, "Sun Azimuth", |ui| {
-                        ui.add(
-                            DragValue::new(&mut light.sun_azimuth)
-                                .speed(1.)
-                                .range(-180. ..=180.)
+                            prop(ui, "Exposure", |ui| {
+                                ui.add(
+                                    DragValue::new(&mut light.exposure_ev)
+                                        .speed(0.04)
+                                        .range(-6. ..=6.)
+                                        .suffix(" EV"),
+                                );
+                            });
+                            prop(ui, "Sky Brightness", |ui| {
+                                ui.add(
+                                    DragValue::new(&mut light.sky_brightness)
+                                        .speed(0.03)
+                                        .range(0. ..=4.)
+                                        .suffix("×"),
+                                );
+                            });
+                            prop(ui, "Sun Azimuth", |ui| {
+                                ui.add(
+                                    DragValue::new(&mut light.sun_azimuth)
+                                        .speed(1.)
+                                        .range(-180. ..=180.)
+                                        .suffix("°"),
+                                );
+                            });
+                            prop(ui, "Sun Elevation", |ui| {
+                                ui.add(
+                                    DragValue::new(&mut light.sun_elevation)
+                                        .speed(0.5)
+                                        .range(-90. ..=90.)
+                                        .suffix("°"),
+                                );
+                            });
+                            for (name, value, range) in [
+                                ("Sun Intensity", &mut light.sun_strength, 0. ..=8.),
+                                ("Height Haze", &mut light.fog_density, 0. ..=0.08),
+                                ("Cloud Cover", &mut light.cloud_cover, 0. ..=1.),
+                            ] {
+                                prop(ui, name, |ui| {
+                                    ui.add(
+                                        DragValue::new(value)
+                                            .range(range)
+                                            .speed(0.001)
+                                            .fixed_decimals(3),
+                                    );
+                                });
+                            }
+                            prop(ui, "Use Temperature", |ui| {
+                                ui.checkbox(&mut light.use_sun_temperature, "Sun color");
+                            });
+                            prop(ui, "Temperature", |ui| {
+                                ui.add_enabled(
+                                    light.use_sun_temperature,
+                                    DragValue::new(&mut light.sun_temperature_k)
+                                        .range(1700. ..=12000.)
+                                        .speed(20.)
+                                        .suffix(" K"),
+                                );
+                            });
+                            prop(ui, "Sun Disk", |ui| {
+                                ui.checkbox(&mut light.sun_disk, "Show in sky");
+                            });
+                            prop(ui, "Sun Source Angle", |ui| {
+                                ui.add_enabled(
+                            light.sun_disk,
+                            DragValue::new(&mut light.sun_source_angle_deg)
+                                .range(0.1..=5.)
+                                .speed(0.01)
                                 .suffix("°"),
+                        )
+                        .on_hover_text(
+                            "Apparent disk diameter. This does not change the shadow filtering.",
                         );
-                    });
-                    prop(ui, "Sun Elevation", |ui| {
-                        ui.add(
-                            DragValue::new(&mut light.sun_elevation)
-                                .speed(0.5)
-                                .range(-90. ..=90.)
-                                .suffix("°"),
-                        );
-                    });
-                    for (name, value, range) in [
-                        ("Sun Intensity", &mut light.sun_strength, 0. ..=8.),
-                        ("Height Haze", &mut light.fog_density, 0. ..=0.08),
-                        ("Cloud Cover", &mut light.cloud_cover, 0. ..=1.),
-                    ] {
-                        prop(ui, name, |ui| {
-                            ui.add(
-                                DragValue::new(value)
-                                    .range(range)
-                                    .speed(0.001)
-                                    .fixed_decimals(3),
-                            );
+                            });
+                            if ui.button("Reset lighting").clicked() {
+                                *light = Lighting::default();
+                            }
                         });
                     }
-                    if ui.button("Reset lighting").clicked() {
-                        *light = Lighting::default();
-                    }
                 });
-            }
             return;
         }
         let Some(i) = self.doc.selected else {

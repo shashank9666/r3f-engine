@@ -233,19 +233,23 @@ impl Editor {
                         );
                     }
                 });
+                let sphere_selected = self
+                    .doc
+                    .selected
+                    .is_some_and(|i| self.doc.scene.objects[i].shape == Primitive::Sphere);
                 ui.menu_button("Fracture", |ui| {
                     item(
                         ui,
                         q,
-                        "Box grid: 8 physics pieces",
-                        FractureBox([2; 3]),
-                        edit && box_selected,
+                        "Fracture into 8 physics pieces",
+                        Fracture([2; 3]),
+                        edit && (box_selected || sphere_selected),
                     );
                     item(
                         ui,
                         q,
                         "Box grid: 12 physics pieces",
-                        FractureBox([3, 2, 2]),
+                        Fracture([3, 2, 2]),
                         edit && box_selected,
                     );
                 });

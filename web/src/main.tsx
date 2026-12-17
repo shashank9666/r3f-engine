@@ -1,8 +1,8 @@
-import { Suspense, useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Canvas, useThree } from "@react-three/fiber";
-import { Physics, RigidBody, BallCollider, CuboidCollider } from "@react-three/rapier";
-import { Color, MathUtils, PerspectiveCamera, Vector3 } from "three";
+import { Physics, RigidBody, BallCollider, CuboidCollider, ConvexHullCollider } from "@react-three/rapier";
+import { BufferGeometry, Float32BufferAttribute, Color, MathUtils, PerspectiveCamera, Vector3 } from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { ScenePostEffects } from "./PostEffects";
 import example from "../../scenes/drop-yard.json";
@@ -63,12 +63,59 @@ function StageLight({ settings }: { settings: Scene["lighting"] }) {
   </>;
 }
 
+// Mirrors native mesh_ops::sphere_octant_mesh: authored center-of-mass pivot,
+// radial outer normals, and three flat quarter-disc caps.
+function octantMesh(size: SceneObject["size"], sign: number) {
+  const n = 16;
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const ring = (i: number, j: number) => {
+    const a = i * Math.PI / (2 * n);
+    const b = j * Math.PI / (2 * n);
+    return new Vector3(j === n ? 0 : Math.sin(a) * Math.cos(b), i === n ? 0 : Math.cos(a),
+      Math.sin(a) * Math.sin(b));
+  };
+  const scale = new Vector3(sign * size[0], size[1], size[2]);
+  const normalScale = new Vector3(sign / size[0], 1 / size[1], 1 / size[2]);
+  const emit = (a: Vector3, b: Vector3, c: Vector3, hard?: Vector3) => {
+    const points = [a, b, c];
+    const p = points.map(v => v.clone().multiplyScalar(0.5).addScalar(-0.1875).multiply(scale));
+    const normalsHere = points.map(v => (hard ?? v).clone().multiply(normalScale).normalize());
+    const cross = p[1].clone().sub(p[0]).cross(p[2].clone().sub(p[0]));
+    if (cross.lengthSq() === 0) return;
+    const order = cross.dot(normalsHere[0]) < 0 ? [0, 2, 1] : [0, 1, 2];
+    for (const i of order) {
+      positions.push(...p[i].toArray());
+      normals.push(...normalsHere[i].toArray());
+    }
+  };
+  const origin = new Vector3();
+  const negX = new Vector3(-1, 0, 0), negY = new Vector3(0, -1, 0), negZ = new Vector3(0, 0, -1);
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) {
+      const a = ring(i,j), b = ring(i+1,j), c = ring(i+1,j+1), d = ring(i,j+1);
+      emit(a,b,c);
+      emit(a,c,d);
+    }
+    emit(origin, ring(i,n), ring(i+1,n), negX);
+    emit(origin, ring(n,i), ring(n,i+1), negY);
+    emit(origin, ring(i,0), ring(i+1,0), negZ);
+  }
+  const geometry = new BufferGeometry();
+  geometry.setAttribute("position", new Float32BufferAttribute(positions, 3));
+  geometry.setAttribute("normal", new Float32BufferAttribute(normals, 3));
+  return { geometry, hull: new Float32Array(positions) };
+}
+
 function Body({ object }: { object: SceneObject }) {
   const [x, y, z] = object.size;
   const [rx, ry, rz] = object.rotation.map(MathUtils.degToRad);
   const [r, g, b] = object.color;
   const color = new Color((r << 16) | (g << 8) | b);
   const sphere = object.shape === "sphere";
+  const sign = object.shape === "sphere_octant" ? 1 : object.shape === "sphere_octant_mirrored" ? -1 : 0;
+  const shard = useMemo(() => sign ? octantMesh([x, y, z], sign) : null, [sign, x, y, z]);
+  useEffect(() => () => { shard?.geometry.dispose(); }, [shard]);
   const contact = { friction: object.friction, restitution: object.restitution };
   return (
     <RigidBody
@@ -78,12 +125,14 @@ function Body({ object }: { object: SceneObject }) {
       ccd={object.dynamic}
       colliders={false}
     >
-      {sphere
-        ? <BallCollider args={[x / 2]} {...contact} />
+      {shard
+        ? <ConvexHullCollider args={[shard.hull]} {...contact} />
+        : sphere ? <BallCollider args={[x / 2]} {...contact} />
         : <CuboidCollider args={[x / 2, y / 2, z / 2]} {...contact} />}
       <mesh castShadow receiveShadow>
-        {sphere
-          ? <sphereGeometry args={[x / 2, 48, 32]} />
+        {shard
+          ? <primitive object={shard.geometry} attach="geometry" />
+          : sphere ? <sphereGeometry args={[x / 2, 48, 32]} />
           : <boxGeometry args={object.size} />}
         <meshStandardMaterial color={color} roughness={0.46} />
       </mesh>

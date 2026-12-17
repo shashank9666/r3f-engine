@@ -7,6 +7,9 @@ uniform sampler2DShadow shadow_map;
 out vec4 result;
 uniform float sky_brightness, sun_strength, fog_density;
 uniform int casts_sun;
+uniform vec3 sun_tint;
+uniform int terrain_grid_on;
+uniform vec2 terrain_grid;
 // DISPLAY_COLOR
 float shadow(){
     if(any(lessThan(shadow_pos,vec3(0.)))||any(greaterThan(shadow_pos,vec3(1.)))) return 1.;
@@ -54,9 +57,35 @@ void main(){
     }
     if(shading==3) {result=vec4(n*.5+.5,1.);return;}
     vec3 v=normalize(eye-world_pos);
+    float ground_tint=1.;
+    if (flags.y==2) {
+        // Shared world coordinates keep this pale, rough surface continuous across LOD seams.
+        vec2 p=world_pos.xz;
+        vec2 footprint=fwidth(p);
+        float fine=1.-smoothstep(.08,.65,max(footprint.x,footprint.y));
+        float a=dot(p,vec2(2.4,1.3)) + sin(p.y*1.4)*1.1;
+        float b=dot(p,vec2(-1.8,2.9)) + cos(p.x*1.3)*1.5;
+        float c=dot(p,vec2(0.57,-0.44)) + sin(p.y*.53)*1.2;
+        vec2 slope=(vec2(2.4,1.3 + 1.54*cos(p.y*1.4))*cos(a)
+            +vec2(-1.8-1.95*sin(p.x*1.3),2.9)*cos(b))*.071*fine;
+        n=normalize(n+vec3(-slope.x,0.,-slope.y));
+        vec2 cell=floor(p*.48);
+        float check=mod(cell.x+cell.y,2.)-.5;
+        ground_tint=.94+.045*sin(c)+fine*(.031*sin(a)+.027*sin(b)+.024*check);
+        if (terrain_grid_on == 1) {
+            vec2 g = p + vec2(terrain_grid.x);
+            vec2 aa = max(fwidth(g), vec2(0.001));
+            vec2 spacing = abs(fract(g + 0.5)-0.5) / aa;
+            vec2 tile = abs(fract(g / terrain_grid.y + 0.5)-0.5) * terrain_grid.y / aa;
+            float minor = (1.0 - smoothstep(0.2, 1.2, min(spacing.x,spacing.y)))
+                        * (1.0 - smoothstep(0.15, 0.7, max(aa.x,aa.y)));
+            float major = 1.0 - smoothstep(0.3, 1.8, min(tile.x,tile.y));
+            ground_tint *= 1.0 - 0.14*minor - 0.19*major;
+        }
+    }
     float facing=clamp(dot(n,v),0.,1.);
     float edge=pow(1.-facing,3.);
-    vec3 base=color;
+    vec3 base=color*ground_tint;
     if(flags.y==1){
         if(local_normal.y>.95) base=deck(base);
         else if(abs(local_pos.y)<.20) base*=.54;
@@ -66,10 +95,10 @@ void main(){
     float diffuse=max(dot(n,sun),0.)*visibility;
     vec3 ambient=mix(vec3(.21,.23,.29),vec3(.58,.70,.90),.5+.5*n.y);
     vec3 bounce=vec3(.12,.09,.06)*max(0.,-n.y);
-    vec3 light=(ambient+bounce)*sky_brightness+vec3(1.07,.93,.73)*diffuse*sun_strength;
+    vec3 light=(ambient+bounce)*sky_brightness+sun_tint*diffuse*sun_strength;
     vec3 h=(v+sun)/max(.0001,length(v+sun));
-    float spec=pow(max(0.,dot(n,h)),52.)*.53*visibility*sun_strength;
-    vec3 rgb=pow(base,vec3(2.2))*light + vec3(spec) + sky_brightness*max(0.,.11+.12*n.y)*edge*vec3(.76,.9,1.);
+    float spec=pow(max(0.,dot(n,h)),52.)*(flags.y==2 ? .10 : .53)*visibility*sun_strength;
+    vec3 rgb=pow(base,vec3(2.2))*light + sun_tint*spec + sky_brightness*max(0.,.11+.12*n.y)*edge*vec3(.76,.9,1.);
     if(fog_density>0.) {
         float aerial = 1. - exp(-fog_density * length(eye-world_pos) * exp(-max(world_pos.y,0.)*.065));
         rgb = mix(rgb, vec3(.36,.49,.65) * sky_brightness, aerial);

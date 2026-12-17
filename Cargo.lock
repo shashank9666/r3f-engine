@@ -2498,6 +2498,7 @@ dependencies = [
  "eframe",
  "egui_glow",
  "glam",
+ "image",
  "rapier3d",
  "rfd",
  "serde",

@@ -124,6 +124,10 @@ pub struct Lighting {
     pub sun_azimuth: f32,
     pub sun_elevation: f32,
     pub sun_strength: f32,
+    pub use_sun_temperature: bool,
+    pub sun_temperature_k: f32,
+    pub sun_disk: bool,
+    pub sun_source_angle_deg: f32,
     pub fog_density: f32,
     pub cloud_cover: f32,
     #[serde(skip_serializing_if = "PostProcess::is_default")]
@@ -140,6 +144,10 @@ impl Default for Lighting {
             sun_azimuth: sun.x.atan2(sun.z).to_degrees(),
             sun_elevation: sun.y.asin().to_degrees(),
             sun_strength: 1.,
+            use_sun_temperature: false,
+            sun_temperature_k: 6500.,
+            sun_disk: false,
+            sun_source_angle_deg: 0.5357,
             fog_density: 0.,
             cloud_cover: 0.,
             post: PostProcess::default(),
@@ -158,9 +166,26 @@ impl Lighting {
             && (-180. ..=180.).contains(&self.sun_azimuth)
             && (-90. ..=90.).contains(&self.sun_elevation)
             && (0. ..=8.).contains(&self.sun_strength)
+            && (1700. ..=12000.).contains(&self.sun_temperature_k)
+            && (0.1..=5.).contains(&self.sun_source_angle_deg)
             && (0. ..=0.08).contains(&self.fog_density)
             && (0. ..=1.).contains(&self.cloud_cover)
             && self.post.valid()
+    }
+
+    // Linear tint interpolated around daylight white. Not a spectral sky model.
+    pub fn sun_tint(self) -> Vec3 {
+        if !self.use_sun_temperature {
+            return vec3(1.07, 0.93, 0.73);
+        }
+        if self.sun_temperature_k <= 6500. {
+            vec3(1., 0.30, 0.085).lerp(Vec3::ONE, ((self.sun_temperature_k - 1700.) / 4800.).sqrt())
+        } else {
+            Vec3::ONE.lerp(
+                vec3(0.66, 0.79, 1.),
+                (self.sun_temperature_k - 6500.) / 5500.,
+            )
+        }
     }
 
     pub fn sun(self) -> Vec3 {
