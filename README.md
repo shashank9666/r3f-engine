@@ -69,6 +69,8 @@ In an actor's **Details → Physics**, enable **Animate in Physics** to run posi
 
 Landscape strokes and primitive operations undo as single edits and persist in level saves. Sculpting and trees are native features; the browser preview can open the scene but does not currently show or simulate the landscape.
 
+In **Modeling Mode**, Split and Mirror offer an actor picker when the selection does not support the chosen axis. Split requires a visible intact box, while Mirror works on visible mesh actors. To make a rectangular landscape, edit **Depth (Z)** directly; this unlocks the square footprint. Landscape and Foliage show an action to return to editing if playback or a piloted camera has locked the brushes.
+
 ## Animation Dope Sheet
 
 Open **File → Open Animation Lab** for an object, shot camera, and articulated practice rig with sample keys. **Animation Mode** opens the bottom Sequencer with the Dope Sheet. Click a diamond to select that key or Shift/Ctrl-click to select more. Drag the selection to move it in time without overwriting other keys. Use the ruler to scrub, and the inspector to type values or set the selected keys' outgoing easing: Linear, Smooth, Hold, Ease In, Ease Out, or Ease In/Out.

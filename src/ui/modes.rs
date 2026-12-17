@@ -162,7 +162,17 @@ impl Editor {
     fn terrain_tools(&mut self, ui: &mut Ui, mode: Mode, action: &mut Option<Action>) {
         let can_edit = self.sim.is_none() && !self.animation_preview && self.free_camera.is_none();
         if !can_edit {
-            ui.weak("Return to Edit to use brushes.");
+            let (reason, label) = if self.sim.is_some() {
+                ("Brushes edit the level, not the physics preview.", "Stop physics and edit")
+            } else if self.animation_preview {
+                ("Brushes are locked while previewing the sequence.", "Exit preview and edit")
+            } else {
+                ("Brushes are locked while piloting a shot.", "Eject camera and edit")
+            };
+            ui.weak(reason);
+            if ui.button(label).clicked() {
+                *action = Some(Action::EditTerrain);
+            }
         }
         let mut imported = false;
         ui.add_enabled_ui(can_edit, |ui| {
@@ -211,8 +221,11 @@ impl Editor {
                         ui.end_row();
                         ui.label("Depth (Z)");
                         let mut depth = land.footprint().y;
-                        if ui.add_enabled(land.depth_m.is_some(), DragValue::new(&mut depth)
-                            .range(crate::landscape::SIZE_RANGE).speed(0.5).suffix(" m")).changed() {
+                        if ui.add(DragValue::new(&mut depth)
+                            .range(crate::landscape::SIZE_RANGE).speed(0.5).suffix(" m"))
+                            .on_hover_text("Editing depth unlocks the square footprint.")
+                            .changed()
+                        {
                             land.depth_m = Some(depth);
                         }
                         ui.end_row();
@@ -432,37 +445,103 @@ impl Editor {
     }
 
     fn mesh_tools(&self, ui: &mut Ui, action: &mut Option<Action>) {
-        let selected = self
-            .doc
-            .selected
-            .and_then(|i| self.doc.scene.objects.get(i));
-        let edit = self.sim.is_none();
-        let can_split = selected.is_some_and(|o| o.shape == Primitive::Box && o.fracture_mesh.is_none() && o.volume.is_none());
-        match selected {
-            Some(object) => {
-                ui.label(&object.name);
+        if self.sim.is_some() {
+            ui.weak("Modeling changes the level, not the physics preview.");
+            if ui.button("Stop physics and edit").clicked() {
+                *action = Some(Action::Stop);
             }
-            None => {
-                ui.weak("Select an actor in the viewport or Outliner.");
-            }
+            return;
         }
-        let mut button = |ui: &mut Ui, label: &str, enabled, command| {
-            if ui
-                .add_enabled(edit && enabled, Button::new(label))
-                .clicked()
-            {
-                *action = Some(command);
+        if self.doc.scene.objects.len() >= LIMIT {
+            ui.weak(format!("Level has {LIMIT} actors. Make room for a new actor before splitting or mirroring."));
+            return;
+        }
+        let candidates = self.doc.scene.objects.iter().enumerate()
+            .filter(|(i, _)| !self.workspace.hidden.contains(i));
+        let selected = candidates.clone().find(|(i, _)| Some(*i) == self.doc.selected);
+        if let Some((_, object)) = selected {
+            ui.label(&object.name);
+        } else {
+            ui.weak("Choose an actor from a tool below, or select one in the viewport.");
+        }
+        let can_use = |object: &crate::scene::Object, axis, mirror| {
+            if mirror { object.volume.is_none() } else {
+                crate::mesh_ops::split_box(object, axis, 0.5).is_ok()
             }
         };
-        ui.strong("Split Box (Local)");
-        for (axis, name) in ["Split X", "Split Y", "Split Z"].into_iter().enumerate() {
-            button(ui, name, can_split, Action::SplitBox(axis));
+        for (title, mirror) in [("Split Box (Local)", false), ("Mirror Duplicate (World)", true)] {
+            ui.separator();
+            ui.strong(title);
+            if !mirror {
+                ui.weak("Splitting replaces the actor. Its keys are not copied to the halves.");
+            }
+            for (axis, name) in ["X", "Y", "Z"].into_iter().enumerate() {
+                let label = format!("{} {name}", if mirror { "Mirror" } else { "Split" });
+                if let Some((index, _)) = selected.filter(|(_, object)| can_use(object, axis, mirror)) {
+                    if ui.button(&label).clicked() {
+                        *action = Some(Action::ModelActor { index, axis, mirror });
+                    }
+                } else {
+                    ui.menu_button(label, |ui| {
+                        let mut any = false;
+                        ScrollArea::vertical().max_height(220.).show(ui, |ui| {
+                            for (index, object) in candidates.clone().filter(|(_, object)| can_use(object, axis, mirror)) {
+                                any = true;
+                                if ui.button(&object.name).clicked() {
+                                    *action = Some(Action::ModelActor { index, axis, mirror });
+                                    ui.close_menu();
+                                }
+                            }
+                        });
+                        if !any {
+                            ui.weak(if mirror {
+                                "No visible mesh actors to mirror."
+                            } else {
+                                "No visible intact box can be split along this axis."
+                            });
+                            if ui.button("Add a Box").clicked() {
+                                *action = Some(Action::Add(Primitive::Box));
+                                ui.close_menu();
+                            }
+                        }
+                    });
+                }
+            }
         }
-        ui.separator();
-        ui.strong("Mirror Duplicate (World)");
-        for (axis, name) in ["Mirror X", "Mirror Y", "Mirror Z"].into_iter().enumerate() {
-            button(ui, name, selected.is_some(), Action::MirrorObject(axis));
-        }
+    }
+
+    #[cfg(feature = "capture")]
+    pub(crate) fn capture_modeling_access(&mut self) {
+        self.select_workspace(5);
+        self.doc.selected = None;
+        let before = self.doc.scene.clone();
+        let index = before.objects.iter().position(|object| crate::mesh_ops::split_box(object, 0, 0.5).is_ok())
+            .expect("fixture contains a box");
+        self.action(Action::Step);
+        self.action(Action::ModelActor { index, axis: 0, mirror: false });
+        assert_eq!(self.doc.scene, before);
+        self.action(Action::EditTerrain);
+        assert!(self.sim.is_none() && !self.animation_preview);
+        self.free_camera = Some(self.camera);
+        self.animation_preview = true;
+        self.action(Action::EditTerrain);
+        assert!(self.free_camera.is_none() && !self.animation_preview);
+        self.workspace.hidden.insert(index);
+        self.action(Action::ModelActor { index, axis: 0, mirror: false });
+        assert_eq!(self.doc.scene, before);
+        self.workspace.hidden.remove(&index);
+        self.action(Action::ModelActor { index, axis: 0, mirror: false });
+        assert_eq!(self.doc.scene.objects.len(), before.objects.len() + 1);
+        assert!(self.doc.scene.objects.last().unwrap().name.ends_with(" - B"));
+        self.action(Action::Undo);
+        assert_eq!(self.doc.scene, before);
+        assert!(self.doc.selected.is_none());
+        self.action(Action::ModelActor { index, axis: 0, mirror: true });
+        assert_eq!(self.doc.scene.objects[index], before.objects[index]);
+        assert!(self.doc.scene.objects.last().unwrap().name.ends_with(" - Mirror"));
+        self.doc.scene.validate().unwrap();
+        self.action(Action::Undo);
+        assert_eq!(self.doc.scene, before);
     }
 }
 

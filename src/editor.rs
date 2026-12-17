@@ -78,6 +78,8 @@ pub enum Action {
     OpenMaterial,
     SplitBox(usize),
     MirrorObject(usize),
+    ModelActor { index: usize, axis: usize, mirror: bool },
+    EditTerrain,
     Fracture([u8; 3]),
     ApplyFracture(crate::mesh_ops::Pattern, Option<f32>),
     ChooseFractureSource(usize),
@@ -510,7 +512,10 @@ impl Editor {
                     self.start_simulation();
                 }
             }
-            Stop => {
+            Stop | EditTerrain => {
+                if matches!(action, EditTerrain) {
+                    self.eject();
+                }
                 self.sim = None;
                 self.animation_playing = false;
                 self.animation_preview = false;
@@ -856,7 +861,7 @@ impl Editor {
                     }
                 }
             }
-            SplitBox(_) | MirrorObject(_) | Fracture(_) | ApplyFracture(..) => {
+            SplitBox(_) | MirrorObject(_) | ModelActor { .. } | Fracture(_) | ApplyFracture(..) => {
                 if matches!(action, ApplyFracture(..))
                     && (!self.fracture_draft_active()
                         || self.animation_preview
@@ -864,13 +869,21 @@ impl Editor {
                 {
                     return;
                 }
-                let Some(index) = self.doc.selected else {
+                let index = match action {
+                    ModelActor { index, .. } => Some(index),
+                    _ => self.doc.selected,
+                };
+                let Some((index, object)) = index.and_then(|i| self.doc.scene.objects.get(i).map(|object| (i, object))) else {
                     return;
                 };
-                let object = &self.doc.scene.objects[index];
+                if matches!(action, ModelActor { .. }) && self.workspace.hidden.contains(&index) {
+                    return;
+                }
                 let result = match action {
-                    SplitBox(axis) => crate::mesh_ops::split_box(object, axis, 0.5).map(Vec::from),
-                    MirrorObject(axis) => {
+                    SplitBox(axis) | ModelActor { axis, mirror: false, .. } => {
+                        crate::mesh_ops::split_box(object, axis, 0.5).map(Vec::from)
+                    }
+                    MirrorObject(axis) | ModelActor { axis, mirror: true, .. } => {
                         crate::mesh_ops::mirror_duplicate(object, axis).map(|o| vec![o])
                     }
                     Fracture(cells) => match object.shape {
@@ -891,7 +904,7 @@ impl Editor {
                         return;
                     }
                 };
-                let replacing = !matches!(action, MirrorObject(_));
+                let replacing = !matches!(action, MirrorObject(_) | ModelActor { mirror: true, .. });
                 let first = self.doc.scene.objects.len() - usize::from(replacing);
                 if first + pieces.len() > LIMIT {
                     self.workspace.log(format!(
@@ -1130,6 +1143,10 @@ impl eframe::App for Editor {
                 }
                 if std::env::var_os("R3F_CAPTURE_SEQUENCER_CONTROLS").is_some() {
                     self.capture_sequencer_controls();
+                    self.saved = self.doc.scene.clone();
+                }
+                if std::env::var_os("R3F_CAPTURE_MODELING_ACCESS").is_some() {
+                    self.capture_modeling_access();
                     self.saved = self.doc.scene.clone();
                 }
                 if let Ok(check) = std::env::var("R3F_CAPTURE_UI_ACCESS") {
