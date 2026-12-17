@@ -25,18 +25,21 @@ use eframe::egui::*;
 use icons::{glyph, Icon};
 use std::collections::{HashSet, VecDeque};
 
-const BLACK: Color32 = Color32::from_gray(15);
+// Neutral editor chrome keeps the scene as the visual focus. Blue is reserved
+// for interactive focus, selected rows, and the active tool.
+const BLACK: Color32 = Color32::from_gray(16);
 const TITLE: Color32 = Color32::from_gray(21);
-const PANEL: Color32 = Color32::from_gray(36);
-const STRIP: Color32 = Color32::from_gray(29);
-const FIELD: Color32 = Color32::from_gray(47);
-const BUTTON: Color32 = Color32::from_gray(57);
-const HOVER: Color32 = Color32::from_gray(72);
-const TEXT: Color32 = Color32::from_gray(211);
-const MUTED: Color32 = Color32::from_gray(158);
-const BLUE: Color32 = Color32::from_rgb(43, 169, 229);
-const SELECT: Color32 = Color32::from_rgb(57, 90, 121);
-const ACTIVE: Color32 = Color32::from_rgb(0, 111, 208);
+const PANEL: Color32 = Color32::from_gray(29);
+const STRIP: Color32 = Color32::from_gray(36);
+const FIELD: Color32 = Color32::from_gray(26);
+const BUTTON: Color32 = Color32::from_gray(43);
+const HOVER: Color32 = Color32::from_gray(58);
+const BORDER: Color32 = Color32::from_gray(52);
+const TEXT: Color32 = Color32::from_gray(224);
+const MUTED: Color32 = Color32::from_gray(163);
+const BLUE: Color32 = Color32::from_rgb(61, 158, 248);
+const SELECT: Color32 = Color32::from_rgb(11, 78, 135);
+const ACTIVE: Color32 = Color32::from_rgb(11, 91, 161);
 const GREEN: Color32 = Color32::from_rgb(137, 196, 62);
 const GOLD: Color32 = Color32::from_rgb(255, 176, 20);
 pub const AXES: [Color32; 3] = [
@@ -245,22 +248,25 @@ pub fn theme(ctx: &Context) {
     let mut style = (*ctx.style()).clone();
     let mut v = Visuals::dark();
     v.panel_fill = PANEL;
-    v.window_fill = FIELD;
-    v.extreme_bg_color = BLACK;
-    v.window_stroke = Stroke::new(1_f32, BLACK);
-    v.menu_corner_radius = 3.into();
-    v.override_text_color = Some(TEXT);
-    v.selection.bg_fill = ACTIVE;
-    v.selection.stroke = Stroke::new(1_f32, BLUE);
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1_f32, TITLE);
-    for (w, bg) in [
-        (&mut v.widgets.inactive, BUTTON),
-        (&mut v.widgets.hovered, HOVER),
-        (&mut v.widgets.active, ACTIVE),
-        (&mut v.widgets.open, HOVER),
+    v.window_fill = PANEL;
+    v.faint_bg_color = STRIP;
+    v.extreme_bg_color = FIELD;
+    v.code_bg_color = BLACK;
+    v.window_stroke = Stroke::new(1.0_f32, BORDER);
+    v.menu_corner_radius = 4.into();
+    v.selection.bg_fill = SELECT;
+    v.selection.stroke = Stroke::new(1.0_f32, BLUE);
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER);
+    v.widgets.noninteractive.fg_stroke.color = TEXT;
+    for (w, bg, outline) in [
+        (&mut v.widgets.inactive, BUTTON, BORDER),
+        (&mut v.widgets.hovered, HOVER, HOVER),
+        (&mut v.widgets.active, ACTIVE, BLUE),
+        (&mut v.widgets.open, HOVER, BLUE),
     ] {
         w.corner_radius = 3.into();
-        w.bg_stroke = Stroke::NONE;
+        w.fg_stroke.color = TEXT;
+        w.bg_stroke = Stroke::new(1.0_f32, outline);
         w.weak_bg_fill = bg;
         w.bg_fill = bg;
         w.expansion = 0.;
@@ -269,7 +275,7 @@ pub fn theme(ctx: &Context) {
     style.spacing.item_spacing = vec2(3., 2.);
     style.spacing.interact_size = vec2(18., 19.);
     style.spacing.button_padding = vec2(5., 2.);
-    style.spacing.menu_margin = Margin::same(4);
+    style.spacing.menu_margin = Margin::same(7);
     style.spacing.scroll.bar_width = 6.;
     style.spacing.icon_width = 13.;
     style.spacing.icon_width_inner = 9.;

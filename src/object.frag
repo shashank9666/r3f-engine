@@ -4,6 +4,8 @@ uniform vec3 eye, color, sun;
 uniform ivec3 flags; // selected, runway, grid
 uniform int shading; // 0 lit, 1 unlit, 2 wireframe, 3 world normals
 uniform sampler2DShadow shadow_map;
+uniform sampler2D shadow_depth;
+uniform float shadow_penumbra;
 out vec4 result;
 uniform float sky_brightness, sun_strength, fog_density;
 uniform int casts_sun;
@@ -21,11 +23,29 @@ uniform vec2 material_values; // metallic, perceptual roughness
 float shadow(){
     if(any(lessThan(shadow_pos,vec3(0.)))||any(greaterThan(shadow_pos,vec3(1.)))) return 1.;
     vec2 px = 1.0 / vec2(textureSize(shadow_map,0));
-    float sum=0.;
-    for(int i=-1;i<=1;i++) for(int j=-1;j<=1;j++) {
-        sum+=texture(shadow_map, shadow_pos + vec3(vec2(i,j)*px*1.45,-.00014));
+    // A fixed, deterministic pattern avoids frame-to-frame shadow shimmer.
+    const vec2 taps[12] = vec2[12](
+        vec2(-.63,-.22), vec2(.55,.31), vec2(-.28,.81), vec2(.27,-.86),
+        vec2(-.9,.37), vec2(.86,-.36), vec2(.67,.71), vec2(-.60,-.72),
+        vec2(.10,.53), vec2(.41,-.36), vec2(-.18,-.37), vec2(.08,.03));
+    float receiver = shadow_pos.z - .00014;
+    float gap = 0.;
+    float blockers = 0.;
+    float search = clamp(1.5 + max(receiver, 0.) * shadow_penumbra, 2.0, 12.0);
+    for(int i=0; i<12; ++i) {
+        float stored = texture(shadow_depth, shadow_pos.xy + taps[i]*px*search).r;
+        if(stored < receiver) {
+            gap += receiver - stored;
+            blockers += 1.;
+        }
     }
-    return sum/9.;
+    if(blockers == 0.) return texture(shadow_map, vec3(shadow_pos.xy, receiver));
+    float radius = clamp(gap / blockers * shadow_penumbra, 1.15, 12.0);
+    float sum = 0.;
+    for(int i=0; i<12; ++i) {
+        sum += texture(shadow_map, vec3(shadow_pos.xy + taps[i]*px*radius, receiver));
+    }
+    return sum / 12.;
 }
 float line(float value,float w){
     float aa=max(fwidth(value),.00001);
@@ -106,7 +126,7 @@ void main(){
         else if(abs(local_pos.y)<.20) base*=.54;
         else if(abs(local_pos.y+.31)<.027) base=vec3(.22,.73,.70);
     }
-    float visibility=casts_sun==1 ? shadow() : 0.;
+    float visibility=casts_sun==1 && dot(n,sun)>0. ? shadow() : 0.;
     float diffuse=max(dot(n,sun),0.)*visibility;
     vec3 ambient=mix(vec3(.21,.23,.29),vec3(.58,.70,.90),.5+.5*n.y);
     vec3 bounce=vec3(.12,.09,.06)*max(0.,-n.y);

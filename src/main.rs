@@ -22,6 +22,9 @@ mod viewport;
 mod weather;
 mod volumes;
 
+const SPLASH_SIZE: [f32; 2] = [720., 372.];
+const PROJECT_HUB_SIZE: [f32; 2] = [1120., 690.];
+
 fn main() {
     let new_project = std::env::args_os().nth(1).is_some_and(|arg| arg == "--new-project");
     let startup = new_project || (std::env::args_os().len() == 1 && std::env::var_os("R3F_CAPTURE").is_none());
@@ -32,13 +35,14 @@ fn main() {
                 eframe::icon_data::from_png_bytes(include_bytes!("../assets/logo.png")).unwrap(),
             )
             .with_inner_size(if startup {
-                [1120., 690.]
+                SPLASH_SIZE
             } else {
                 [1440., 900.]
             })
             .with_decorations(false)
             .with_maximized(!startup)
-            .with_min_inner_size(if startup { [850., 565.] } else { [980., 640.] }),
+            .with_resizable(!startup)
+            .with_min_inner_size(if startup { SPLASH_SIZE } else { [980., 640.] }),
         depth_buffer: 24,
         multisampling: 4,
         renderer: eframe::Renderer::Glow,
@@ -87,6 +91,7 @@ fn main() {
                     gl: gl.clone(),
                     new_project,
                     stage: StartupStage::Splash(false),
+                    shown_at: std::time::Instant::now(),
                 }));
             }
             let renderer = unsafe { render::Renderer::new(gl)? };
@@ -154,6 +159,7 @@ struct Startup {
     new_project: bool,
     gl: std::sync::Arc<eframe::glow::Context>,
     stage: StartupStage,
+    shown_at: std::time::Instant,
 }
 
 enum StartupStage {
@@ -172,7 +178,15 @@ impl eframe::App for Startup {
             use eframe::icon_data::IconDataExt;
             let splash = std::env::var_os("R3F_STARTUP_CAPTURE_SPLASH").is_some();
             ctx.request_repaint();
-            if ctx.cumulative_pass_nr() == 4 {
+            let ready = if splash {
+                ctx.cumulative_pass_nr() == 4
+            } else {
+                matches!(self.stage, StartupStage::Manager(..))
+                    && ctx.input(|i| i.screen_rect().width() >= 850.)
+                    && !ctx.data(|d| d.get_temp::<bool>(egui::Id::new("startup_qa_requested"))).unwrap_or(false)
+            };
+            if ready {
+                ctx.data_mut(|d| d.insert_temp(egui::Id::new("startup_qa_requested"), true));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
             }
             if let Some(image) = ctx.input(|i| {
@@ -211,10 +225,26 @@ impl eframe::App for Startup {
             StartupStage::LoadingProjects(_, shown) => {
                 startup_splash(ctx, "Reading recent projects…", 0.82);
                 if *shown {
+                    let minimum = std::time::Duration::from_millis(650);
+                    if let Some(wait) = minimum.checked_sub(self.shown_at.elapsed()) {
+                        ctx.request_repaint_after(wait);
+                        return;
+                    }
                     let next = StartupStage::Splash(false);
                     if let StartupStage::LoadingProjects(renderer, _) =
                         std::mem::replace(&mut self.stage, next)
                     {
+                        let hub = egui::Vec2::from(PROJECT_HUB_SIZE);
+                        if let Some(old) = ctx.input(|i| i.viewport().outer_rect) {
+                            // Keep the same monitor and visual center as the compact splash.
+                            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(
+                                (old.center() - hub * 0.5).max(old.min - egui::vec2(old.width() * 0.5, old.height() * 0.5)),
+                            ));
+                        }
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Resizable(true));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(850., 565.)));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(hub));
+                        ctx.data_mut(|data| data.remove::<egui::TextureHandle>(egui::Id::new("r3f-startup-portrait")));
                         self.stage =
                             StartupStage::Manager(renderer, Box::new(if self.new_project {
                                 projects::Manager::new_project()
@@ -256,79 +286,64 @@ impl eframe::App for Startup {
 
 fn startup_splash(ctx: &eframe::egui::Context, stage: &str, progress: f32) {
     use eframe::egui::{self, *};
-    let id = Id::new("r3f-startup-dawn");
+    let id = Id::new("r3f-startup-portrait");
     let existing = ctx.data_mut(|data| data.get_temp::<TextureHandle>(id));
     let art = existing.unwrap_or_else(|| {
-        let asset = eframe::icon_data::from_png_bytes(include_bytes!("../assets/startup-dawn.png"))
-            .expect("Embedded startup art must be a valid PNG");
+        let asset = eframe::icon_data::from_png_bytes(include_bytes!("../assets/startup-portrait.png"))
+            .expect("Embedded startup portrait must be a valid PNG");
         let handle = ctx.load_texture(
-            "R3F original dawn",
-            ColorImage::from_rgba_unmultiplied(
-                [asset.width as usize, asset.height as usize],
-                &asset.rgba,
-            ),
+            "R3F startup portrait",
+            ColorImage::from_rgba_unmultiplied([asset.width as usize, asset.height as usize], &asset.rgba),
             TextureOptions::LINEAR,
         );
         ctx.data_mut(|data| data.insert_temp(id, handle.clone()));
         handle
     });
     CentralPanel::default()
-        .frame(egui::Frame::NONE.fill(Color32::from_rgb(12, 17, 26)))
+        .frame(egui::Frame::NONE.fill(Color32::from_gray(22)))
         .show(ctx, |ui| {
             let bounds = ui.max_rect();
-            let banner =
-                Rect::from_min_max(bounds.min, pos2(bounds.right(), bounds.bottom() - 84.));
+            let accent = Color32::from_rgb(50, 164, 255);
+            let art_rect = Rect::from_min_size(bounds.min, vec2(bounds.height() * 9. / 16., bounds.height()));
             let painter = ui.painter();
-            let source_aspect = 1280. / 530.;
-            let screen_aspect = banner.aspect_ratio();
-            let uv_size = if screen_aspect < source_aspect {
-                vec2(screen_aspect / source_aspect, 1.)
-            } else {
-                vec2(1., source_aspect / screen_aspect)
-            };
             painter.image(
                 art.id(),
-                banner,
-                Rect::from_center_size(pos2(0.5, 0.5), uv_size),
+                art_rect,
+                Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
                 Color32::WHITE,
             );
-            painter.text(
-                pos2(banner.center().x, banner.top() + banner.height() * 0.4),
-                Align2::CENTER_CENTER,
-                "R3F",
-                FontId::proportional(60.),
-                Color32::from_rgb(223, 243, 255),
+            painter.line_segment(
+                [art_rect.right_top(), art_rect.right_bottom()],
+                Stroke::new(1.0_f32, Color32::from_gray(52)),
             );
-            painter.text(
-                banner.left_bottom() + vec2(24., -20.),
-                Align2::LEFT_BOTTOM,
-                "R3F ENGINE",
-                FontId::proportional(25.),
-                Color32::WHITE,
+            let left = art_rect.right() + 35.;
+            let right = bounds.right() - 36.;
+            let label = |x, y, align, text, size, color, mono| {
+                painter.text(pos2(x, y), align, text, if mono { FontId::monospace(size) }
+                else { FontId::proportional(size) }, color);
+            };
+            label(left, bounds.top()+45., Align2::LEFT_TOP,
+                "R3F  /  NATIVE EDITOR", 12., accent, true);
+            label(left, bounds.top()+90., Align2::LEFT_TOP,
+                "R3F Engine", 47., Color32::from_gray(245), false);
+            label(left, bounds.top()+158., Align2::LEFT_TOP,
+                "Animation, physics, and world building", 16., Color32::from_gray(168), false);
+            painter.line_segment(
+                [pos2(left, bounds.bottom()-103.), pos2(right, bounds.bottom()-103.)],
+                Stroke::new(1.0_f32, Color32::from_gray(48)),
             );
-            painter.text(
-                bounds.left_bottom() + vec2(24., -33.),
-                Align2::LEFT_BOTTOM,
-                stage,
-                FontId::proportional(13.),
-                Color32::from_rgb(183, 207, 226),
-            );
-            painter.text(
-                bounds.right_bottom() + vec2(-24., -33.),
-                Align2::RIGHT_BOTTOM,
-                format!("NATIVE EDITOR  /  {}", env!("CARGO_PKG_VERSION")),
-                FontId::monospace(11.),
-                Color32::from_rgb(134, 160, 188),
-            );
+            label(left, bounds.bottom()-75., Align2::LEFT_TOP,
+                stage, 14., Color32::from_gray(217), false);
+            label(right, bounds.bottom()-73., Align2::RIGHT_TOP,
+                concat!("v", env!("CARGO_PKG_VERSION")), 12., Color32::from_gray(157), true);
             let track = Rect::from_min_max(
-                bounds.left_bottom() + vec2(24., -20.),
-                bounds.right_bottom() + vec2(-24., -16.),
+                pos2(left, bounds.bottom()-44.), pos2(right, bounds.bottom()-40.),
             );
-            painter.rect_filled(track, 2, Color32::from_rgb(38, 50, 67));
+            painter.rect_filled(track, 2, Color32::from_gray(51));
             painter.rect_filled(
-                Rect::from_min_size(track.min, vec2(track.width() * progress, track.height())),
-                2,
-                Color32::from_rgb(59, 174, 250),
+                Rect::from_min_size(track.min, vec2(track.width() * progress.clamp(0., 1.), track.height())),
+                2, accent,
             );
+            painter.rect_stroke(bounds.shrink(0.5), 0, Stroke::new(1.0_f32, Color32::from_gray(57)), StrokeKind::Inside);
         });
 }

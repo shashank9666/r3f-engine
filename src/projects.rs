@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 const SCENE_FILE: &str = "scene.json";
 const DEFAULT_PROJECT_NAME: &str = "My Project";
 const DEFAULT_PROJECTS_FOLDER: &str = "R3F Projects";
-const ACCENT: Color32 = Color32::from_rgb(52, 129, 215);
+const ACCENT: Color32 = Color32::from_rgb(0, 111, 207);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Template {
@@ -274,7 +274,7 @@ impl Manager {
             .resizable(false)
             .frame(
                 egui::Frame::NONE
-                    .fill(Color32::from_rgb(25, 29, 35))
+                    .fill(Color32::from_gray(34))
                     .inner_margin(16),
             )
             .show(ctx, |ui| {
@@ -308,7 +308,7 @@ impl Manager {
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::NONE
-                    .fill(Color32::from_rgb(17, 20, 25))
+                    .fill(Color32::from_gray(18))
                     .inner_margin(28),
             )
             .show(ctx, |ui| {
@@ -390,7 +390,7 @@ impl Manager {
                     );
                     ui.add_space(8.);
                     egui::Frame::NONE
-                        .fill(Color32::from_rgb(24, 28, 35))
+                        .fill(Color32::from_gray(29))
                         .corner_radius(6)
                         .inner_margin(10)
                         .show(ui, |ui| {

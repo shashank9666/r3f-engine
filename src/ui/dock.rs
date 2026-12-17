@@ -475,7 +475,7 @@ fn environment_row(
     } else if response.hovered() {
         p.rect_filled(r, 0, HOVER);
     } else if folder_open.is_some() {
-        p.rect_filled(r, 0, Color32::from_rgb(35, 38, 43));
+        p.rect_filled(r, 0, STRIP);
     }
     if let Some(open) = folder_open {
         glyph(
@@ -735,7 +735,7 @@ impl Editor {
             ScrollArea::vertical().id_salt("actor-rows").auto_shrink([false, false]).max_height(h).show(ui, |ui| {
                 let level_id = ui.id().with("level");
                 let level_selected = ui.data(|d| d.get_temp::<Id>(outliner_virtual_selection()) == Some(level_id));
-                let r = strip(ui, 20., if level_selected { SELECT } else { Color32::from_rgb(41, 47, 54) });
+                let r = strip(ui, 20., if level_selected { SELECT } else { BUTTON });
                 let collapsed = self.workspace.tree_collapsed && !searching && !filtered;
                 let center = r.left_center();
                 glyph(ui.painter(), center + vec2(73., 0.),
@@ -806,8 +806,8 @@ impl Editor {
         let [eye, star, pin, res] = actor_outliner_cells(ui, r, i);
         let hovered = [&eye, &star, &pin, &res].iter().any(|cell| cell.hovered());
         let bg = if selected { SELECT } else if hovered { HOVER } else if i % 2 == 0 {
-            Color32::from_gray(28)
-        } else { Color32::from_gray(32) };
+            PANEL
+        } else { STRIP };
         ui.painter().rect_filled(r, 0, bg);
         let c = r.left_center();
         let clr = if hidden || self.sim.as_ref().is_some_and(|sim| sim.is_destroyed(i)) {
@@ -1033,10 +1033,10 @@ impl Editor {
                     prop(ui, "Sun Disk", |ui| {
                         ui.checkbox(&mut light.sun_disk, "Show in sky");
                     });
-                    prop(ui, "Sun Disk Diameter", |ui| {
-                        ui.add_enabled(light.sun_disk, DragValue::new(&mut light.sun_source_angle_deg)
+                    prop(ui, "Sun Source Angle", |ui| {
+                        ui.add(DragValue::new(&mut light.sun_source_angle_deg)
                             .range(0.1..=5.).speed(0.01).suffix("°"))
-                            .on_hover_text("Apparent disk diameter only; does not soften the shadows.");
+                            .on_hover_text("Larger angles soften distant shadow edges; nearby contact edges stay sharper.");
                     });
                 }
                 if ui.button("Reset Sun").clicked() {
@@ -1242,16 +1242,9 @@ impl Editor {
                                 ui.checkbox(&mut light.sun_disk, "Show in sky");
                             });
                             prop(ui, "Sun Source Angle", |ui| {
-                                ui.add_enabled(
-                            light.sun_disk,
-                            DragValue::new(&mut light.sun_source_angle_deg)
-                                .range(0.1..=5.)
-                                .speed(0.01)
-                                .suffix("°"),
-                        )
-                        .on_hover_text(
-                            "Apparent disk diameter. This does not change the shadow filtering.",
-                        );
+                                ui.add(DragValue::new(&mut light.sun_source_angle_deg)
+                                    .range(0.1..=5.).speed(0.01).suffix("°"))
+                                    .on_hover_text("Larger angles soften distant shadow edges; nearby contact edges stay sharper.");
                             });
                             if ui.button("Reset lighting").clicked() {
                                 *light = Lighting::default();

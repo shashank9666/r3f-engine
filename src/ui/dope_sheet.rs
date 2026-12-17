@@ -422,7 +422,7 @@ impl Editor {
                                 p.vline(
                                     frame_x(rect, frame, start, span),
                                     rect.y_range(),
-                                    Stroke::new(1_f32, Color32::from_rgb(102, 199, 255)),
+                                    Stroke::new(1_f32, BLUE),
                                 );
                             }
                             for &key in &frames {

@@ -1,118 +1,91 @@
 uniform float cloud_cover, cloud_base_m;
 uniform vec2 cloud_advection_m;
-// Integer corner identities are shared by both cells touching a boundary.
-float cloud_hash(ivec2 corner) {
-    uvec2 bits = uvec2(corner);
-    uint h = bits.x * 0x9e3779b1u ^ bits.y * 0x85ebca77u ^ 0x68bc21ebu;
-    h ^= h >> 16;
-    h *= 0x7feb352du;
-    h ^= h >> 15;
-    h *= 0x846ca68bu;
-    h ^= h >> 16;
-    return float(h >> 8) * (1.0 / 16777216.0);
-}
-float cloud_noise(vec2 p) {
-    ivec2 i = ivec2(floor(p));
-    vec2 f = fract(p);
-    // Quintic weights keep value and first two derivatives continuous at lattice edges.
-    f = f*f*f*(f*(f*6.0-15.0)+10.0);
-    return mix(mix(cloud_hash(i),cloud_hash(i+ivec2(1,0)),f.x),
-        mix(cloud_hash(i+ivec2(0,1)),cloud_hash(i+ivec2(1,1)),f.x),f.y);
-}
-// Keep each bank continuous across world space. A broad moisture field
-// clusters smaller structures; irregular wisps and overlapping density
-// build the visible edge without a separately outlined sprite or cell.
-float cloud_detail(vec2 p, float footprint) {
-    return mix(cloud_noise(p), .5, smoothstep(.22,.80,footprint));
-}
-float cloud_shape(vec2 p, float footprint) {
-    const mat2 turn=mat2(.80,.60,-.60,.80);
-    float n=.49*cloud_detail(p,footprint);
-    p=turn*p*2.01+vec2(8.1,12.2); footprint*=2.01;
-    n+=.25*cloud_detail(p,footprint);
-    p=turn*p*2.03+vec2(-13.5,6.7); footprint*=2.03;
-    n+=.14*cloud_detail(p,footprint);
-    p=turn*p*2.07+vec2(7.1,-11.4); footprint*=2.07;
-    n+=.08*cloud_detail(p,footprint);
-    p=turn*p*2.04+vec2(23.9,11.8); footprint*=2.04;
-    return n+.04*cloud_detail(p,footprint);
-}
-vec2 cloud_field(vec2 p, float footprint, float coverage, vec2 sun_dir) {
-    const mat2 drift=mat2(.91,.41,-.41,.91);
-    vec2 bank_pos=(drift*p)*vec2(.36,.60)+vec2(17.6,-11.9);
-    float bank=.65*cloud_detail(bank_pos,footprint*.60)
-              +.35*cloud_detail(bank_pos*1.83+vec2(-14.,8.),footprint*1.1);
-    vec2 q=p+vec2(cloud_detail(p*.74+vec2(6.1,9.4),footprint*.74),
-                  cloud_detail(p*.61+vec2(-9.6,11.2),footprint*.61))*.72;
-    float body=cloud_shape(q,footprint);
-    float trailing=cloud_detail((drift*p)*vec2(2.15,4.75)+vec2(-11.2,6.3),footprint*4.75);
-    float density=.68*body+.32*bank;
-    float overcast=smoothstep(.73,.99,coverage);
-    float base=mix(mix(.69,.42,coverage),.29,overcast);
-    float edge= density-base;
-    float vapor=smoothstep(-.080,-.012,edge+(trailing-.5)*.034)*.16;
-    float core=1.-exp(-max(0.,edge+.018)*13.);
-    // The cloud itself contributes thickness; never alpha-composite the
-    // component noise lobes independently, which would reveal their rims.
-    float a=mix(vapor+(1.-vapor)*core,.79+.21*core,overcast);
-    float lit=cloud_detail(q*.79+sun_dir*.19,footprint*.79)-cloud_detail(q*.79-sun_dir*.19,footprint*.79);
-    float light=clamp(.59+lit*1.18+(trailing-.5)*.17-core*.15,.15,.97);
-    return vec2(a,light);
-}
 
-// One continuous altitude band. Clip the same volume against the sky ray or
-// geometry depth so it holds together from below, inside and above the deck.
-vec4 cloud_layer(vec3 origin, vec3 ray, float max_t, float ray_width,
-                 float bottom, float thickness, float scale, vec2 offset, float cover, vec3 sun_dir) {
-    float vertical=ray.y;
-    bool parallel=abs(vertical)<.00001;
-    if (parallel && (origin.y<=bottom || origin.y>=bottom+thickness)) return vec4(0.);
-    vec2 interval=parallel ? vec2(0.,max_t) : (vec2(bottom,bottom+thickness)-origin.y)/vertical;
-    float start=max(0., min(interval.x,interval.y));
-    float in_layer=smoothstep(bottom-18.,bottom+14.,origin.y)
-                  *(1.-smoothstep(bottom+thickness-14.,bottom+thickness+18.,origin.y));
-    float range=mix(2400.,560.,in_layer);
-    float finish=min(min(max_t,range),max(interval.x,interval.y));
-    float distance=finish-start;
-    if(distance<=.001 || cover<=.001) return vec4(0.);
-    float warm=clamp(sun_dir.y,0.,1.);
-    vec3 shade=pow(mix(vec3(.59,.66,.77),vec3(.72,.77,.83),warm),vec3(2.2));
-    vec3 bright=pow(mix(vec3(.96,.91,.88),vec3(.995,.985,.97),warm),vec3(2.2));
-    vec2 plane_sun=sun_dir.xz/max(length(sun_dir.xz),.001);
-    vec4 accum=vec4(0.);
-    const int taps=5;
-    float weight=min(distance/thickness,1.65)/float(taps);
-    float overcast=smoothstep(.73,.99,cover);
-    for (int i=0;i<taps;++i) {
-        float t=start+(float(i)+.5)*distance/float(taps);
-        vec3 pos=origin+ray*t;
-        float height=clamp((pos.y-bottom)/thickness,0.,1.);
-        float envelope=smoothstep(0.,.27,height)*(1.-smoothstep(.73,1.,height));
-        float attenuation=1.-smoothstep(range*.32,range,t);
-        vec2 p=(pos.xz-cloud_advection_m)*scale+offset+vec2(.20,-.14)*height;
-        vec2 field=cloud_field(p, max(.0001,t*ray_width*scale),cover,plane_sun);
-        float tau=field.x*envelope*attenuation*weight;
-        float alpha=1.-exp(-tau*mix(3.0,6.5,overcast));
-        vec3 color=mix(shade,bright,field.y);
-        accum+=(1.-accum.a)*alpha*vec4(color,1.);
-    }
-    if (in_layer>.001) {
-        // Nearly horizontal rays inside a cloud see local mist rather than
-        // a row of distant, equally spaced samples at the ray-length limit.
-        vec3 nearby=origin+ray*min(max_t*.5,48.);
-        float moisture=cloud_noise((nearby.xz-cloud_advection_m)*scale+offset+vec2(.27,-.19)*nearby.y*.04);
-        float mist=(1.-exp(-max_t*.021))*(.44+.38*moisture)*smoothstep(0.,.55,cover);
-        float blend=in_layer*(1.-smoothstep(.04,.31,abs(vertical)));
-        vec3 mist_color=mix(shade,bright,.53+.18*moisture);
-        accum=mix(accum,vec4(mist_color*mist,mist),blend);
-    }
-    return accum;
+// Value noise in a continuous 3D lattice. In particular y is a noise
+// coordinate, not merely a vertical mask or an offset on a cloud texture.
+float cloud_hash(ivec3 i) {
+    uvec3 u=uvec3(i);
+    uint h=u.x*0x9e3779b1u ^ u.y*0x85ebca77u ^ u.z*0xc2b2ae3du;
+    h=(h^(h>>16))*0x7feb352du;
+    h=(h^(h>>15))*0x846ca68bu;
+    return float((h^(h>>16))>>8)*(1.0/16777216.0);
+}
+float cloud_noise(vec3 p) {
+    ivec3 i=ivec3(floor(p));
+    vec3 f=fract(p);
+    f=f*f*f*(f*(f*6.-15.)+10.);
+    vec2 lo=mix(vec2(cloud_hash(i),cloud_hash(i+ivec3(0,1,0))),
+                vec2(cloud_hash(i+ivec3(1,0,0)),cloud_hash(i+ivec3(1,1,0))),f.x);
+    vec2 hi=mix(vec2(cloud_hash(i+ivec3(0,0,1)),cloud_hash(i+ivec3(0,1,1))),
+                vec2(cloud_hash(i+ivec3(1,0,1)),cloud_hash(i+ivec3(1,1,1))),f.x);
+    return mix(mix(lo.x,lo.y,f.y),mix(hi.x,hi.y,f.y),f.z);
+}
+float cloud_filtered(vec3 p, float span) {
+    if(span>.88) return .5;
+    return mix(cloud_noise(p),.5,smoothstep(.22,.88,span));
+}
+vec2 cloud_density(vec3 world, float bottom, float thickness, float span, float cover, float overcast) {
+    float height=(world.y-bottom)/thickness;
+    vec3 pos=vec3(world.x-cloud_advection_m.x,world.y-bottom,world.z-cloud_advection_m.y);
+    // Shift and rotate detail off the macro lattice. Separate scales
+    // create coherent banks and broken billowing edges instead of tiling.
+    vec3 macro_pos=pos*vec3(.0058,.0071,.0067)+vec3(13.73,8.81,-5.19);
+    float bank=cloud_filtered(macro_pos,span*.0071);
+    vec3 p=pos+vec3(17.,12.,-20.)*(bank-.5);
+    float core=cloud_filtered(vec3(.82*p.x-.57*p.z,p.y,.57*p.x+.82*p.z)*.017
+                               +vec3(-17.25,4.76,29.85),span*.017);
+    float detail=cloud_filtered(vec3(.65*p.x+.76*p.y,-.76*p.x+.65*p.y,p.z)*.036
+                                 +vec3(6.91,-8.87,2.41),span*.036);
+    float n=.43*bank+.38*core+.19*detail;
+    float envelope=smoothstep(.0,.30,height)*(1.-smoothstep(.66,1.,height));
+    float threshold=mix(.706,.371,cover)+(1.-envelope)*.23;
+    float body=smoothstep(threshold-.023,threshold+.084,n);
+    float density=envelope*mix(body,max(body,.58+.13*core),overcast);
+    return vec2(density,bank*.54+core*.36+detail*.10);
 }
 
 vec4 clouds_along(vec3 origin, vec3 ray, float max_t, float ray_width, vec3 sun_dir) {
-    if(cloud_cover<=0.) return vec4(0.);
-    // Skip terrain and nearby props when the entire segment is below the clouds.
-    if(origin.y<cloud_base_m && origin.y+ray.y*max_t<cloud_base_m) return vec4(0.);
-    if(origin.y>cloud_base_m+64. && origin.y+ray.y*max_t>cloud_base_m+64.) return vec4(0.);
-    return cloud_layer(origin,ray,max_t,ray_width,cloud_base_m,64.,.016,vec2(4.8,8.6),cloud_cover,sun_dir);
+    if(cloud_cover<.0001) return vec4(0.);
+    const float thickness=104.;
+    float bottom=cloud_base_m, top=bottom+thickness;
+    bool parallel=abs(ray.y)<.00001;
+    if(parallel && (origin.y<=bottom || origin.y>=top)) return vec4(0.);
+    vec2 interval=parallel ? vec2(0.,max_t) : (vec2(bottom,top)-origin.y)/ray.y;
+    float start=max(0.,min(interval.x,interval.y));
+    float finish=min(min(max_t,1550.),max(interval.x,interval.y));
+    if(start>=finish) return vec4(0.);
+    float overcast=smoothstep(.75,.99,cloud_cover);
+    float warm=clamp(sun_dir.y,0.,1.);
+    float daylight=smoothstep(-.22,.095,sun_dir.y);
+    vec3 shade=mix(vec3(.036,.053,.087),mix(vec3(.32,.37,.48),vec3(.46,.52,.61),warm),daylight);
+    vec3 bright=mix(vec3(.093,.112,.158),mix(vec3(1.03,.83,.68),vec3(1.13,1.12,1.10),warm),daylight);
+    float forward_scatter=pow(max(dot(ray,sun_dir),0.),7.)*.17*daylight;
+    // Fixed upper work bound; soften detail by both projected footprint and
+    // march spacing. Distant segments approach the haze rather than raking
+    // a coarse sequence of horizontal slices across the horizon.
+    const int taps=8;
+    float inside=smoothstep(bottom,bottom+24.,origin.y)*(1.-smoothstep(top-24.,top,origin.y));
+    float sample_bias=inside*.92;
+    vec4 accum=vec4(0.);
+    for(int i=0;i<taps;++i) {
+        float lo=float(i)/float(taps), hi=(float(i)+1.)/float(taps);
+        float ray_lo=mix(lo,lo*lo*lo,sample_bias), ray_hi=mix(hi,hi*hi*hi,sample_bias);
+        float step_m=(finish-start)*(ray_hi-ray_lo);
+        float t=start+(finish-start)*(ray_lo+ray_hi)*.5;
+        vec3 pos=origin+ray*t;
+        // The full integration segment is the longitudinal filter footprint:
+        // undersampling it would reveal a separate copy of the cloud at each tap.
+        float span=max(step_m*mix(1.45,.52,smoothstep(.34,.86,abs(ray.y))),t*ray_width/max(.11,abs(ray.y)));
+        vec2 field=cloud_density(pos,bottom,thickness,span,cloud_cover,overcast);
+        float near_fade=1.-smoothstep(360.,1050.,t);
+        float optical=field.x*min(step_m,41.)*mix(.037,.051,overcast)*near_fade;
+        float alpha=1.-exp(-optical);
+        float elevation=(pos.y-bottom)/thickness;
+        float lighting=clamp(.38+.39*elevation+(field.y-.5)*1.57
+                            -.34*field.x+forward_scatter,.08,.97);
+        vec3 color=mix(shade,bright,lighting);
+        accum+=(1.-accum.a)*alpha*vec4(color,1.);
+        if(accum.a>.994) break;
+    }
+    return accum*(1.-smoothstep(470.,1090.,start));
 }

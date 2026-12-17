@@ -58,6 +58,7 @@ pub struct Renderer {
     motion: Mutex<motion_blur::MotionBlur>,
     blur_program: Option<glow::Program>,
     map: glow::Texture,
+    shadow_depth_sampler: glow::Sampler,
     fbo: glow::Framebuffer,
     cube: Range<i32>,
     sphere: Range<i32>,
@@ -205,6 +206,16 @@ impl Renderer {
         ] {
             gl.tex_parameter_i32(glow::TEXTURE_2D, param, val as i32);
         }
+        let shadow_depth_sampler = gl.create_sampler()?;
+        for (param, val) in [
+            (glow::TEXTURE_MIN_FILTER, glow::NEAREST),
+            (glow::TEXTURE_MAG_FILTER, glow::NEAREST),
+            (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+            (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+            (glow::TEXTURE_COMPARE_MODE, glow::NONE),
+        ] {
+            gl.sampler_parameter_i32(shadow_depth_sampler, param, val as i32);
+        }
         let fbo = gl.create_framebuffer()?;
         gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
         gl.framebuffer_texture_2d(
@@ -241,6 +252,7 @@ impl Renderer {
             .map_err(|e| eprintln!("Native post-processing compositor disabled: {e}"))
             .ok(),
             map,
+            shadow_depth_sampler,
             fbo,
             cube,
             sphere,
@@ -536,7 +548,18 @@ impl Renderer {
         gl.use_program(Some(self.program));
         gl.active_texture(glow::TEXTURE0);
         gl.bind_texture(glow::TEXTURE_2D, Some(self.map));
+        gl.active_texture(glow::TEXTURE1);
+        gl.bind_texture(glow::TEXTURE_2D, Some(self.map));
+        gl.bind_sampler(1, Some(self.shadow_depth_sampler));
+        gl.active_texture(glow::TEXTURE0);
         let loc = |name: &str| gl.get_uniform_location(self.program, name);
+        gl.uniform_1_i32(loc("shadow_depth").as_ref(), 1);
+        // Convert orthographic depth separation to world-space penumbra, in map texels.
+        let angular_radius = (0.5 * view.lighting.sun_source_angle_deg).to_radians().tan();
+        gl.uniform_1_f32(
+            loc("shadow_penumbra").as_ref(),
+            (6. * extent - 0.1) * angular_radius * SHADOW_SIZE as f32 / (2. * extent),
+        );
         gl.uniform_1_i32(loc("shading").as_ref(), view.shading as i32);
         gl.uniform_1_i32(loc("shadow_map").as_ref(), 0);
         gl.uniform_1_i32(loc("casts_sun").as_ref(), casting as i32);
@@ -553,6 +576,10 @@ impl Renderer {
             gl.polygon_mode(glow::FRONT_AND_BACK, glow::FILL);
         }
         gl.bind_texture(glow::TEXTURE_2D, None);
+        gl.active_texture(glow::TEXTURE1);
+        gl.bind_sampler(1, None);
+        gl.bind_texture(glow::TEXTURE_2D, None);
+        gl.active_texture(glow::TEXTURE0);
         gl.disable(glow::DEPTH_TEST);
         if let (Some(plan), Some(program)) = (blur, self.blur_program) {
             gl.bind_framebuffer(glow::FRAMEBUFFER, target);
@@ -617,6 +644,7 @@ impl Renderer {
         gl.delete_buffer(self.vbo);
         gl.delete_vertex_array(self.landscape_vao);
         gl.delete_buffer(self.landscape_vbo);
+        gl.delete_sampler(self.shadow_depth_sampler);
         gl.delete_texture(self.map);
         gl.delete_framebuffer(self.fbo);
     }

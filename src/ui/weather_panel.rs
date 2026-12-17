@@ -48,7 +48,7 @@ impl Editor {
                     ui.add_enabled(light.use_sun_temperature,Slider::new(&mut light.sun_temperature_k,1700. ..=12000.)
                         .text("Temperature").suffix(" K"));
                     ui.checkbox(&mut light.sun_disk,"Show Sun Disk");
-                    ui.add_enabled(light.sun_disk,Slider::new(&mut light.sun_source_angle_deg,0.1..=5.).text("Sun Disk Angle").suffix("°"));
+                    ui.add(Slider::new(&mut light.sun_source_angle_deg,0.1..=5.).text("Sun Source Angle").suffix("°"));
                     ui.add(Slider::new(&mut light.sky_brightness,0. ..=4.).text("Sky Light"));
                     ui.add(Slider::new(&mut light.cloud_cover,0. ..=1.).text("Cloud Cover"));
                     ui.add(Slider::new(&mut light.cloud_base_m,45. ..=650.).text("Cloud Base").suffix(" m"));

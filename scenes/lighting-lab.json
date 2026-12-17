@@ -1,0 +1,132 @@
+{
+  "version": 1,
+  "name": "Lighting Lab",
+  "objects": [
+    {
+      "name": "Grounded sphere",
+      "shape": "sphere",
+      "position": [
+        -2.3,
+        1,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "size": [
+        2,
+        2,
+        2
+      ],
+      "color": [
+        233,
+        154,
+        71
+      ],
+      "dynamic": true,
+      "friction": 0.58,
+      "restitution": 0.1
+    },
+    {
+      "name": "Raised sphere",
+      "shape": "sphere",
+      "position": [
+        2,
+        3.2,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "size": [
+        2,
+        2,
+        2
+      ],
+      "color": [
+        71,
+        166,
+        181
+      ],
+      "dynamic": true,
+      "friction": 0.58,
+      "restitution": 0.1
+    },
+    {
+      "name": "Wall receiver",
+      "shape": "box",
+      "position": [
+        0,
+        2,
+        -4
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "size": [
+        13,
+        4,
+        0.35
+      ],
+      "color": [
+        150,
+        161,
+        170
+      ],
+      "dynamic": false,
+      "friction": 0.58,
+      "restitution": 0.1
+    },
+    {
+      "name": "Floor receiver",
+      "shape": "box",
+      "position": [
+        0,
+        -0.28,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "size": [
+        16,
+        0.56,
+        13
+      ],
+      "color": [
+        175,
+        180,
+        188
+      ],
+      "dynamic": false,
+      "friction": 0.58,
+      "restitution": 0.1
+    }
+  ],
+  "shot_camera": {
+    "focus": [
+      0,
+      1.15,
+      0
+    ],
+    "yaw": 0.54,
+    "pitch": 0.36,
+    "radius": 14
+  },
+  "lighting": {
+    "sun_azimuth": -42,
+    "sun_elevation": 42,
+    "sky_brightness": 0.65,
+    "sun_strength": 1.25,
+    "sun_source_angle_deg": 3,
+    "sun_disk": false
+  }
+}

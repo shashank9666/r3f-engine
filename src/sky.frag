@@ -26,7 +26,7 @@ void main() {
         return;
     }
     vec3 rd=normalize(world.xyz/world.w-eye);
-    vec3 sky=mix(vec3(.54,.67,.76),vec3(.14,.23,.35),smoothstep(-.05,.67,rd.y));
+    vec3 sky=mix(vec3(.60,.73,.84),vec3(.23,.43,.70),smoothstep(-.07,.62,rd.y));
     float daylight=smoothstep(-.22,.04,sun.y);
     sky=mix(vec3(.048,.072,.133),sky,daylight);
     float twilight=(1.-smoothstep(.03,.26,abs(sun.y))) *
@@ -65,8 +65,9 @@ void main() {
     // Under a nearly solid deck, scatter skylight into the distant edge of
     // the same field instead of exposing a bright blue horizon stripe.
     float under_deck=1.-smoothstep(cloud_base_m,cloud_base_m+30.,eye.y);
-    float diffuse_cloud=smoothstep(.82,1.,cloud_cover)*under_deck*is_sky;
-    linear_sky=mix(linear_sky,vec3(.58,.64,.71)*sky_brightness,diffuse_cloud);
+    float diffuse_cloud=smoothstep(.81,.99,cloud_cover)*under_deck*is_sky;
+    vec3 overcast_horizon=mix(vec3(.050,.067,.103),vec3(.60,.65,.71),daylight);
+    linear_sky=mix(linear_sky,overcast_horizon*sky_brightness,diffuse_cloud);
     vec4 cloud=clouds_along(eye,rd,2400.,ray_width,sun);
     linear_sky=linear_sky*(1.-cloud.a)+cloud.rgb*sky_brightness;
     vec4 atmosphere=weather_along(eye,rd,1800.,ray_width);

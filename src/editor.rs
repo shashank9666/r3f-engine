@@ -1130,6 +1130,12 @@ impl eframe::App for Editor {
                 if std::env::var_os("R3F_CAPTURE_ORBIT_PREFS").is_some() {
                     self.workspace.open_edit_preferences();
                 }
+                if let Ok(angle) = std::env::var("R3F_CAPTURE_SHADOW_ANGLE") {
+                    self.doc.scene.lighting.sun_source_angle_deg =
+                        angle.parse::<f32>().unwrap().clamp(0.1, 5.);
+                    self.doc.scene.lighting.sun_disk = false;
+                    self.saved = self.doc.scene.clone();
+                }
                 if let Ok(cover) = std::env::var("R3F_CAPTURE_CLOUD_COVER") {
                     self.doc.scene.lighting.cloud_cover = cover.parse::<f32>().unwrap().clamp(0., 1.);
                     self.camera.focus.y = std::env::var("R3F_CAPTURE_CLOUD_HEIGHT")

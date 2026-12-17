@@ -400,7 +400,7 @@ impl Editor {
                                     20.,
                                 ),
                                 (
-                                    "Sun Disk Angle",
+                                    "Sun Source Angle",
                                     &mut light.sun_source_angle_deg,
                                     0.1,
                                     5.,
