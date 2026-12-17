@@ -152,7 +152,7 @@ function Preview() {
   const modelInput = useRef<HTMLInputElement>(null);
   const [model, setModel] = useState<PreviewAsset | null>(null);
   const [shadowMode, setShadowMode] = useState<"live" | "cached" | "off">("cached");
-  const [snapshot, setSnapshot] = useState<AnimationSnapshot>({clips:[],bones:[],time:0});
+  const [snapshot, setSnapshot] = useState<AnimationSnapshot>({clips:[],bones:[],ik:[],time:0});
   const [extraClips, setExtraClips] = useState<AnimationClip[]>([]);
   const [clip, setClip] = useState(0);
   const [speed, setSpeed] = useState(1);
@@ -244,7 +244,7 @@ function Preview() {
     modelGeneration.current++;
     motionGeneration.current++;
     setModel(null);
-    setSnapshot({clips:[],bones:[],time:0});
+    setSnapshot({clips:[],bones:[],ik:[],time:0});
     setExtraClips([]);
     setAnimationOpen(false);
     setShowRig(false);
@@ -286,7 +286,7 @@ function Preview() {
         const asset = await loadPreviewAsset(file,files.filter(f=>f!==file),request);
         if (modelGeneration.current !== request) {releaseAsset(asset.scene);return;}
         motionGeneration.current++;
-        setSnapshot({clips:[],bones:[],time:0});setExtraClips([]);setClip(0);setVfxLab(false);
+        setSnapshot({clips:[],bones:[],ik:[],time:0});setExtraClips([]);setClip(0);setVfxLab(false);
         setModel(asset);setAnimationOpen(!!asset.clips.length||!!asset.vrm);setShowRig(false);setSpeed(1);
         stop();home(n=>n+1);showError("");
         return;
@@ -382,6 +382,9 @@ function Preview() {
           showRig={showRig} setClip={setClip} setPlaying={play} setSpeed={setSpeed} setLoop={setLoop} setShowRig={setShowRig}
           seek={t=>controlsRef.current?.seek(t)} pose={(name,axis,degrees)=>controlsRef.current?.pose(name,axis,degrees)}
           resetPose={()=>controlsRef.current?.resetPose()} onMotion={model.vrm ? f=>void openMotion(f) : undefined}
+          setIK={(name,enabled)=>controlsRef.current?.setIK(name,enabled)}
+          moveIK={(name,axis,value)=>controlsRef.current?.moveIK(name,axis,value)}
+          swivelIK={(name,degrees)=>controlsRef.current?.swivelIK(name,degrees)}
           onClose={()=>setAnimationOpen(false)} />}
         {openPost && <PostPanel scene={scene} post={post} setPost={patch => setOverrides(prev => ({...prev, ...patch}))}
           display={previewLighting ?? {}} setDisplay={patch => setDisplay(prev => ({...prev, ...patch}))}

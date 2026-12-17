@@ -120,8 +120,38 @@ const py=[
  "obj.location.x=1",
  "obj.keyframe_insert(data_path='location',frame=25)",
  "bpy.context.scene.frame_set(1)",
- "bpy.ops.export_scene.fbx(filepath="+JSON.stringify(resolve(out,"animated.fbx").replaceAll("\\","/"))+",use_selection=True,bake_anim=True,bake_anim_use_nla_strips=False,bake_anim_use_all_actions=False,add_leaf_bones=False)"
+ "bpy.ops.export_scene.fbx(filepath="+JSON.stringify(resolve(out,"animated.fbx").replaceAll("\\","/"))+",use_selection=True,bake_anim=True,bake_anim_use_nla_strips=False,bake_anim_use_all_actions=False,add_leaf_bones=False)",
+ "bpy.ops.wm.read_factory_settings(use_empty=True)",
+ "arm=bpy.data.armatures.new('FixtureSkeleton')",
+ "rig=bpy.data.objects.new('FixtureRig',arm)",
+ "bpy.context.collection.objects.link(rig)",
+ "bpy.context.view_layer.objects.active=rig",
+ "rig.select_set(True)",
+ "bpy.ops.object.mode_set(mode='EDIT')",
+ "upper=arm.edit_bones.new('Upper')",
+ "upper.head=(0,0,0)",
+ "upper.tail=(0,0,1)",
+ "lower=arm.edit_bones.new('Lower')",
+ "lower.head=(0,0,1)",
+ "lower.tail=(1,0,1)",
+ "lower.parent=upper",
+ "lower.use_connect=True",
+ "hand=arm.edit_bones.new('Tip')",
+ "hand.head=(1,0,1)",
+ "hand.tail=(1.4,0,1)",
+ "hand.parent=lower",
+ "hand.use_connect=True",
+ "bpy.ops.object.mode_set(mode='OBJECT')",
+ "bpy.ops.mesh.primitive_cube_add(size=1,location=(1,0,1))",
+ "skin=bpy.context.object",
+ "skin.name='TipMarkerSkin'",
+ "weights=skin.vertex_groups.new(name='Tip')",
+ "weights.add(list(range(8)),1,'REPLACE')",
+ "modifier=skin.modifiers.new('Fixture deformation','ARMATURE')",
+ "modifier.object=rig",
+ "rig.select_set(True)",
+ "bpy.ops.export_scene.fbx(filepath="+JSON.stringify(resolve(out,"rigged.fbx").replaceAll("\\","/"))+",use_selection=True,bake_anim=False,add_leaf_bones=False)"
 ].join("\n");
-const run=spawnSync(blender,["-b","--python-exit-code","1","--python-expr",py],{stdio:"inherit",windowsHide:true});
+const run=spawnSync(blender,["--factory-startup","-b","--python-exit-code","1","--python-expr",py],{stdio:"inherit",windowsHide:true});
 if(run.status!==0) throw (run.error ?? new Error("Fixture FBX export failed: "+run.status));
 console.log(out);

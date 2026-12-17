@@ -125,3 +125,9 @@
 @media (prefers-reduced-motion: reduce) {
   .anim-panel, .anim-panel * { animation: none; transition: none; }
 }
+
+.anim-panel__ik > summary { cursor: pointer; font-weight: 650; }
+.anim-panel__ik-body { display: grid; gap: 7px; margin-top: 7px; }
+.anim-panel__swivel { display: grid; grid-template-columns: 2.6em minmax(0, 1fr) 3em; gap: 5px; align-items: center; }
+.anim-panel__swivel input { width: 100%; margin: 0; accent-color: #ffc96d; }
+.anim-panel__swivel span { text-align: right; font-variant-numeric: tabular-nums; }

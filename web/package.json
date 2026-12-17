@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:rig": "node --experimental-strip-types --test tests/rig.test.mjs"
   },
   "dependencies": {
     "@pixiv/three-vrm": "3.6.1",

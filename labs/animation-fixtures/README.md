@@ -12,3 +12,5 @@ This generates original synthetic samples in the ignored target/animation-fixtur
 - avatar.vrm and motion.vrma: minimal VRM 1.0 humanoid with colored markers and a one-second normalized leftUpperArm rotation. After creating the VRM animation clip, advancing the mixer, and updating the avatar, the raw arm quaternion matches that same half-frame quaternion. The avatar markers intentionally use rigid attachment to the torso and arm rather than character skinning.
 
 The fixtures are synthetic validation inputs, not intended as production characters or animation examples.
+
+The Blender step also writes `rigged.fbx`: a three-bone armature and a cube weighted to its tip, for testing limb placement independently of clip playback.

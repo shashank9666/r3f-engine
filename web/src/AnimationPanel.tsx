@@ -4,6 +4,7 @@ import "./animation-panel.css";
 export type AnimationSnapshot = {
   clips: { name: string; duration: number }[];
   bones: { name: string; x: number; y: number; z: number }[];
+  ik: { name: string; active: boolean; blocked: boolean; offset: Record<Axis, number>; swivel: number; status: string }[];
   time: number;
 };
 
@@ -24,6 +25,9 @@ export type AnimationPanelProps = {
   seek: (t: number) => void;
   pose: (name: string, axis: Axis, degrees: number) => void;
   resetPose: () => void;
+  setIK: (name:string, enabled:boolean) => void;
+  moveIK: (name:string, axis:Axis, percent:number) => void;
+  swivelIK: (name:string, degrees:number) => void;
   onMotion?: (file: File) => void;
   onClose: () => void;
 };
@@ -45,10 +49,12 @@ function formatTime(value: number) {
 
 export function AnimationPanel({
   snapshot, clip, playing, speed, loop, showRig, setClip, setPlaying, setSpeed,
-  setLoop, setShowRig, seek, pose, resetPose, onMotion, onClose,
+  setLoop, setShowRig, seek, pose, resetPose, setIK, moveIK, swivelIK, onMotion, onClose,
 }: AnimationPanelProps) {
   const titleId = useId();
   const [boneName, setBoneName] = useState("");
+  const [chainName, setChainName] = useState("");
+  const chain = snapshot.ik.find(item=>item.name===chainName) ?? snapshot.ik[0];
   const active = snapshot.clips[clip];
   const duration = active ? clamp(active.duration, 0, Number.MAX_SAFE_INTEGER / fps) : 0;
   const time = clamp(snapshot.time, 0, duration);
@@ -163,6 +169,36 @@ export function AnimationPanel({
           </>
         ) : <p className="anim-panel__hint">No controllable bones in this asset.</p>}
       </div>
+      {chain && <details className="anim-panel__group anim-panel__ik">
+        <summary>Limb placement (IK){snapshot.ik.some(t=>t.active) ? " • pinned" : ""}</summary>
+        <div className="anim-panel__ik-body">
+          <label className="anim-panel__field">
+            <span>End joint</span>
+            <select aria-label="IK end joint" value={chain.name} onChange={e=>setChainName(e.currentTarget.value)}>
+              {snapshot.ik.map(item=><option key={item.name} value={item.name}>{item.name}{item.active ? " (pinned)" : ""}</option>)}
+            </select>
+          </label>
+          <div className="anim-panel__rig-heading">
+            <button type="button" disabled={!chain.active && (chain.blocked || chain.status!=="Ready")}
+              onClick={()=>setIK(chain.name,!chain.active)}>{chain.active ? "Release target" : "Pin at current pose"}</button>
+            <span className="anim-panel__hint" aria-label="IK status">{chain.status}</span>
+          </div>
+          {chain.active && <div className="anim-panel__axes">
+            {axes.map(axis=><label className="anim-panel__axis" data-axis={axis} key={axis}>
+              <span>{axis.toUpperCase()}</span>
+              <input type="range" aria-label={"IK target "+axis.toUpperCase()} min={-100} max={100}
+                step={1} value={chain.offset[axis]} onChange={e=>moveIK(chain.name,axis,Number(e.currentTarget.value))} />
+              <span>{chain.offset[axis]}%</span>
+            </label>)}
+            <label className="anim-panel__swivel">Bend
+              <input type="range" aria-label="IK bend swivel" min={-180} max={180} step={1}
+                value={chain.swivel} onChange={e=>swivelIK(chain.name,Number(e.currentTarget.value))}/>
+              <span>{chain.swivel}°</span>
+            </label>
+          </div>}
+          <p className="anim-panel__hint">The yellow marker shows the target. XYZ offsets are a percentage of limb length. Bend rotates the elbow or knee around the target direction.</p>
+        </div>
+      </details>}
     </section>
   );
 }

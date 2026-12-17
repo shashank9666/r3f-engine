@@ -8,3 +8,14 @@ This is the **web preview** workspace. It does not import these models into the 
 4. For separate VRM Animation, open a VRM avatar first, then choose **VRMA motion** in the panel. The official Pixiv VRM library maps compatible humanoid tracks to that avatar. FBX and glTF embedded clips play on their own model; this workflow does not retarget arbitrary FBX animation onto a different skeleton.
 
 The test fixtures in the animation-fixtures lab are generated locally and not published as bundled artwork. The Windows P1000 browser validation covered embedded GLB/glTF/FBX, a local glTF BIN companion, generic skinned FK offsets/reset, and a VRMA arm track on a VRM avatar. The retarget demo used a synthetic avatar, not a production character or an arbitrary vendor rig.
+
+## Placing hands and feet with IK
+
+Open **Animation & Rig → Limb placement (IK)**. Choose a hand or foot on a VRM, or choose the endpoint of any three consecutive bones on a skinned GLB/glTF or FBX. Pause on the pose you want and click **Pin at current pose**. The yellow diamond marks the target in viewport world space.
+
+- **X/Y/Z** move the target from its pin location. A 100% offset is the length of both limb segments together, not the size of the model.
+- **Bend** turns the elbow or knee around the line to the target. The solver keeps the original limb lengths and sampled hand or foot orientation.
+- Pins stay at their world positions through playback and scrubbing. Independent arms and legs can be pinned at once. Overlapping chains cannot both control the same part of the skeleton.
+- **Outside reach** means the limb stops at its closest reachable point without stretching. **Release target** restores the underlying clip plus FK offsets; **Reset pose** clears all FK offsets and IK pins.
+
+This is a raster web-preview control for already-rigged models, not automatic rigging, weight painting, FK/IK switching or animation export. Pins are not saved to the asset. Non-uniformly scaled, reflected or degenerate chains are not solved. Generic rigs need a direct three-joint hierarchy without helper nodes between those joints.
