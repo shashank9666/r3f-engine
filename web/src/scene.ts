@@ -227,6 +227,8 @@ export const schema = z.strictObject({
   landscape: z.strictObject({
     heights: z.array(z.number().min(-8).max(14)).length(1089),
     size_m: z.number().min(8).max(512).optional(),
+    depth_m: z.number().min(8).max(512).nullable().optional(),
+    cliff_depth_m: z.number().min(0.25).max(24).nullable().optional(),
     components: z.int().refine((v) => [1, 2, 4, 8].includes(v)).optional(),
     pale_basin: z.boolean().optional(),
     surface: z.strictObject({

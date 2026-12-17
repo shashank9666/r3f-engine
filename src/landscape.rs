@@ -7,6 +7,7 @@ const CELLS: usize = SIDE - 1;
 pub const TILE_COUNT: usize = 4;
 pub const COMPONENT_CHOICES: [usize; 4] = [1, 2, 4, 8];
 pub const SIZE_RANGE: RangeInclusive<f32> = 8. ..=512.;
+pub const EDGE_DEPTH_RANGE: RangeInclusive<f32> = 0.25..=24.;
 pub const CHECK_SIZE_RANGE: RangeInclusive<f32> = 0.02..=8.;
 pub const GRID_STEP_RANGE: RangeInclusive<f32> = 0.1..=16.;
 
@@ -141,6 +142,10 @@ pub struct Landscape {
     pub hlod_distance: Option<f32>,
     #[serde(default = "default_size", skip_serializing_if = "is_default_size")]
     pub size_m: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth_m: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cliff_depth_m: Option<f32>,
     #[serde(
         default = "default_components",
         skip_serializing_if = "is_default_components"
@@ -159,6 +164,8 @@ impl Default for Landscape {
             trees: Vec::new(),
             hlod_distance: None,
             size_m: DEFAULT_SIZE,
+            depth_m: None,
+            cliff_depth_m: None,
             components: TILE_COUNT,
             pale_basin: false,
             surface: TerrainSurface::default(),
@@ -169,7 +176,7 @@ impl Default for Landscape {
 pub struct LandscapeMesh {
     pub vertices: Vec<f32>,
     pub pale_ground: bool,
-    pub terrain_grid: [f32; 2],
+    pub terrain_grid: [f32; 4],
     pub surface: TerrainSurface,
     pub sections: [(Range<i32>, [u8; 3]); 3],
     pub chunks: Vec<TerrainChunk>,
@@ -223,6 +230,17 @@ impl Landscape {
         self.components
     }
 
+    pub fn footprint(&self) -> Vec2 {
+        Vec2::new(self.size_m, self.depth_m.unwrap_or(self.size_m))
+    }
+
+    fn grid_uniform(&self) -> [f32; 4] {
+        let size = self.footprint();
+        let half = size * 0.5;
+        let tile = size / self.tile_count() as f32;
+        [half.x, half.y, tile.x, tile.y]
+    }
+
     pub fn component_size_m(&self) -> f32 {
         self.size_m / self.tile_count() as f32
     }
@@ -244,16 +262,18 @@ impl Landscape {
         self.point(x * cells + cells / 2, z * cells + cells / 2)
     }
 
-    fn coord(&self, sample: usize) -> f32 {
-        (sample as f32 / CELLS as f32 - 0.5) * self.size_m
+    fn point_xz(&self, x: usize, z: usize) -> Vec2 {
+        (Vec2::new(x as f32, z as f32) / CELLS as f32 - Vec2::splat(0.5)) * self.footprint()
     }
 
     fn world_to_grid(&self, pos: Vec2) -> Vec2 {
-        (pos / self.size_m + Vec2::splat(0.5)) * CELLS as f32
+        (pos / self.footprint() + Vec2::splat(0.5)) * CELLS as f32
     }
 
     pub fn valid(&self) -> bool {
         SIZE_RANGE.contains(&self.size_m)
+            && self.depth_m.is_none_or(|v| SIZE_RANGE.contains(&v))
+            && self.cliff_depth_m.is_none_or(|v| EDGE_DEPTH_RANGE.contains(&v))
             && self.surface.valid()
             && COMPONENT_CHOICES.contains(&self.components)
             && self
@@ -272,7 +292,8 @@ impl Landscape {
     }
 
     fn point(&self, x: usize, z: usize) -> Vec3 {
-        vec3(self.coord(x), self.heights[z * SIDE + x], self.coord(z))
+        let p = self.point_xz(x, z);
+        vec3(p.x, self.heights[z * SIDE + x], p.y)
     }
 
     fn normal(&self, x: usize, z: usize) -> Vec3 {
@@ -282,7 +303,7 @@ impl Landscape {
     }
 
     pub fn height(&self, pos: Vec2) -> Option<f32> {
-        if !pos.is_finite() || pos.abs().max_element() > self.size_m * 0.5 {
+        if !pos.is_finite() || pos.abs().cmpgt(self.footprint() * 0.5).any() {
             return None;
         }
         let g = self
@@ -317,6 +338,59 @@ impl Landscape {
         (0..SIDE)
             .flat_map(|z| (0..SIDE).map(move |x| self.point(x, z)))
             .collect()
+    }
+
+    fn perimeter() -> impl Iterator<Item = (usize, usize)> {
+        (0..CELLS).map(|x| (x, 0))
+            .chain((0..CELLS).map(|z| (CELLS, z)))
+            .chain((1..=CELLS).rev().map(|x| (x, CELLS)))
+            .chain((1..=CELLS).rev().map(|z| (0, z)))
+    }
+
+    pub fn cliff_floor(&self) -> Option<f32> {
+        self.cliff_depth_m.map(|d| {
+            self.heights.iter().copied().fold(f32::INFINITY, f32::min) - d
+        })
+    }
+
+    pub fn collision_mesh(&self) -> (Vec<Vec3>, Vec<[u32; 3]>) {
+        let mut points = self.points();
+        let mut triangles: Vec<_> = Self::faces().collect();
+        if let Some(floor) = self.cliff_floor() {
+            let rim: Vec<_> = Self::perimeter().map(|(x, z)| (z * SIDE + x) as u32).collect();
+            let start = points.len() as u32;
+            for &top in &rim {
+                let mut p = points[top as usize];
+                p.y = floor;
+                points.push(p);
+            }
+            for (i, &a) in rim.iter().enumerate() {
+                let j = (i + 1) % rim.len();
+                let (b, c, d) = (rim[j], start + i as u32, start + j as u32);
+                triangles.extend([[a, b, c], [b, d, c]]);
+            }
+        }
+        (points, triangles)
+    }
+
+    fn draw_cliff(&self, vertices: &mut Vec<f32>, x0: usize, z0: usize, x1: usize, z1: usize) {
+        let Some(floor) = self.cliff_floor() else { return; };
+        let mut quad = |(ax, az), (bx, bz)| {
+            let a = self.point(ax, az);
+            let b = self.point(bx, bz);
+            let (mut c, mut d) = (a, b);
+            c.y = floor;
+            d.y = floor;
+            let n = (b - a).cross(Vec3::NEG_Y).normalize();
+            for p in [a, b, c, b, d, c] {
+                vertices.extend(p.to_array());
+                vertices.extend(n.to_array());
+            }
+        };
+        if z0 == 0 { for x in x0..x1 { quad((x, 0), (x + 1, 0)); } }
+        if x1 == CELLS { for z in z0..z1 { quad((CELLS, z), (CELLS, z + 1)); } }
+        if z1 == CELLS { for x in x0..x1 { quad((x + 1, CELLS), (x, CELLS)); } }
+        if x0 == 0 { for z in z0..z1 { quad((0, z + 1), (0, z)); } }
     }
 
     pub fn ray_hit(&self, eye: Vec3, ray: Vec3) -> Option<Vec3> {
@@ -357,8 +431,8 @@ impl Landscape {
         let jitter =
             Vec2::new((h & 255) as f32, ((h >> 12) & 255) as f32) / 255. - Vec2::splat(0.5);
         let position = ((Vec2::new(x as f32, z as f32) + Vec2::splat(0.5) + jitter * 0.55)
-            * (self.size_m / FOLIAGE_SIDE as f32))
-            - Vec2::splat(self.size_m * 0.5);
+            * (self.footprint() / FOLIAGE_SIDE as f32))
+            - self.footprint() * 0.5;
         (position, 1.35 + 1.25 * ((h >> 20) & 255) as f32 / 255.)
     }
 
@@ -409,7 +483,7 @@ impl Landscape {
         let clay_plane = if profile.is_some_and(|p| p.clay) && matches!(mode, Brush::Raise | Brush::Lower) {
             // Deposit toward a local tangent estimated from the shared heightfield,
             // filling low (or shaving high) samples without piling onto peaks.
-            let span = (radius * 0.23).max(self.size_m / CELLS as f32);
+            let span = (radius * 0.23).max(self.footprint().min_element() / CELLS as f32);
             let center_height = self.height(center).unwrap_or(target);
             let h = |offset| self.height(center + offset).unwrap_or(center_height);
             let slope = Vec2::new(h(Vec2::X * span) - h(-Vec2::X * span),
@@ -418,7 +492,7 @@ impl Landscape {
         } else { None };
         for z in 0..SIDE {
             for x in 0..SIDE {
-                let d = center.distance(Vec2::new(self.coord(x), self.coord(z))) / radius;
+                let d = center.distance(self.point_xz(x, z)) / radius;
                 if d >= 1. {
                     continue;
                 }
@@ -429,7 +503,7 @@ impl Landscape {
                 self.heights[i] = match mode {
                     Brush::Raise | Brush::Lower if clay_plane.is_some() => {
                         let (base, slope) = clay_plane.unwrap();
-                        let plane = base + slope.dot(Vec2::new(self.coord(x),self.coord(z)) - center);
+                        let plane = base + slope.dot(self.point_xz(x, z) - center);
                         let direction = if mode == Brush::Raise { 1. } else { -1. };
                         let goal = plane + direction * strength;
                         let change = (direction * (goal - h)).clamp(0., strength * 3.);
@@ -471,6 +545,7 @@ impl Landscape {
                 vertex(&mut vertices, points[id], normals[id]);
             }
         }
+        self.draw_cliff(&mut vertices, 0, 0, CELLS, CELLS);
         let terrain_end = (vertices.len() / 6) as i32;
         let trees: Vec<_> = self
             .trees
@@ -501,7 +576,7 @@ impl Landscape {
         LandscapeMesh {
             vertices,
             pale_ground: self.pale_basin,
-            terrain_grid: [self.size_m * 0.5, self.component_size_m()],
+            terrain_grid: self.grid_uniform(),
             surface: self.surface,
             chunks: Vec::new(),
             lod_distance: 0.,
@@ -522,7 +597,7 @@ impl Landscape {
     fn chunked_mesh(&self, distance: Option<f32>) -> LandscapeMesh {
         let mut mesh = LandscapeMesh {
             pale_ground: self.pale_basin,
-            terrain_grid: [self.size_m * 0.5, self.component_size_m()],
+            terrain_grid: self.grid_uniform(),
             surface: self.surface,
             vertices: Vec::new(),
             sections: [(0..0, [0; 3]), (0..0, [0; 3]), (0..0, [0; 3])],
@@ -571,6 +646,7 @@ impl Landscape {
                         draw_tri(&mut mesh.vertices, [b, c, d]);
                     }
                 }
+                self.draw_cliff(&mut mesh.vertices, x0, z0, x1, z1);
                 let ground = (mesh.vertices.len() / 6) as i32;
                 let color = if self.pale_basin {
                     [194, 178, 145]
@@ -669,6 +745,64 @@ fn cone(out: &mut Vec<f32>, pos: Vec3, radius: f32, height: f32, sides: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rectangular_map_scales_the_bounds_not_the_heightmap_or_checker() {
+        let mut land = Landscape::basin();
+        let before = land.clone();
+        land.size_m = 24.;
+        land.depth_m = Some(16.);
+        assert_eq!(land.footprint(), Vec2::new(24., 16.));
+        assert_eq!(land.mesh().terrain_grid, [12., 8., 6., 4.]);
+        assert_eq!(land.heights, before.heights);
+        assert_eq!(land.surface, before.surface);
+        assert_eq!(land.height(Vec2::ZERO), Some(0.));
+        for p in [Vec2::new(12.01, 0.), Vec2::new(0., 8.01)] {
+            assert_eq!(land.height(p), None);
+            assert_eq!(land.ray_hit(vec3(p.x, 25., p.y), Vec3::NEG_Y), None);
+        }
+        let encoded = serde_json::to_string(&land).unwrap();
+        assert_eq!(serde_json::from_str::<Landscape>(&encoded).unwrap(), land);
+        let mut older = serde_json::to_value(&land).unwrap();
+        older.as_object_mut().unwrap().remove("depth_m");
+        let older: Landscape = serde_json::from_value(older).unwrap();
+        assert_eq!(older.footprint(), Vec2::splat(24.));
+    }
+
+    #[test]
+    fn sharp_cliff_is_on_the_perimeter_and_shared_by_render_lods_and_physics() {
+        let mut land = Landscape::basin();
+        land.size_m = 24.;
+        land.depth_m = Some(16.);
+        land.cliff_depth_m = Some(3.);
+        assert!(land.valid());
+        let (points, tris) = land.collision_mesh();
+        assert_eq!(points.len(), SIDE * SIDE + 4 * CELLS);
+        assert_eq!(tris.len(), 2 * CELLS * CELLS + 8 * CELLS);
+        let wall_floor = land.cliff_floor().unwrap();
+        for chunk_layout in COMPONENT_CHOICES {
+            land.components = chunk_layout;
+            let mesh = land.mesh();
+            let mut vertical = 0;
+            for chunk in &mesh.chunks {
+                assert_eq!(chunk.near[0].0, chunk.far[0].0);
+                for i in chunk.near[0].0.clone() {
+                    let v = &mesh.vertices[i as usize * 6..][..6];
+                    if v[4] == 0. {
+                        assert!(v[0].abs() == 12. || v[2].abs() == 8.);
+                        assert!(v[1] >= wall_floor);
+                        vertical += 1;
+                    }
+                }
+            }
+            assert_eq!(vertical, 24 * CELLS);
+        }
+        let wall = tris[2 * CELLS * CELLS].map(|i| points[i as usize]);
+        assert_eq!((wall[1] - wall[0]).cross(wall[2] - wall[0]).normalize(), Vec3::NEG_Z);
+        assert_eq!(wall[2].y, wall_floor);
+        land.cliff_depth_m = Some(f32::INFINITY);
+        assert!(!land.valid());
+    }
     #[test]
     fn sculpt_falloff_profiles_and_clay_change_the_actual_heightfield() {
         for profile in Falloff::ALL {
@@ -770,7 +904,7 @@ mod tests {
         assert_eq!(land.heights, stored_heights);
         assert_eq!(land.size_m, 48.);
         assert_eq!(land.mesh().surface, land.surface);
-        assert_eq!(land.mesh().terrain_grid, [24., 12.]);
+        assert_eq!(land.mesh().terrain_grid, [24., 24., 12., 12.]);
         assert_eq!(land.height(Vec2::ZERO), Some(0.));
         let decoded: Landscape = serde_json::from_str(&serde_json::to_string(&land).unwrap()).unwrap();
         assert_eq!(decoded, land);

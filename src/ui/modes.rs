@@ -191,15 +191,51 @@ impl Editor {
                     self.brush = Brush::Off;
                     ui.checkbox(&mut self.terrain_components, "Show Component Boundaries");
                     ui.label("Origin   X 0.0   Y 0.0   Z 0.0");
-                    ui.horizontal(|ui| {
-                        ui.label("Size");
-                        ui.add(
-                            DragValue::new(&mut land.size_m)
-                                .range(crate::landscape::SIZE_RANGE)
-                                .speed(0.5)
-                                .suffix(" m"),
-                        );
+                    ui.strong("Map Size");
+                    ui.horizontal_wrapped(|ui| {
+                        for (label, width) in [("Small", 24.), ("Medium", 48.), ("Large", 96.)] {
+                            if ui.small_button(label).on_hover_text(format!("{width:.0} × {width:.0} m")).clicked() {
+                                land.size_m = width;
+                                if land.depth_m.is_some() {
+                                    land.depth_m = Some(width);
+                                }
+                                *action = Some(Action::FrameLandscape);
+                            }
+                        }
                     });
+                    Grid::new("landscape-footprint").spacing(vec2(8., 7.)).show(ui, |ui| {
+                        ui.label("Width (X)");
+                        ui.add(DragValue::new(&mut land.size_m)
+                            .range(crate::landscape::SIZE_RANGE).speed(0.5).suffix(" m"))
+                            .on_hover_text("Physical footprint. Height samples and checker scale stay unchanged.");
+                        ui.end_row();
+                        ui.label("Depth (Z)");
+                        let mut depth = land.footprint().y;
+                        if ui.add_enabled(land.depth_m.is_some(), DragValue::new(&mut depth)
+                            .range(crate::landscape::SIZE_RANGE).speed(0.5).suffix(" m")).changed() {
+                            land.depth_m = Some(depth);
+                        }
+                        ui.end_row();
+                    });
+                    let mut square = land.depth_m.is_none();
+                    if ui.checkbox(&mut square, "Lock square").changed() {
+                        land.depth_m = if square { None } else { Some(land.size_m) };
+                    }
+                    let mut cliffs = land.cliff_depth_m.is_some();
+                    if ui.checkbox(&mut cliffs, "Sharp cliff edges")
+                        .on_hover_text("Add vertical, collidable sides to the exact map perimeter. Does not change the sculpted top.")
+                        .changed() {
+                        land.cliff_depth_m = cliffs.then_some(3.);
+                    }
+                    if let Some(depth) = &mut land.cliff_depth_m {
+                        ui.horizontal(|ui| {
+                            ui.label("Cliff depth");
+                            ui.add(DragValue::new(depth).range(crate::landscape::EDGE_DEPTH_RANGE)
+                                .speed(0.15).suffix(" m"))
+                                .on_hover_text("Depth below the lowest terrain sample.");
+                        });
+                    }
+                    ui.separator();
                     let changed = ui
                         .horizontal(|ui| {
                             ui.label("Components");
@@ -229,7 +265,12 @@ impl Editor {
                             land.set_component_size_m(dim);
                         }
                     });
-                    ui.weak(format!("Sample spacing: {:.2} m", land.size_m / (crate::landscape::SIDE - 1) as f32));
+                    let component_depth = land.footprint().y / land.tile_count() as f32;
+                    if land.depth_m.is_some() {
+                        ui.weak(format!("Component depth: {component_depth:.2} m"));
+                    }
+                    let sample = land.footprint() / (crate::landscape::SIDE - 1) as f32;
+                    ui.weak(format!("Sample spacing: {:.2} × {:.2} m", sample.x, sample.y));
                     let quads = (crate::landscape::SIDE - 1) / land.tile_count();
                     ui.weak(format!("{quads} × {quads} quads per component"));
                     ui.weak(format!(

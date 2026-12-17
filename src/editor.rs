@@ -151,7 +151,7 @@ impl Editor {
             && scene.landscape.as_ref().is_none_or(|land| !land.pale_basin))
         .then_some(0);
         let landscape_panel = scene.landscape.is_some();
-        let width = scene.landscape.as_ref().map_or(32., |land| land.size_m);
+        let width = scene.landscape.as_ref().map_or(32., |land| land.footprint().max_element());
         let outdoor = scene
             .landscape
             .as_ref()
@@ -236,7 +236,7 @@ impl Editor {
     fn load(&mut self, scene: Scene, path: Option<PathBuf>) {
         self.workspace.reset_scene();
         self.dope = crate::dope::Sheet::default();
-        let width = scene.landscape.as_ref().map_or(32., |land| land.size_m);
+        let width = scene.landscape.as_ref().map_or(32., |land| land.footprint().max_element());
         let outdoor = scene
             .landscape
             .as_ref()
@@ -374,7 +374,7 @@ impl Editor {
         self.animation_preview = false;
         self.camera.focus = center;
         self.camera.radius = self.doc.scene.landscape.as_ref().map_or(13., |land| {
-            (land.size_m / land.tile_count() as f32 * 1.55).clamp(3., 550.)
+            (land.footprint().max_element() / land.tile_count() as f32 * 1.55).clamp(3., 550.)
         });
     }
 
@@ -512,12 +512,20 @@ impl Editor {
             Shade(mode) => self.shading = mode,
             FrameLandscape => {
                 if let Some(land) = &self.doc.scene.landscape {
-                    let size = land.size_m;
+                    let footprint = land.footprint();
+                    let top = land.heights.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                    let bottom = land.cliff_floor().unwrap_or_else(|| {
+                        land.heights.iter().copied().fold(f32::INFINITY, f32::min)
+                    });
                     let projection = self.camera.projection;
                     self.eject();
                     self.animation_playing = false;
                     self.animation_preview = false;
-                    self.camera = Self::outdoor_camera(size);
+                    self.camera = Self::outdoor_camera(footprint.max_element());
+                    self.camera.focus.y = (top + bottom) * 0.5;
+                    let bounds = Vec3::new(footprint.x, top - bottom, footprint.y);
+                    self.camera.radius = (bounds.length() * 1.48).clamp(10., 750.);
+                    self.camera.pitch = 0.54;
                     self.camera.projection = projection;
                 }
             }
@@ -1098,6 +1106,21 @@ impl eframe::App for Editor {
                 }
                 if std::env::var_os("R3F_CAPTURE_STATIC_MESH").is_some() {
                     self.capture_mesh_inspector();
+                    self.saved = self.doc.scene.clone();
+                }
+                if let Ok(cover) = std::env::var("R3F_CAPTURE_CLOUD_COVER") {
+                    self.doc.scene.lighting.cloud_cover = cover.parse::<f32>().unwrap().clamp(0., 1.);
+                    self.camera.pitch = -0.45;
+                    self.camera.radius = 32.;
+                    self.saved = self.doc.scene.clone();
+                }
+                if std::env::var_os("R3F_CAPTURE_MAP_SIZE").is_some() {
+                    let land = self.doc.scene.landscape.as_mut().expect("outdoor terrain");
+                    land.size_m = 24.;
+                    land.depth_m = Some(16.);
+                    land.cliff_depth_m = Some(3.);
+                    self.action(Action::FrameLandscape);
+                    self.select_workspace(2);
                     self.saved = self.doc.scene.clone();
                 }
                 if let Ok(value) = std::env::var("R3F_CAPTURE_LAND_SURFACE") {

@@ -9,7 +9,8 @@ uniform float sky_brightness, sun_strength, fog_density;
 uniform int casts_sun;
 uniform vec3 sun_tint;
 uniform int terrain_grid_on, terrain_components_on;
-uniform vec2 terrain_grid, terrain_tile_scale;
+uniform vec4 terrain_grid;
+uniform vec2 terrain_tile_scale;
 uniform vec3 terrain_light, terrain_dark;
 uniform int material_enabled;
 uniform vec3 material_color, material_emission;
@@ -77,7 +78,7 @@ void main(){
         ground_tint=.985+.015*sin(p.x*.21+p.y*.14+sin(p.y*.11));
     }
     if (flags.y==2 || flags.y==3) {
-        vec2 g=world_pos.xz+vec2(terrain_grid.x);
+        vec2 g=world_pos.xz+terrain_grid.xy;
         vec2 aa=max(fwidth(g),vec2(.001));
         if (flags.y==2 && terrain_grid_on==1) {
             vec2 spacing=abs(fract(g/terrain_tile_scale.y+0.5)-0.5)*terrain_tile_scale.y/aa;
@@ -86,10 +87,14 @@ void main(){
             ground_tint*=1.-.32*minor;
         }
         if (terrain_components_on==1) {
-            vec2 tile=abs(fract(g/terrain_grid.y+.5)-.5)*terrain_grid.y/aa;
+            vec2 tile=abs(fract(g/terrain_grid.zw+.5)-.5)*terrain_grid.zw/aa;
             float major=1.-smoothstep(.35,1.8,min(tile.x,tile.y));
             ground_tint*=1.-.24*major;
         }
+    }
+    if ((flags.y==2 || flags.y==3) && abs(n.y)<.0001) {
+        albedo=color*.64;
+        ground_tint=1.;
     }
     float facing=clamp(dot(n,v),0.,1.);
     float edge=pow(1.-facing,3.);

@@ -27,24 +27,59 @@ float cloud_noise(vec2 p) {
     return mix(mix(cloud_hash(i),cloud_hash(i+ivec2(1,0)),f.x),
         mix(cloud_hash(i+ivec2(0,1)),cloud_hash(i+ivec2(1,1)),f.x),f.y);
 }
-float cloud_detail(vec2 p, float footprint) {
-    // Keep the mean when an octave falls below the pixel footprint.
-    return mix(cloud_noise(p), .5, smoothstep(.24, .72, footprint));
-}
-float cloud_density(vec2 p, float footprint) {
-    vec2 bend = vec2(cloud_noise(p*.57+vec2(4.4,-2.1)),
-                     cloud_noise(p*.57+vec2(-3.3,5.9))) - .5;
-    p += bend*.72;
-    const mat2 rotate = mat2(.8,.6,-.6,.8);
-    float density = .54*cloud_detail(p,footprint);
-    p = rotate*p*2.06 + vec2(13.3,7.1);
-    density += .25*cloud_detail(p,footprint*2.06);
-    p = rotate*p*2.03 + vec2(-5.7,9.4);
-    density += .125*cloud_detail(p,footprint*4.19);
-    p = rotate*p*2.01 + vec2(4.9,-11.7);
-    density += .06*cloud_detail(p,footprint*8.41);
-    p = rotate*p*2.04 + vec2(-8.7,3.2);
-    return density + .025*cloud_detail(p,footprint*17.16);
+// A bounded field of seeded puff clusters. Like Drei Clouds, each cluster has
+// a few overlapping soft silhouettes instead of treating the noise field as
+// the silhouette. This analytic native variant needs no texture or network.
+vec2 cloud_field(vec2 p, float footprint, float coverage, vec2 sun_dir) {
+    ivec2 tile = ivec2(floor(p));
+    vec2 loc = fract(p);
+    float opacity = 0.;
+    float sunlight = 0.;
+    float feather = min(footprint * .82, .22);
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            ivec2 cell = tile + ivec2(x,y);
+            float chance = cloud_hash(cell);
+            float population = smoothstep(chance-.10,chance+.10,mix(.02,1.,coverage));
+            if (population < .001) continue;
+            vec2 shift = vec2(cloud_hash(cell+ivec2(311,-718)),
+                              cloud_hash(cell+ivec2(-29,101))) - .5;
+            vec2 q = loc - (vec2(x,y) + .5 + shift*.86);
+            if (abs(q.x) > 1.05 || abs(q.y) > 1.05) continue;
+            float angle = (cloud_hash(cell+ivec2(104,77))-.5)*2.1;
+            float c=cos(angle), sn=sin(angle);
+            mat2 rotate=mat2(c,sn,-sn,c);
+            float skew=cloud_hash(cell+ivec2(-173,-89));
+            q=(rotate*q)*vec2(mix(.77,1.27,skew),mix(.82,1.18,1.-skew));
+            vec2 local_sun=rotate*sun_dir;
+            float thickness = 0.;
+            float shading = 0.;
+            for (int i=0; i<4; ++i) {
+                float t = float(i) / 3.;
+                float rnd = cloud_hash(cell+ivec2(97+i*71,481+i*37));
+                vec2 center=vec2((t-.5)*mix(.40,.75,skew),(rnd-.5)*mix(.52,.77,skew));
+                vec2 radius=vec2(.24+rnd*.12,.19+(1.-rnd)*.12)*mix(.86,1.23,coverage);
+                vec2 d=(q-center)/radius;
+                float d2=dot(d,d);
+                // A compact, continuous radial profile has no square tile
+                // cutoff. The distance field is softened by the pixel width.
+                float puff=1.-smoothstep(.08,max(1.+feather*3.,.10),d2);
+                thickness += puff;
+                shading += puff * clamp(.62 + dot(d,local_sun)*.29 - puff*.18,.20,1.);
+            }
+            if (thickness > .001) {
+                // Erode the silhouette slightly at two filtered texture scales.
+                float fine=mix(cloud_noise(p*8.4),.5,smoothstep(.031,.11,footprint));
+                float wisps=mix(cloud_noise(p*21.7+vec2(3.,-7.)),.5,
+                    smoothstep(.012,.043,footprint));
+                float body=max(thickness-(.30-fine*.22-wisps*.11),0.);
+                float alpha=population*(1.-exp(-2.7*body));
+                sunlight += (1.-opacity)*alpha*shading/max(thickness,.001);
+                opacity += (1.-opacity)*alpha;
+            }
+        }
+    }
+    return vec2(opacity,sunlight/max(opacity,.001));
 }
 // DISPLAY_COLOR
 void main() {
@@ -63,25 +98,26 @@ void main() {
     }
     vec3 rd=normalize(world.xyz/world.w-eye);
     vec3 sky=mix(vec3(.54,.67,.76),vec3(.14,.23,.35),smoothstep(-.05,.67,rd.y));
-    // The bounded projection is continuous above the horizon and at zenith.
-    // Take screen-space derivatives before the per-fragment altitude branch.
-    vec2 cloud_uv = rd.xz / (max(rd.y,0.) + .24) * 4.4 + vec2(4.8,8.6);
-    vec2 cloud_pixel = fwidth(cloud_uv);
-    float cloud_footprint = max(cloud_pixel.x,cloud_pixel.y);
-    if (cloud_cover > 0. && rd.y > .015) {
-        float n = cloud_density(cloud_uv,cloud_footprint);
-        float threshold = mix(.89,.34,clamp(cloud_cover,0.,1.));
-        float feather = .15 + min(cloud_footprint*.20,.07);
-        float optical = smoothstep(threshold,threshold+feather,n)
-            * smoothstep(.015,.21,rd.y);
-        float cloud = 1.0-exp(-3.05*optical);
-        // One nearby density sample suggests soft sun-side highlights without
-        // running a volumetric ray march in the native preview.
-        vec2 sun_offset = sun.xz*.42;
-        float light_edge = cloud_noise(cloud_uv) - cloud_noise(cloud_uv+sun_offset);
-        float lit_cloud = clamp(.33 + (n-threshold)*1.45 + light_edge*.36,0.,1.);
-        vec3 cloud_light = mix(vec3(.64,.69,.77),vec3(.99,.97,.92),lit_cloud);
-        sky = mix(sky,cloud_light,cloud);
+    // Each altitude layer has its own stable 3-D direction mapping and seed
+    // offset. Screen-space derivatives are taken before branching.
+    vec2 near_uv=rd.xz/(max(rd.y,0.)+.31)*2.9+vec2(4.8,8.6)+eye.xz*.009;
+    vec2 high_uv=rd.xz/(max(rd.y,0.)+.47)*4.7+vec2(-16.8,31.2)+eye.xz*.004;
+    near_uv += .72*(vec2(cloud_noise(near_uv*.46),cloud_noise(near_uv*.39+vec2(21.,22.)))-.5);
+    high_uv += .58*(vec2(cloud_noise(high_uv*.41),cloud_noise(high_uv*.46+vec2(6.,27.)))-.5);
+    vec2 near_pixel=fwidth(near_uv), high_pixel=fwidth(high_uv);
+    if (cloud_cover > 0. && rd.y > .008) {
+        float coverage=clamp(cloud_cover,0.,1.);
+        vec2 sunlight=sun.xz/max(length(sun.xz),.001);
+        vec2 high=cloud_field(high_uv,max(high_pixel.x,high_pixel.y),coverage*.54,sunlight);
+        vec2 low=cloud_field(near_uv,max(near_pixel.x,near_pixel.y),coverage,sunlight);
+        float horizon=smoothstep(.008,.15,rd.y)*smoothstep(0.,.16,coverage);
+        float warm=clamp(sun.y,0.,1.);
+        vec3 shade=mix(vec3(.56,.63,.73),vec3(.69,.74,.79),warm);
+        vec3 highlight=mix(vec3(.96,.87,.83),vec3(.995,.985,.97),warm);
+        vec3 high_rgb=mix(shade,highlight,.48+high.y*.5);
+        vec3 low_rgb=mix(shade,highlight,smoothstep(.24,.89,low.y));
+        sky=mix(sky,high_rgb,high.x*horizon*.34);
+        sky=mix(sky,low_rgb,low.x*horizon*.94);
     }
     float direct = dot(rd,sun);
     if (sun_radius > 0.0 && sun.y>0.) {

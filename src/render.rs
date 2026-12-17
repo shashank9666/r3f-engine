@@ -434,11 +434,7 @@ impl Renderer {
                 },
             );
             if let Some(mesh) = &view.landscape {
-                gl.uniform_2_f32(
-                    loc("terrain_grid").as_ref(),
-                    mesh.terrain_grid[0],
-                    mesh.terrain_grid[1],
-                );
+                gl.uniform_4_f32_slice(loc("terrain_grid").as_ref(), &mesh.terrain_grid);
                 gl.uniform_2_f32(loc("terrain_tile_scale").as_ref(), mesh.surface.checker_size_m, mesh.surface.grid_step_m);
                 gl.uniform_3_f32_slice(loc("terrain_light").as_ref(), &mesh.surface.light_srgb.map(|v| f32::from(v) / 255.));
                 gl.uniform_3_f32_slice(loc("terrain_dark").as_ref(), &mesh.surface.dark_srgb.map(|v| f32::from(v) / 255.));

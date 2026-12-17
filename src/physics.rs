@@ -140,12 +140,11 @@ impl Simulation {
             handles.push(handle);
         }
         if let Some(land) = &scene.landscape {
-            let vertices = land
-                .points()
+            let (points, faces) = land.collision_mesh();
+            let vertices = points
                 .into_iter()
                 .map(|v| point![v.x, v.y, v.z])
                 .collect();
-            let faces = crate::landscape::Landscape::faces().collect();
             colliders.insert(
                 ColliderBuilder::trimesh_with_flags(
                     vertices,
