@@ -179,6 +179,7 @@ pub struct Lighting {
     pub sun_source_angle_deg: f32,
     pub fog_density: f32,
     pub cloud_cover: f32,
+    pub cloud_base_m: f32,
     #[serde(skip_serializing_if = "PostProcess::is_default")]
     pub post: PostProcess,
 }
@@ -199,6 +200,7 @@ impl Default for Lighting {
             sun_source_angle_deg: 0.5357,
             fog_density: 0.,
             cloud_cover: 0.,
+            cloud_base_m: 140.,
             post: PostProcess::default(),
         }
     }
@@ -219,6 +221,7 @@ impl Lighting {
             && (0.1..=5.).contains(&self.sun_source_angle_deg)
             && (0. ..=0.08).contains(&self.fog_density)
             && (0. ..=1.).contains(&self.cloud_cover)
+            && (45. ..=650.).contains(&self.cloud_base_m)
             && self.post.valid()
     }
 

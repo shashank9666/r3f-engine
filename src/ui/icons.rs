@@ -17,6 +17,10 @@ pub(super) enum Icon {
     Globe,
     Camera,
     Sun,
+    Landscape,
+    Cloud,
+    Haze,
+    SkyFill,
     Eye,
     Hidden,
     Settings,
@@ -188,6 +192,30 @@ pub(super) fn glyph(p: &Painter, c: Pos2, icon: Icon, col: Color32) {
             for i in 0..8 {
                 let v = Vec2::angled(i as f32 * std::f32::consts::FRAC_PI_4);
                 p.line_segment([c + v * 5., c + v * 7.], s);
+            }
+        }
+        Landscape => {
+            poly(&[(-7., 5.), (-2., -5.), (2., 2.), (4., -2.), (7., 5.)], col.gamma_multiply(0.18));
+            p.add(Shape::line(
+                [(-7., 5.), (-2., -5.), (2., 2.), (4., -2.), (7., 5.), (-7., 5.)]
+                    .into_iter().map(|(x, y)| at(x, y)).collect(), s));
+            line(-4.4, 0., -1., 0.);
+        }
+        Cloud | Haze => {
+            p.add(Shape::line(
+                [(-5., 2.), (-7., 0.), (-6., -2.), (-3., -2.), (-2., -5.),
+                    (1., -5.5), (3., -3.), (5.5, -3.), (7., -1.), (6.4, 1.), (4.7, 2.), (-5., 2.)]
+                    .into_iter().map(|(x, y)| at(x, y)).collect(), s));
+            if icon == Haze {
+                line(-6., 4., 5., 4.);
+                line(-3., 6., 7., 6.);
+            }
+        }
+        SkyFill => {
+            arc(5.5, std::f32::consts::PI, std::f32::consts::TAU);
+            line(-7., 0., 7., 0.);
+            for x in [-4., 0., 4.] {
+                line(x, 2.5, x, 5.5);
             }
         }
         Eye | Hidden => {

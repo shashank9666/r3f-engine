@@ -15,6 +15,7 @@ uniform vec3 terrain_light, terrain_dark;
 uniform int material_enabled;
 uniform vec3 material_color, material_emission;
 uniform vec2 material_values; // metallic, perceptual roughness
+// CLOUDS
 // DISPLAY_COLOR
 float shadow(){
     if(any(lessThan(shadow_pos,vec3(0.)))||any(greaterThan(shadow_pos,vec3(1.)))) return 1.;
@@ -134,6 +135,12 @@ void main(){
         float aerial = 1. - exp(-fog_density * length(eye-world_pos) * exp(-max(world_pos.y,0.)*.065));
         rgb = mix(rgb, vec3(.36,.49,.65) * sky_brightness, aerial);
     }
+    vec3 sight=world_pos-eye;
+    float sight_distance=length(sight);
+    vec3 ray=sight/max(sight_distance,.001);
+    float ray_width=length(fwidth(ray));
+    vec4 cloud=clouds_along(eye,ray,sight_distance,ray_width,sun);
+    rgb=rgb*(1.-cloud.a)+cloud.rgb*sky_brightness;
     rgb=display_color(rgb);
     if(flags.x==1) {
         float rim=1.-smoothstep(.15,.25,facing);

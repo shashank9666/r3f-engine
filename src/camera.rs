@@ -194,6 +194,10 @@ impl Camera {
         }
     }
 
+    pub fn orbit_with_sensitivity(&mut self, delta: Vec2, sensitivity: f32) {
+        self.orbit(delta * sensitivity);
+    }
+
     pub fn pilot_look(&mut self, delta: Vec2) {
         let eye = self.eye();
         self.orbit(delta);
@@ -256,6 +260,19 @@ impl Camera {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn orbit_sensitivity_scales_rotation_without_moving_the_pivot() {
+        let initial = Camera::default();
+        let (mut fine, mut fast) = (initial, initial);
+        let drag = Vec2::new(20., 6.);
+        fine.orbit_with_sensitivity(drag, 0.25);
+        fast.orbit_with_sensitivity(drag, 2.);
+        assert!(((fine.yaw - initial.yaw) * 8. - (fast.yaw - initial.yaw)).abs() < 1e-5);
+        assert!(((fine.pitch - initial.pitch) * 8. - (fast.pitch - initial.pitch)).abs() < 1e-5);
+        assert_eq!((fine.focus, fine.radius), (initial.focus, initial.radius));
+        assert_eq!((fast.focus, fast.radius), (initial.focus, initial.radius));
+    }
+
     use super::*;
     #[test]
     fn piloting_turns_without_orbiting_the_eye() {

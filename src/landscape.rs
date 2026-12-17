@@ -211,15 +211,21 @@ impl Landscape {
         for z in 0..SIDE {
             for x in 0..SIDE {
                 let p = Vec2::new(x as f32, z as f32) / (CELLS as f32 * 0.5) - Vec2::ONE;
-                let r = (p * Vec2::new(0.88, 1.13)).length();
-                let distorted = r + 0.1 * (basin_noise(p * 3.25 + Vec2::new(0.3, 1.7)) - 0.5);
-                let rim = soft01((distorted - 0.23) / 0.64);
-                let broad = basin_noise(p * 3.5 + Vec2::new(9.1, 5.4));
-                let fine = basin_noise(p * 9. + Vec2::new(0.3, -4.6));
-                let striation = (p.x * 13. + p.y * 7.0 + 4.0 * broad).sin().abs();
-                let ridge = 2.7 + 5.0 * broad + 1.5 * fine + 0.7 * striation;
-                let shallow = (broad - 0.5) * soft01(r * 3.0) * 0.40;
-                landscape.heights[z * SIDE + x] = shallow + rim * ridge;
+                // A clear staging floor gives way to broken foothills, not a circular wall.
+                // Warp in two independent directions; reuse world coordinates across all tiles.
+                let q = p + 0.19 * Vec2::new(
+                    basin_noise(p * 2.8 + Vec2::new(4.3, 1.7)) - 0.5,
+                    basin_noise(p * 3.1 + Vec2::new(-6.7, 2.8)) - 0.5,
+                );
+                let r = (q * Vec2::new(0.91, 1.04)).length();
+                let shoulder = soft01((r - 0.49) / 0.48);
+                let broad = basin_noise(q * 3.4 + Vec2::new(9.1, 5.4));
+                let folds = basin_noise(q * Vec2::new(7.8, 10.3) + Vec2::new(0.3, -4.6));
+                let crest = (1.0 - (2.0 * folds - 1.0).abs()).powi(2);
+                let fine = basin_noise(q * 13.1 + Vec2::new(3.4, 2.2));
+                let ridge = 0.35 + 9.7 * broad.powi(2) + 2.1 * crest + 0.72 * fine;
+                let floor = (broad - 0.5) * soft01(p.length() / 0.5) * 0.075;
+                landscape.heights[z * SIDE + x] = floor + shoulder * ridge;
             }
         }
         landscape.heights[(CELLS / 2) * SIDE + CELLS / 2] = 0.0;
@@ -864,6 +870,14 @@ mod tests {
         assert_eq!(land.point(0, 0).x, -48.);
         assert_eq!(land.point(CELLS, CELLS).z, 48.);
         assert!(land.heights.iter().copied().fold(0.0, f32::max) > 7.);
+        for z in -18..=18 {
+            for x in -18..=18 {
+                let p = Vec2::new(x as f32, z as f32);
+                if p.length() <= 18. {
+                    assert!(land.height(p).unwrap().abs() <= 0.055, "staging floor at {p}");
+                }
+            }
+        }
         land.size_m = 120.;
         let p = Vec2::new(38.5, -20.75);
         let before = land.height(p).unwrap();

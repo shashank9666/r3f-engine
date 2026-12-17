@@ -144,16 +144,17 @@ impl Renderer {
     pub unsafe fn new(gl: &glow::Context) -> Result<Self, String> {
         let vert = include_str!("object.vert");
         let display = include_str!("display.glsl");
+        let clouds = include_str!("clouds.glsl");
         let program = compile(
             gl,
             vert,
-            &include_str!("object.frag").replace("// DISPLAY_COLOR", display),
+            &include_str!("object.frag").replace("// DISPLAY_COLOR", display).replace("// CLOUDS", clouds),
         )?;
         let shadow = compile(gl, vert, "#version 330 core\nvoid main() {}")?;
         let sky = compile(
             gl,
             include_str!("sky.vert"),
-            &include_str!("sky.frag").replace("// DISPLAY_COLOR", display),
+            &include_str!("sky.frag").replace("// DISPLAY_COLOR", display).replace("// CLOUDS", clouds),
         )?;
         let (data, cube, sphere, octants) = meshes();
         let vao = gl.create_vertex_array()?;
@@ -422,8 +423,9 @@ impl Renderer {
             );
             gl.uniform_1_f32(
                 loc("cloud_cover").as_ref(),
-                if lit { view.lighting.cloud_cover } else { 0. },
+                if lit && perspective { view.lighting.cloud_cover } else { 0. },
             );
+            gl.uniform_1_f32(loc("cloud_base_m").as_ref(), view.lighting.cloud_base_m);
             gl.uniform_3_f32_slice(loc("sun_tint").as_ref(), &sun_tint.to_array());
             gl.uniform_1_f32(
                 loc("sun_radius").as_ref(),
@@ -497,6 +499,7 @@ impl Renderer {
         display_uniforms(self.sky, blur.is_some(), draw_x, draw_y);
         let eye = view.camera.eye().to_array();
         gl.uniform_3_f32_slice(gl.get_uniform_location(self.sky, "eye").as_ref(), &eye);
+        gl.uniform_3_f32_slice(gl.get_uniform_location(self.sky, "sun").as_ref(), &light.to_array());
         gl.uniform_matrix_4_f32_slice(
             gl.get_uniform_location(self.sky, "inv_vp").as_ref(),
             false,

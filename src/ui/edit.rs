@@ -205,6 +205,7 @@ impl Editor {
                             .logarithmic(true)
                             .text("Camera speed"),
                     );
+                    self.orbit_speed_control(ui);
                     ui.checkbox(&mut self.grid, "Show grid");
                     ui.checkbox(&mut self.workspace.show_axes, "Show viewport axes");
                     ui.checkbox(

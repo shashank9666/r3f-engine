@@ -222,6 +222,7 @@ export const schema = z.strictObject({
     sun_source_angle_deg: z.number().min(0.1).max(5).optional(),
     fog_density: z.number().min(0).max(0.08).optional(),
     cloud_cover: z.number().min(0).max(1).optional(),
+    cloud_base_m: z.number().min(45).max(650).optional(),
     post: postSettings.optional(),
   }).optional(),
   landscape: z.strictObject({

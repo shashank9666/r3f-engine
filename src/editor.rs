@@ -1108,9 +1108,15 @@ impl eframe::App for Editor {
                     self.capture_mesh_inspector();
                     self.saved = self.doc.scene.clone();
                 }
+                if std::env::var_os("R3F_CAPTURE_ORBIT_PREFS").is_some() {
+                    self.workspace.open_edit_preferences();
+                }
                 if let Ok(cover) = std::env::var("R3F_CAPTURE_CLOUD_COVER") {
                     self.doc.scene.lighting.cloud_cover = cover.parse::<f32>().unwrap().clamp(0., 1.);
-                    self.camera.pitch = -0.45;
+                    self.camera.focus.y = std::env::var("R3F_CAPTURE_CLOUD_HEIGHT")
+                        .ok().and_then(|v| v.parse().ok()).unwrap_or(40.);
+                    self.camera.pitch = std::env::var("R3F_CAPTURE_CLOUD_PITCH")
+                        .ok().and_then(|v| v.parse().ok()).unwrap_or(-0.45);
                     self.camera.radius = 32.;
                     self.saved = self.doc.scene.clone();
                 }

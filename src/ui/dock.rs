@@ -841,10 +841,10 @@ impl Editor {
 
         let lights = [
             ("Directional Light", "Sun Settings", Icon::Sun),
-            ("Height Haze", "Haze Settings", Icon::Layers),
+            ("Height Haze", "Haze Settings", Icon::Haze),
             ("Sky Atmosphere", "Procedural Sky", Icon::Globe),
-            ("Sky Fill", "Ambient Light", Icon::Sun),
-            ("Procedural Clouds", "Sky Settings", Icon::World),
+            ("Sky Fill", "Ambient Light", Icon::SkyFill),
+            ("Procedural Clouds", "Sky Settings", Icon::Cloud),
         ];
         let group = matches_outliner(filter, "Lighting", "Folder");
         if (group || lights.iter().any(|(name, kind, _)| matches_outliner(filter, name, kind)))
@@ -867,7 +867,7 @@ impl Editor {
             let side = land.tile_count();
             let any_tile = (0..side).any(|z| (0..side).any(|x| tile_match(x,z)));
             if (group || manage || any_tile)
-                && folder_row(ui, "Landscape", "Landscape", Icon::World, 1, false, searching)
+                && folder_row(ui, "Landscape", "Landscape", Icon::Landscape, 1, false, searching)
             {
                 if (group || manage) && environment_row(ui, "Manage Landscape", "Terrain Settings", Icon::Settings, 2, None).clicked() {
                     *q = Some(Action::SelectWorkspace(2));
@@ -1085,6 +1085,7 @@ impl Editor {
                                 ("Sun Intensity", &mut light.sun_strength, 0. ..=8.),
                                 ("Height Haze", &mut light.fog_density, 0. ..=0.08),
                                 ("Cloud Cover", &mut light.cloud_cover, 0. ..=1.),
+                                ("Cloud Base (m)", &mut light.cloud_base_m, 45. ..=650.),
                             ] {
                                 prop(ui, name, |ui| {
                                     ui.add(

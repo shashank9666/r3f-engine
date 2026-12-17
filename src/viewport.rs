@@ -182,7 +182,21 @@ impl Editor {
         ).max(glam::Vec2::ONE);
         let source = |point: glam::Vec2| pick_source(point, pixels, pixelation, distortion);
         let pointer = res.interact_pointer_pos().or_else(|| res.hover_pos());
-        let brushing = !game_view
+        // Latch Alt+LMB at the start of the gesture so releasing Alt midway
+        // cannot turn an orbit into a sculpt stroke or a gizmo drag.
+        let orbit_id = res.id.with("alt_orbit");
+        let (pressed, down, alt) = ui.input(|i| (
+            i.pointer.primary_pressed(), i.pointer.primary_down(), i.modifiers.alt
+        ));
+        if pressed {
+            ui.data_mut(|d| d.insert_temp(orbit_id, alt && res.contains_pointer()));
+        }
+        let alt_orbit = !piloting && self.camera.projection == Projection::Perspective
+            && ui.data_mut(|d| d.get_temp::<bool>(orbit_id).unwrap_or(false));
+        if !down {
+            ui.data_mut(|d| d.remove::<bool>(orbit_id));
+        }
+        let brushing = !alt_orbit && !game_view
             && self.brush != Brush::Off
             && self.landscape_panel
             && self.sim.is_none()
@@ -219,7 +233,7 @@ impl Editor {
         let tool = self.workspace.tool;
         let mut paths = Vec::new();
         let mut active = None;
-        let drag_start = !flying && res.drag_started_by(PointerButton::Primary);
+        let drag_start = !alt_orbit && !flying && res.drag_started_by(PointerButton::Primary);
         let cursor = if drag_start {
             ui.input(|i| i.pointer.press_origin())
         } else {
@@ -326,7 +340,7 @@ impl Editor {
         if res.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
             self.dragging = None;
         }
-        if res.clicked() && active.is_none() && self.sim.is_none() && !brushing && !flying {
+        if res.clicked() && active.is_none() && self.sim.is_none() && !alt_orbit && !brushing && !flying {
             if let Some(point) = pointer {
                 let uv = (point - rect.center()) / rect.size();
                 let (origin, ray) = view_camera.ray(
@@ -413,7 +427,7 @@ impl Editor {
             }
         } else if !piloting && !brushing && !flying && res.dragged_by(PointerButton::Primary) {
             if self.camera.projection == crate::camera::Projection::Perspective {
-                self.camera.orbit(glam::vec2(drag.x, drag.y) * speed);
+                self.camera.orbit_with_sensitivity(glam::vec2(drag.x, drag.y), self.workspace.orbit_speed);
             } else {
                 self.camera
                     .pan(glam::vec2(drag.x, drag.y) * speed / rect.width());

@@ -95,6 +95,20 @@ fn snap(ui: &mut Ui, icon: Icon, step: &mut Option<f32>, choices: &[f32], unit: 
 }
 
 impl Editor {
+    pub(super) fn orbit_speed_control(&mut self, ui: &mut Ui) {
+        ui.add(Slider::new(&mut self.workspace.orbit_speed, 0.05..=4.)
+            .logarithmic(true).fixed_decimals(2).suffix("×").text("Orbit Speed"))
+            .on_hover_text("Mouse sensitivity around the viewport pivot. Alt + left-drag bypasses selection and sculpting.");
+    }
+
+    fn viewport_speed_controls(&mut self, ui: &mut Ui) {
+        ui.add(Slider::new(&mut self.workspace.speed, 0.1..=3.).fixed_decimals(1).text("Camera Speed"));
+        self.orbit_speed_control(ui);
+        if ui.small_button("Reset Orbit Speed").clicked() {
+            self.workspace.orbit_speed = 1.;
+        }
+    }
+
     pub(super) fn add_menu(&self, ui: &mut Ui, queue: &mut Option<Action>) {
         self.placement_menu(ui, queue, true);
     }
@@ -589,8 +603,7 @@ impl Editor {
                 {
                     *q = Some(Action::GameView);
                 }
-                ui.label("Camera speed");
-                ui.add(Slider::new(&mut self.workspace.speed, 0.1..=3.).fixed_decimals(1));
+                self.viewport_speed_controls(ui);
                 item(
                     ui,
                     q,
@@ -655,10 +668,8 @@ impl Editor {
                     MUTED,
                     PANEL,
                 )
-                .on_hover_text("Camera speed");
-                popup(ui, res, |ui| {
-                    ui.add(Slider::new(&mut self.workspace.speed, 0.1..=3.).fixed_decimals(1));
-                });
+                .on_hover_text("Camera and orbit speeds");
+                popup(ui, res, |ui| self.viewport_speed_controls(ui));
             }
             use crate::camera::Projection;
             let shot_preview = self.dope.preview_shot

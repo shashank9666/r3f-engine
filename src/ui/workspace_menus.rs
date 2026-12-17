@@ -403,6 +403,7 @@ impl Editor {
                                 ),
                                 ("Sky Brightness", &mut light.sky_brightness, 0., 4., 0.02),
                                 ("Cloud Cover", &mut light.cloud_cover, 0., 1., 0.01),
+                                ("Cloud Base (m)", &mut light.cloud_base_m, 45., 650., 1.),
                                 ("Height Haze", &mut light.fog_density, 0., 0.08, 0.0005),
                             ] {
                                 ui.label(name);
