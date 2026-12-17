@@ -682,6 +682,34 @@ impl Editor {
                     }
                 });
             }
+            if header(ui, "Post Processing", "") {
+                ui.add_enabled_ui(edit, |ui| {
+                    let post = &mut self.doc.scene.lighting.post;
+                    ui.checkbox(&mut post.enabled, "Enable post processing");
+                    ui.add_enabled_ui(post.enabled, |ui| {
+                        for (name, value, range) in [
+                            ("Saturation", &mut post.saturation, 0. ..=2.),
+                            ("Contrast", &mut post.contrast, 0. ..=2.),
+                            ("Vignette Intensity", &mut post.vignette_intensity, 0. ..=1.),
+                            ("Vignette Radius", &mut post.vignette_radius, 0. ..=1.),
+                            ("Vignette Softness", &mut post.vignette_softness, 0.01..=1.),
+                        ] {
+                            prop(ui, name, |ui| {
+                                ui.add(
+                                    DragValue::new(value)
+                                        .range(range)
+                                        .speed(0.01)
+                                        .fixed_decimals(2),
+                                );
+                            });
+                        }
+                    });
+                    if ui.button("Reset post processing").clicked() {
+                        *post = crate::stage::PostProcess::default();
+                    }
+                    ui.weak("Lit view only. Tone mapping and exposure are in Color & Environment.");
+                });
+            }
             return;
         }
         let Some(i) = self.doc.selected else {

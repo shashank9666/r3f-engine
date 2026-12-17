@@ -52,6 +52,7 @@ Both runtimes use gravity of −9.81 m/s² along Y and a 1/60-second timestep. C
 Optional v1 fields are supported by both readers. Older files without them still open:
 
 - Scene `lighting`: `tone_mapping` (`none`, `aces`, or `neutral`), `exposure_ev` (−6…6), `sky_brightness` (0…4), `sun_azimuth` (−180…180° from +Z toward +X), and `sun_elevation` (−90…90°). Missing fields preserve the old lighting and exposure.
+- Optional native display grading, `lighting.post`: `enabled` (true), `saturation` and `contrast` (0–2, default 1), `vignette_intensity` (0–1, default 0), `vignette_radius` (0–1, default 0.55), and `vignette_softness` (0.01–1, default 0.45). The browser accepts these fields but does not apply this native grade.
 - Scene `shot_camera`: `focus` XYZ, `yaw` and `pitch` in radians, and `radius` in meters. The browser opens at the saved framing; native uses it when piloted.
 - Object `keys`: sorted unique `frame` indices (0…36,000 at 24 fps) with `position`, `rotation`, and `size` as above. Native animation preview evaluates these tracks. Web physics preview accepts them but uses the base transforms.
 

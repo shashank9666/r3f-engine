@@ -645,6 +645,7 @@ impl Editor {
             let opts = control(ui, Icon::Settings, "", 28., TEXT, BUTTON);
             popup(ui, opts, |ui| {
                 ui.checkbox(&mut self.workspace.show_axes, "Show axes");
+                ui.checkbox(&mut self.workspace.show_post, "Post Processing Preview");
                 ui.checkbox(&mut self.grid, "Show grid");
                 ui.label("Camera speed");
                 ui.add(Slider::new(&mut self.workspace.speed, 0.1..=3.).fixed_decimals(1));
@@ -678,6 +679,7 @@ impl Editor {
             popup(ui, show, |ui| {
                 ui.checkbox(&mut self.grid, "Grid");
                 ui.checkbox(&mut self.workspace.show_axes, "Axes");
+                ui.checkbox(&mut self.workspace.show_post, "Post Processing Preview");
                 if ui.button("Show All Actors").clicked() {
                     self.workspace.hidden.clear();
                     ui.memory_mut(|m| m.close_popup());

@@ -24,6 +24,50 @@ impl ToneMap {
     }
 }
 
+/// Display grading shared by the sky and geometry; neutral values preserve old levels.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PostProcess {
+    pub enabled: bool,
+    pub saturation: f32,
+    pub contrast: f32,
+    pub vignette_intensity: f32,
+    pub vignette_radius: f32,
+    pub vignette_softness: f32,
+}
+
+impl Default for PostProcess {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            saturation: 1.,
+            contrast: 1.,
+            vignette_intensity: 0.,
+            vignette_radius: 0.55,
+            vignette_softness: 0.45,
+        }
+    }
+}
+
+impl PostProcess {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn valid(self) -> bool {
+        (0. ..=2.).contains(&self.saturation)
+            && (0. ..=2.).contains(&self.contrast)
+            && (0. ..=1.).contains(&self.vignette_intensity)
+            && (0. ..=1.).contains(&self.vignette_radius)
+            && (0.01..=1.).contains(&self.vignette_softness)
+    }
+
+    pub fn active(self) -> bool {
+        self.enabled
+            && (self.saturation != 1. || self.contrast != 1. || self.vignette_intensity != 0.)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Lighting {
@@ -32,6 +76,8 @@ pub struct Lighting {
     pub sky_brightness: f32,
     pub sun_azimuth: f32,
     pub sun_elevation: f32,
+    #[serde(skip_serializing_if = "PostProcess::is_default")]
+    pub post: PostProcess,
 }
 
 impl Default for Lighting {
@@ -43,6 +89,7 @@ impl Default for Lighting {
             sky_brightness: 1.,
             sun_azimuth: sun.x.atan2(sun.z).to_degrees(),
             sun_elevation: sun.y.asin().to_degrees(),
+            post: PostProcess::default(),
         }
     }
 }
@@ -57,6 +104,7 @@ impl Lighting {
             && (0. ..=4.).contains(&self.sky_brightness)
             && (-180. ..=180.).contains(&self.sun_azimuth)
             && (-90. ..=90.).contains(&self.sun_elevation)
+            && self.post.valid()
     }
 
     pub fn sun(self) -> Vec3 {
@@ -327,5 +375,36 @@ mod tests {
         assert!(pos.abs_diff_eq(vec3(2., 2., 2.), 1e-5));
         assert!((rot * Vec3::Z).abs_diff_eq(Vec3::X, 1e-5));
         assert!(sample_transform(&[], 24.).is_none());
+    }
+}
+
+#[cfg(test)]
+mod post_process_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_lighting_stays_neutral_and_omits_default_post_effects() {
+        let lighting: Lighting = serde_json::from_str(r#"{"exposure_ev":1.25}"#).unwrap();
+        assert!(!lighting.post.active());
+        assert!(serde_json::to_value(lighting)
+            .unwrap()
+            .get("post")
+            .is_none());
+    }
+
+    #[test]
+    fn authored_settings_round_trip_and_bypass_preserves_values() {
+        let mut lighting: Lighting = serde_json::from_str(
+            r#"{"post":{"saturation":0.4,"vignette_intensity":0.65,"vignette_radius":0.2}}"#,
+        )
+        .unwrap();
+        assert!(lighting.valid() && lighting.post.active());
+        let saved = serde_json::to_string(&lighting).unwrap();
+        assert_eq!(serde_json::from_str::<Lighting>(&saved).unwrap(), lighting);
+        lighting.post.enabled = false;
+        assert!(!lighting.post.active());
+        assert_eq!(lighting.post.vignette_intensity, 0.65);
+        lighting.post.vignette_softness = 0.;
+        assert!(!lighting.valid());
     }
 }

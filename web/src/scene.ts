@@ -74,6 +74,14 @@ export const schema = z.strictObject({
     sky_brightness: z.number().min(0).max(4).optional(),
     sun_azimuth: z.number().min(-180).max(180).optional(),
     sun_elevation: z.number().min(-90).max(90).optional(),
+    post: z.strictObject({
+      enabled: z.boolean().optional(),
+      saturation: z.number().min(0).max(2).optional(),
+      contrast: z.number().min(0).max(2).optional(),
+      vignette_intensity: z.number().min(0).max(1).optional(),
+      vignette_radius: z.number().min(0).max(1).optional(),
+      vignette_softness: z.number().min(0.01).max(1).optional(),
+    }).optional(),
   }).optional(),
   landscape: z.strictObject({
     heights: z.array(z.number().min(-8).max(14)).length(1089),

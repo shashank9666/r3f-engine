@@ -32,6 +32,7 @@ pub struct View {
     pub grid: bool,
     pub shading: Shading,
     pub lighting: Lighting,
+    pub show_post: bool,
     pub landscape: Option<Arc<LandscapeMesh>>,
 }
 
@@ -312,6 +313,25 @@ impl Renderer {
             gl.uniform_1_f32(loc("exposure").as_ref(), gain);
             gl.uniform_1_f32(loc("sky_brightness").as_ref(), sky_brightness);
             gl.uniform_1_i32(loc("tone_mapping").as_ref(), tone_mapping);
+            let post = view.lighting.post;
+            gl.uniform_1_i32(
+                loc("apply_post").as_ref(),
+                (lit && view.show_post && post.active()) as i32,
+            );
+            gl.uniform_4_f32(
+                loc("post_frame").as_ref(),
+                x as f32,
+                y as f32,
+                w as f32,
+                h as f32,
+            );
+            gl.uniform_3_f32(
+                loc("post_vignette").as_ref(),
+                post.vignette_intensity,
+                post.vignette_radius,
+                post.vignette_softness,
+            );
+            gl.uniform_2_f32(loc("post_grade").as_ref(), post.saturation, post.contrast);
         };
         let extent = (view.camera.radius * 0.75).clamp(12., 150.);
         let light_vp = Mat4::orthographic_rh_gl(-extent, extent, -extent, extent, 0.1, extent * 6.)

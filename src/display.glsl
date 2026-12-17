@@ -1,5 +1,9 @@
 uniform float exposure;
 uniform int tone_mapping;
+uniform int apply_post;
+uniform vec4 post_frame;
+uniform vec3 post_vignette;
+uniform vec2 post_grade;
 
 vec3 display_color(vec3 linear) {
     vec3 x = max(vec3(0.0), linear * exposure);
@@ -14,5 +18,13 @@ vec3 display_color(vec3 linear) {
             x *= shoulder / peak;
         }
     }
-    return pow(clamp(x, 0.0, 1.0), vec3(1.0 / 2.2));
+    vec3 color = pow(clamp(x, 0.0, 1.0), vec3(1.0 / 2.2));
+    if (apply_post == 0) return color;
+    float gray = dot(color, vec3(0.2126, 0.7152, 0.0722));
+    color = mix(vec3(gray), color, post_grade.x);
+    color = clamp((color - 0.5) * post_grade.y + 0.5, 0.0, 1.0);
+    vec2 screen = 2.0 * ((gl_FragCoord.xy - post_frame.xy) / post_frame.zw) - 1.0;
+    float d = length(screen) * 0.70710678;
+    float edge = smoothstep(post_vignette.y, post_vignette.y + post_vignette.z, d);
+    return color * (1.0 - edge * post_vignette.x);
 }

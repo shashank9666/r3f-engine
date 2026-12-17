@@ -266,6 +266,7 @@ impl Editor {
             ui.ctx().set_cursor_icon(CursorIcon::Grab);
         }
         let mut view = View {
+            show_post: self.workspace.show_post,
             camera: shot_preview.unwrap_or(self.camera),
             grid: self.grid,
             shading: self.shading,
