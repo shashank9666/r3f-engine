@@ -716,3 +716,6 @@ Source: [postprocessing API reference](https://pmndrs.github.io/postprocessing/p
 - Wired browser LUTs: local 3D `.cube` LUT and 1D `.cube` single curves; separate RGB curves for 1D LUTs are not supported. Actor outline and Shock Wave are browser-only.
 - Remaining catalog work: other Drei loaders and asset workflows, performance helpers, alternative control modes, portal/view tools, animation and shape authoring, and React wrapper-specific effects. Building blocks do not become individual editor features merely by importing them.
 - Separate native jobs: native LUT workflow, selection masks, additional AA, and any true volumetric cloud or shadow integration. Browser parity is not native parity.
+## Composer Suite (separate WebGL toolset)
+
+See [Composer Suite coverage and compatibility](composer-suite.md) for the isolated installation and opt-in VFX Lab. It does not replace Drei or the post-processing pipeline.

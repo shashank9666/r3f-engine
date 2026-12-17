@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { createRoot } from "react-dom/client";
 import { Canvas, useThree } from "@react-three/fiber";
 import { Physics, RigidBody, BallCollider, CuboidCollider, ConvexHullCollider } from "@react-three/rapier";
@@ -13,6 +13,8 @@ import { PostPanel, type PostOverrides } from "./PostPanel";
 import example from "../../scenes/drop-yard.json";
 import { materialSurface, schema, type SceneObject, type Scene } from "./scene";
 import "./style.css";
+
+const ComposerVfxLab = lazy(() => import("./ComposerVfxLab"));
 
 function StageLight({ settings, skyActive, hemi, beam, rays, setSun }: {
   settings: Scene["lighting"]; skyActive: boolean; hemi: RefObject<HemisphereLight | null>;
@@ -136,6 +138,7 @@ function Preview() {
   const [revision, reload] = useState(0);
   const [camera, home] = useState(0);
   const [playing, play] = useState(false);
+  const [vfxLab, setVfxLab] = useState(false);
   const [environment, setEnvironment] = useState<"scene" | "off" | "sky" | "clouds" | "studio">("scene");
   const outdoor = environment === "sky" || environment === "clouds"
     || (environment === "scene" && scene.lighting?.cloud_cover !== undefined);
@@ -234,7 +237,7 @@ function Preview() {
       if (/\.glb$/i.test(file.name)) {
         const url = await inspectLocalGlb(file);
         if (modelGeneration.current !== request) { releaseLocalGlb(url); return; }
-        setModel({url, name: file.name}); setClips([]); setClip(0);
+        setModel({url, name: file.name}); setClips([]); setClip(0); setVfxLab(false);
         stop(); home(n => n + 1); showError("");
         return;
       }
@@ -247,6 +250,7 @@ function Preview() {
       if (modelGeneration.current !== request) return;
       closeModel();
       setScene(parsed.data);
+      setVfxLab(false);
       setEnvironment("scene");
       resetPost();
       stop();
@@ -295,6 +299,8 @@ function Preview() {
           <button onClick={() => setOpenPost(!openPost)} aria-expanded={openPost}>Post Effects</button>
           <button className="play" onClick={() => play(!playing)}>{playing ? "Pause" : "Play"}</button>
           <button onClick={stop}>Stop</button>
+          {!model && <button aria-pressed={vfxLab} onClick={() => setVfxLab(on => !on)}
+            title="Experimental Composer Suite GPU particles (preview only)">VFX Lab</button>}
           <select aria-label="Viewport environment" value={environment}
             title="Viewport environment. Studio shadows accumulate while paused."
             onChange={e => setEnvironment(e.currentTarget.value as typeof environment)}>
@@ -334,6 +340,7 @@ function Preview() {
               hasSelection={!model && outlined >= 0} pulse={pulse} />
           </Suspense>
           </Selection>
+          {vfxLab && !model && <Suspense fallback={null}><ComposerVfxLab /></Suspense>}
           {studio && !model && <StudioShadows key={revision} scene={scene} />}
         </Canvas>
       </section>

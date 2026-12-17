@@ -1,0 +1,87 @@
+import { useFrame } from "@react-three/fiber";
+import { useEffect, useState } from "react";
+import { Add, compileShader, Mul, ShaderMaterialMaster, Sin, Time, Unit, Vec3, $ } from "shader-composer";
+import { AdditiveBlending, IcosahedronGeometry, ShaderMaterial } from "three";
+import { InstancedParticles, type InstanceSetupCallback } from "vfx-composer";
+
+const PARTICLES = 256;
+
+/** Shim only this lab emitter's matrix attribute. No Three prototypes or other scenes change. */
+function makeOldRangeCompatible(mesh: InstancedParticles) {
+  const attr = mesh.instanceMatrix;
+  const upstream = mesh.onBeforeRender as () => void;
+  if ("updateRange" in attr) return () => upstream.call(mesh);
+  const pending = { offset: 0, count: -1 };
+  Object.defineProperty(attr, "updateRange", { value: pending, configurable: true });
+  const flush = () => {
+    pending.count = -1;
+    upstream.call(mesh);
+    // The first batch is flushed before the renderer uploads any buffers.
+    // Later writes add their dirty window to Three's own pending list.
+    if (pending.count > 0) attr.addUpdateRange(pending.offset, pending.count);
+  };
+  mesh.onBeforeRender = flush;
+  return flush;
+}
+
+function createLab() {
+  const clock = Time();
+  const position = Unit("vec3", $`
+    ((instanceMatrix * vec4(position, 1.0)).xyz + vec3(
+      sin(${clock} * 1.42 + instanceMatrix[3].z*2.1) * .30,
+      sin(${clock} * 1.11 + instanceMatrix[3].x*1.9) * .39,
+      cos(${clock} * 1.36 + instanceMatrix[3].y*2.5) * .31
+    ))
+  `, {name:"Instance-space buoyancy", only:"vertex"});
+  const phase = Unit("float", $`instanceMatrix[3].x*2.13 + instanceMatrix[3].z*2.86`, {
+    name:"Particle phase", varying:true,
+  });
+  const pulse = Add(.52, Mul(.46, Sin(Add(Mul(clock, 2.53), phase))));
+  const color = Mul(Vec3([1.65, 0.60, 0.09]), pulse);
+  const [shader, runtime] = compileShader(ShaderMaterialMaster({ color, position, alpha: Add(.20, Mul(.48, pulse)) }));
+  const material = new ShaderMaterial({
+    ...shader, transparent:true, blending:AdditiveBlending, depthWrite:false, toneMapped:false,
+  });
+  const geometry = new IcosahedronGeometry(1, 0);
+  const mesh = new InstancedParticles(geometry, material, PARTICLES, 0);
+  mesh.frustumCulled = false;
+  mesh.name = "Composer VFX Lab — Firefly field";
+  const flush = makeOldRangeCompatible(mesh);
+  let seed = 2671;
+  const random = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 0x100000000;
+  };
+  const spawn: InstanceSetupCallback = ({position, rotation, scale}) => {
+    const angle = 2*Math.PI*random(), radius = Math.sqrt(random())*4.2;
+    position.set(Math.cos(angle)*radius, 1.2 + random()*4.0, Math.sin(angle)*radius - .45);
+    rotation.identity();
+    scale.setScalar(.035 + .045*random());
+  };
+  // Two batches exercise both the initial upload and partial-update path.
+  mesh.emit(PARTICLES/2, spawn);
+  flush();
+  let elapsed = 0;
+  let appended = false;
+  return {
+    mesh,
+    update(delta: number, state: Parameters<Parameters<typeof useFrame>[0]>[0]) {
+      const dt = Math.min(delta, .06);
+      elapsed += dt;
+      if (!appended && elapsed >= .15) {
+        mesh.emit(PARTICLES/2, spawn);
+        flush();
+        appended = true;
+      }
+      runtime.update(dt, state.camera, state.scene, state.gl);
+    },
+    dispose() { runtime.dispose(); mesh.dispose(); geometry.dispose(); material.dispose(); },
+  };
+}
+
+export default function ComposerVfxLab() {
+  const [lab] = useState(createLab);
+  useEffect(() => () => lab.dispose(), [lab]);
+  useFrame((state, delta) => lab.update(delta, state), -1);
+  return <primitive object={lab.mesh} />;
+}
