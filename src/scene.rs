@@ -81,6 +81,8 @@ pub struct Object {
     pub restitution: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blueprint: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume: Option<crate::volumes::Volume>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<TransformKey>,
 }
@@ -106,6 +108,7 @@ impl Object {
             friction: 0.55,
             restitution: 0.3,
             blueprint: None,
+            volume: None,
             keys: Vec::new(),
         }
     }
@@ -384,6 +387,12 @@ impl Scene {
             }
             if let Some(graph) = &obj.material {
                 graph.surface(obj.color).map_err(|e| format!("{}: {e}", obj.name))?;
+            }
+            if obj.volume.is_some_and(|volume|
+                !volume.valid() || obj.shape != Shape::Box || obj.dynamic
+                || obj.animate_in_physics || obj.contact_signal || !obj.keys.is_empty()
+                || obj.material.is_some() || obj.blueprint.is_some()) {
+                return Err(format!("Invalid box volume or settings for {}", obj.name));
             }
             let sphere = obj.shape == Shape::Sphere;
             if !obj.valid_driven_track() {

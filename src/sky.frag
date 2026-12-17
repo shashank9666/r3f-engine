@@ -8,14 +8,43 @@ out vec4 result;
 uniform float sky_brightness, cloud_cover, fog_density, sun_strength;
 uniform vec3 sun, sun_tint;
 uniform float sun_radius;
-float hash2(vec2 v) {
-    return fract(sin(dot(v,vec2(127.1,311.7))) * 43758.5453);
+// Integer corner identities are shared by both cells touching a boundary.
+float cloud_hash(ivec2 corner) {
+    uvec2 bits = uvec2(corner);
+    uint h = bits.x * 0x9e3779b1u ^ bits.y * 0x85ebca77u ^ 0x68bc21ebu;
+    h ^= h >> 16;
+    h *= 0x7feb352du;
+    h ^= h >> 15;
+    h *= 0x846ca68bu;
+    h ^= h >> 16;
+    return float(h >> 8) * (1.0 / 16777216.0);
 }
 float cloud_noise(vec2 p) {
-    vec2 i=floor(p), f=fract(p);
-    f=f*f*(3.-2.*f);
-    return mix(mix(hash2(i),hash2(i+vec2(1,0)),f.x),
-        mix(hash2(i+vec2(0,1)),hash2(i+vec2(1,1)),f.x),f.y);
+    ivec2 i = ivec2(floor(p));
+    vec2 f = fract(p);
+    // Quintic weights keep value and first two derivatives continuous at lattice edges.
+    f = f*f*f*(f*(f*6.0-15.0)+10.0);
+    return mix(mix(cloud_hash(i),cloud_hash(i+ivec2(1,0)),f.x),
+        mix(cloud_hash(i+ivec2(0,1)),cloud_hash(i+ivec2(1,1)),f.x),f.y);
+}
+float cloud_detail(vec2 p, float footprint) {
+    // Keep the mean when an octave falls below the pixel footprint.
+    return mix(cloud_noise(p), .5, smoothstep(.24, .72, footprint));
+}
+float cloud_density(vec2 p, float footprint) {
+    vec2 bend = vec2(cloud_noise(p*.57+vec2(4.4,-2.1)),
+                     cloud_noise(p*.57+vec2(-3.3,5.9))) - .5;
+    p += bend*.72;
+    const mat2 rotate = mat2(.8,.6,-.6,.8);
+    float density = .54*cloud_detail(p,footprint);
+    p = rotate*p*2.06 + vec2(13.3,7.1);
+    density += .25*cloud_detail(p,footprint*2.06);
+    p = rotate*p*2.03 + vec2(-5.7,9.4);
+    density += .125*cloud_detail(p,footprint*4.19);
+    p = rotate*p*2.01 + vec2(4.9,-11.7);
+    density += .06*cloud_detail(p,footprint*8.41);
+    p = rotate*p*2.04 + vec2(-8.7,3.2);
+    return density + .025*cloud_detail(p,footprint*17.16);
 }
 // DISPLAY_COLOR
 void main() {
@@ -34,14 +63,25 @@ void main() {
     }
     vec3 rd=normalize(world.xyz/world.w-eye);
     vec3 sky=mix(vec3(.54,.67,.76),vec3(.14,.23,.35),smoothstep(-.05,.67,rd.y));
-    if (cloud_cover > 0. && rd.y > .02) {
-        vec2 p = rd.xz / (rd.y + .24) * 4.1 + vec2(4.8,8.6);
-        float n = .56*cloud_noise(p) + .25*cloud_noise(p*2.13)
-            + .125*cloud_noise(p*4.43) + .065*cloud_noise(p*8.75);
-        float cloud = smoothstep(.78-cloud_cover*.51,.94-cloud_cover*.51,n)
-            * smoothstep(.025,.19,rd.y);
-        vec3 cloud_light = mix(vec3(.59,.66,.75),vec3(.97,.95,.87),smoothstep(.42,.72,n));
-        sky = mix(sky,cloud_light,cloud*.94);
+    // The bounded projection is continuous above the horizon and at zenith.
+    // Take screen-space derivatives before the per-fragment altitude branch.
+    vec2 cloud_uv = rd.xz / (max(rd.y,0.) + .24) * 4.4 + vec2(4.8,8.6);
+    vec2 cloud_pixel = fwidth(cloud_uv);
+    float cloud_footprint = max(cloud_pixel.x,cloud_pixel.y);
+    if (cloud_cover > 0. && rd.y > .015) {
+        float n = cloud_density(cloud_uv,cloud_footprint);
+        float threshold = mix(.89,.34,clamp(cloud_cover,0.,1.));
+        float feather = .15 + min(cloud_footprint*.20,.07);
+        float optical = smoothstep(threshold,threshold+feather,n)
+            * smoothstep(.015,.21,rd.y);
+        float cloud = 1.0-exp(-3.05*optical);
+        // One nearby density sample suggests soft sun-side highlights without
+        // running a volumetric ray march in the native preview.
+        vec2 sun_offset = sun.xz*.42;
+        float light_edge = cloud_noise(cloud_uv) - cloud_noise(cloud_uv+sun_offset);
+        float lit_cloud = clamp(.33 + (n-threshold)*1.45 + light_edge*.36,0.,1.);
+        vec3 cloud_light = mix(vec3(.64,.69,.77),vec3(.99,.97,.92),lit_cloud);
+        sky = mix(sky,cloud_light,cloud);
     }
     float direct = dot(rd,sun);
     if (sun_radius > 0.0 && sun.y>0.) {

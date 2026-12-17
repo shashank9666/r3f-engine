@@ -34,6 +34,7 @@ pub struct View {
     pub camera: Camera,
     pub items: Vec<Item>,
     pub grid: bool,
+    pub terrain_components: bool,
     pub shading: Shading,
     pub lighting: Lighting,
     pub show_post: bool,
@@ -327,10 +328,10 @@ impl Renderer {
                 gl.uniform_3_i32(
                     loc("flags").as_ref(),
                     0,
-                    if section == 0 && mesh.pale_ground {
-                        2
-                    } else {
-                        0
+                    match (section, mesh.pale_ground) {
+                        (0, true) => 2,
+                        (0, false) => 3,
+                        _ => 0,
                     },
                     0,
                 );
@@ -438,6 +439,7 @@ impl Renderer {
                 );
             }
             gl.uniform_1_i32(loc("terrain_grid_on").as_ref(), (view.grid && pale) as i32);
+            gl.uniform_1_i32(loc("terrain_components_on").as_ref(), view.terrain_components as i32);
             gl.uniform_3_f32_slice(loc("sun").as_ref(), &light.to_array());
             let post = view.lighting.post;
             gl.uniform_1_i32(

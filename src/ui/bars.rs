@@ -135,7 +135,7 @@ impl Editor {
                 item(ui, q, "Delete           Del", Delete, edit && picked);
             });
             ui.menu_button("Window", |ui| {
-                if ui.add_enabled(self.doc.selected.is_some() && self.sim.is_none(), Button::new("Material Graph…")).clicked() {
+                if ui.add_enabled(self.doc.selected.is_some_and(|i| self.doc.scene.objects[i].volume.is_none()) && self.sim.is_none(), Button::new("Material Graph…")).clicked() {
                     *q = Some(Action::OpenMaterial);
                     ui.close_menu();
                 }

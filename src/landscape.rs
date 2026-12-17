@@ -446,46 +446,26 @@ impl Landscape {
                         }
                     })
                     .collect();
+                // Keep the same terrain triangles, normals, and buffer range for
+                // every proxy state. At 32 x 32 quads, switching surfaces costs
+                // visible shading/pop while saving little; only foliage needs LOD.
+                let start = (mesh.vertices.len() / 6) as i32;
+                for z in z0..z1 {
+                    for x in x0..x1 {
+                        let (a, b, c, d) = ((x, z), (x + 1, z), (x, z + 1), (x + 1, z + 1));
+                        draw_tri(&mut mesh.vertices, [a, c, b]);
+                        draw_tri(&mut mesh.vertices, [b, c, d]);
+                    }
+                }
+                let ground = (mesh.vertices.len() / 6) as i32;
+                let color = if self.pale_basin {
+                    [194, 178, 145]
+                } else {
+                    [109, 139, 80]
+                };
                 let mut make_sections = |coarse: bool| {
                     let vertices = &mut mesh.vertices;
-                    let start = (vertices.len() / 6) as i32;
-                    let step = if coarse { 2 } else { 1 };
-                    for z in (z0..z1).step_by(step) {
-                        for x in (x0..x1).step_by(step) {
-                            let (xe, ze) = (x + step, z + step);
-                            let (a, b, c, d) = ((x, z), (xe, z), (x, ze), (xe, ze));
-                            if coarse && (x == x0 || xe == x1 || z == z0 || ze == z1) {
-                                // Keep full-resolution positions on tile boundaries.
-                                // Triangulate a center fan only where the perimeter has midpoints.
-                                let mut edge = vec![a];
-                                if x == x0 {
-                                    edge.push((x, z + 1));
-                                }
-                                edge.push(c);
-                                if ze == z1 {
-                                    edge.push((x + 1, ze));
-                                }
-                                edge.push(d);
-                                if xe == x1 {
-                                    edge.push((xe, z + 1));
-                                }
-                                edge.push(b);
-                                if z == z0 {
-                                    edge.push((x + 1, z));
-                                }
-                                for i in 0..edge.len() {
-                                    draw_tri(
-                                        vertices,
-                                        [(x + 1, z + 1), edge[i], edge[(i + 1) % edge.len()]],
-                                    );
-                                }
-                            } else {
-                                draw_tri(vertices, [a, c, b]);
-                                draw_tri(vertices, [b, c, d]);
-                            }
-                        }
-                    }
-                    let ground = (vertices.len() / 6) as i32;
+                    let foliage_start = (vertices.len() / 6) as i32;
                     for &(p, h) in &trees {
                         cone(vertices, p, h * 0.065, h * 0.7, if coarse { 4 } else { 6 });
                     }
@@ -509,20 +489,13 @@ impl Landscape {
                     }
                     let leaves = (vertices.len() / 6) as i32;
                     [
-                        (
-                            start..ground,
-                            if self.pale_basin {
-                                [194, 178, 145]
-                            } else {
-                                [157, 144, 105]
-                            },
-                        ),
-                        (ground..trunk, [113, 78, 48]),
+                        (start..ground, color),
+                        (foliage_start..trunk, [113, 78, 48]),
                         (trunk..leaves, [47, 114, 75]),
                     ]
                 };
                 let near = make_sections(false);
-                let far = if distance.is_some() {
+                let far = if distance.is_some() && !trees.is_empty() {
                     make_sections(true)
                 } else {
                     near.clone()
@@ -668,7 +641,7 @@ mod tests {
                 for xt in 0..count {
                     let tile = &mesh.chunks[zt * count + xt];
                     assert_eq!(tile.near[0].0.len(), cells * cells * 6);
-                    assert!(tile.far[0].0.len() < tile.near[0].0.len());
+                    assert_eq!(tile.far[0], tile.near[0]);
                     for n in 0..=cells {
                         if xt + 1 < count {
                             let p = land.point((xt + 1) * cells, zt * cells + n);
@@ -691,14 +664,15 @@ mod tests {
     }
 
     #[test]
-    fn outdoor_chunks_reduce_geometry_and_keep_every_high_detail_edge_vertex() {
-        let land = Landscape::basin();
+    fn proxies_reduce_only_foliage_and_keep_identical_terrain() {
+        let mut land = Landscape::basin();
+        land.trees = vec![0];
         let mesh = land.mesh();
         assert_eq!(mesh.chunks.len(), TILE_COUNT * TILE_COUNT);
         let tile = &mesh.chunks[0];
         let tile_cells = land.tile_cells();
         assert_eq!(tile.near[0].0.len(), tile_cells * tile_cells * 6);
-        assert!(tile.far[0].0.len() < tile.near[0].0.len());
+        assert_eq!(tile.far[0], tile.near[0]);
         let has = |sections: &[(Range<i32>, [u8; 3]); 3], point: Vec3| {
             sections[0]
                 .0
@@ -709,6 +683,8 @@ mod tests {
             let point = land.point(tile_cells, z);
             assert!(has(&mesh.chunks[0].far, point) && has(&mesh.chunks[1].near, point));
         }
+        assert!(tile.near[1].0.len() > tile.far[1].0.len());
+        assert!(tile.near[2].0.len() > tile.far[2].0.len());
         assert_eq!(tile.sections(tile.center, 25.)[0], tile.near[0]);
         assert_eq!(
             tile.sections(tile.center + Vec3::X * 100., 25.)[0],

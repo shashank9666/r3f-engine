@@ -14,6 +14,8 @@ pub enum Kind {
 pub enum Op {
     BeginPlay,
     Tick,
+    BeginOverlap,
+    EndOverlap,
     Print { text: String },
     SetGravity { y: f32 },
     Impulse { xyz: [f32; 3] },
@@ -23,12 +25,26 @@ impl Op {
         match self {
             Self::BeginPlay => "Event Begin Play",
             Self::Tick => "Event Tick",
+            Self::BeginOverlap => "Event Begin Overlap",
+            Self::EndOverlap => "Event End Overlap",
             Self::Print { .. } => "Print to Output Log",
             Self::SetGravity { .. } => "Set World Gravity",
             Self::Impulse { .. } => "Apply Impulse (Self)",
         }
     }
     pub fn event(&self) -> bool {
+        matches!(
+            self,
+            Self::BeginPlay | Self::Tick | Self::BeginOverlap | Self::EndOverlap
+        )
+    }
+    pub fn actor_only(&self) -> bool {
+        matches!(
+            self,
+            Self::Impulse { .. } | Self::BeginOverlap | Self::EndOverlap
+        )
+    }
+    pub fn protected_event(&self) -> bool {
         matches!(self, Self::BeginPlay | Self::Tick)
     }
 }
@@ -83,7 +99,7 @@ impl Graph {
         id
     }
     pub fn remove(&mut self, id: u32) {
-        self.nodes.retain(|n| n.id != id || n.op.event());
+        self.nodes.retain(|n| n.id != id || n.op.protected_event());
         if self.nodes.iter().all(|n| n.id != id) {
             self.links.retain(|l| l.from != id && l.to != id);
         }
@@ -100,6 +116,7 @@ impl Graph {
         let mut ids = HashSet::new();
         let mut begin = 0;
         let mut tick = 0;
+        let (mut overlap_begin, mut overlap_end) = (0, 0);
         for n in &self.nodes {
             if n.id == 0
                 || !ids.insert(n.id)
@@ -110,6 +127,8 @@ impl Graph {
             match &n.op {
                 Op::BeginPlay => begin += 1,
                 Op::Tick => tick += 1,
+                Op::BeginOverlap => overlap_begin += 1,
+                Op::EndOverlap => overlap_end += 1,
                 Op::Print { text }
                     if text.chars().count() > 160 || text.chars().any(char::is_control) =>
                 {
@@ -126,6 +145,9 @@ impl Graph {
         }
         if begin != 1 || tick != 1 {
             return Err("Graphs need one Begin Play and one Tick event".into());
+        }
+        if overlap_begin > 1 || overlap_end > 1 {
+            return Err("Graphs can have one event of each overlap kind".into());
         }
         let mut outgoing = HashMap::new();
         let mut incoming = HashSet::new();
@@ -155,19 +177,11 @@ impl Graph {
         }
         Ok(())
     }
-    fn event_ops(&self, is_tick: bool) -> Vec<Op> {
-        let mut next = self
-            .nodes
-            .iter()
-            .find(|n| {
-                if is_tick {
-                    matches!(n.op, Op::Tick)
-                } else {
-                    matches!(n.op, Op::BeginPlay)
-                }
-            })
-            .unwrap()
-            .id;
+    fn event_ops(&self, event: &Op) -> Vec<Op> {
+        let Some(node) = self.nodes.iter().find(|n| &n.op == event) else {
+            return Vec::new();
+        };
+        let mut next = node.id;
         let mut ops = Vec::new();
         while let Some(l) = self.links.iter().find(|l| l.from == next) {
             next = l.to;
@@ -218,6 +232,9 @@ impl Library {
         {
             return Err("Enter a unique class name (1–64 characters)".into());
         }
+        if template.as_ref().is_some_and(|o| o.volume.is_some()) {
+            return Err("A volume cannot become a Blueprint class.".into());
+        }
         if let Some(o) = &mut template {
             o.blueprint = None;
             o.keys.clear();
@@ -235,12 +252,7 @@ impl Library {
     }
     pub fn validate(&self, objects: &[Object]) -> Result<(), String> {
         self.level.validate()?;
-        if self
-            .level
-            .nodes
-            .iter()
-            .any(|n| matches!(n.op, Op::Impulse { .. }))
-        {
+        if self.level.nodes.iter().any(|n| n.op.actor_only()) {
             return Err("The Level Blueprint has no Self actor".into());
         }
         let mut ids = HashSet::new();
@@ -271,6 +283,9 @@ impl Library {
                 return Err(format!("Invalid actor template for {}", c.name));
             }
             if let Some(template) = &c.template {
+                if template.volume.is_some() {
+                    return Err(format!("{}: Blueprint templates cannot be volumes", c.name));
+                }
                 if let Some(material) = &template.material {
                     material
                         .surface(template.color)
@@ -280,12 +295,7 @@ impl Library {
             c.graph
                 .validate()
                 .map_err(|err| format!("{}: {err}", c.name))?;
-            if c.kind == Kind::GameMode
-                && c.graph
-                    .nodes
-                    .iter()
-                    .any(|n| matches!(n.op, Op::Impulse { .. }))
-            {
+            if c.kind == Kind::GameMode && c.graph.nodes.iter().any(|n| n.op.actor_only()) {
                 return Err(format!("{}: a GameMode has no Self actor", c.name));
             }
         }
@@ -306,8 +316,8 @@ impl Library {
     pub fn runtime(&self, objects: &[Object]) -> Runtime {
         let mut run = Runtime::default();
         let mut append = |graph: &Graph, label: &str, actor| {
-            for (is_tick, bucket) in [(false, &mut run.begin), (true, &mut run.tick)] {
-                for op in graph.event_ops(is_tick) {
+            for (event, bucket) in [(Op::BeginPlay, &mut run.begin), (Op::Tick, &mut run.tick)] {
+                for op in graph.event_ops(&event) {
                     bucket.push(Command {
                         label: label.to_owned(),
                         actor,
@@ -329,6 +339,29 @@ impl Library {
                 append(&class.graph, &o.name, Some(i));
             }
         }
+        for (i, o) in objects.iter().enumerate() {
+            if let Some(class) = o.blueprint.and_then(|id| self.class(id)) {
+                let for_event = |ev| {
+                    class
+                        .graph
+                        .event_ops(&ev)
+                        .into_iter()
+                        .map(|op| Command {
+                            label: o.name.clone(),
+                            actor: Some(i),
+                            op,
+                        })
+                        .collect()
+                };
+                let overlap = Overlap {
+                    begin: for_event(Op::BeginOverlap),
+                    end: for_event(Op::EndOverlap),
+                };
+                if !overlap.begin.is_empty() || !overlap.end.is_empty() {
+                    run.overlap.insert(i, overlap);
+                }
+            }
+        }
         run
     }
 }
@@ -340,7 +373,14 @@ fn valid_name(name: &str) -> bool {
 pub struct Runtime {
     pub begin: Vec<Command>,
     pub tick: Vec<Command>,
+    pub overlap: HashMap<usize, Overlap>,
 }
+#[derive(Default)]
+pub struct Overlap {
+    pub begin: Vec<Command>,
+    pub end: Vec<Command>,
+}
+#[derive(Clone)]
 pub struct Command {
     pub label: String,
     pub actor: Option<usize>,
@@ -365,10 +405,10 @@ mod tests {
         assert!(graph.connect(b, a).is_err());
         assert!(graph.connect(a, 1).is_err());
         graph.connect(1, a).unwrap();
-        assert_eq!(graph.event_ops(false).len(), 2);
+        assert_eq!(graph.event_ops(&Op::BeginPlay).len(), 2);
         graph.connect(2, a).unwrap();
-        assert!(graph.event_ops(false).is_empty());
-        assert_eq!(graph.event_ops(true).len(), 2);
+        assert!(graph.event_ops(&Op::BeginPlay).is_empty());
+        assert_eq!(graph.event_ops(&Op::Tick).len(), 2);
         graph.remove(a);
         assert!(graph.links.is_empty());
     }

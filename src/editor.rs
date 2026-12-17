@@ -32,6 +32,7 @@ pub struct Editor {
     pub animation_playing: bool,
     pub animation_frame: f32,
     pub grid: bool,
+    pub terrain_components: bool,
     pub dragging: Option<AxisDrag>,
     pub snap: Option<f32>,
     pub shading: Shading,
@@ -73,6 +74,7 @@ pub enum Action {
     Duplicate,
     Delete,
     Add(Shape),
+    AddVolume(crate::volumes::Volume),
     Play,
     Stop,
     Step,
@@ -81,6 +83,8 @@ pub enum Action {
     SaveShotCamera,
     StorePlacementCamera,
     OpenContentDrawer,
+    ImportNativeContent,
+    OpenPlacementTool(crate::ui::placement::ToolPage),
     OpenPlacementPanel,
     OpenLevelSequence,
     OpenCameraMove(crate::ui::placement::Motion),
@@ -130,6 +134,7 @@ impl Editor {
             .landscape
             .as_ref()
             .is_some_and(|land| land.hlod_distance.is_some());
+        let grid = !scene.landscape.as_ref().is_some_and(|land| land.pale_basin);
         Self {
             workspace: Default::default(),
             renderer: Arc::new(renderer),
@@ -148,7 +153,8 @@ impl Editor {
             animation_preview: false,
             animation_playing: false,
             animation_frame: 0.,
-            grid: true,
+            grid,
+            terrain_components: false,
             dragging: None,
             snap: None,
             shading: Shading::Lit,
@@ -204,7 +210,8 @@ impl Editor {
             .as_ref()
             .is_some_and(|land| land.hlod_distance.is_some());
         self.landscape_panel = scene.landscape.is_some() && !outdoor;
-        self.grid = true;
+        self.grid = !scene.landscape.as_ref().is_some_and(|land| land.pale_basin);
+        self.terrain_components = false;
         self.brush = Brush::Off;
         self.landscape_cache = None;
         self.landscape_stroke = None;
@@ -472,6 +479,7 @@ impl Editor {
             }
             OpenPlacementPanel => self.open_placement(),
             OpenContentDrawer => self.content_from_placement(),
+            OpenPlacementTool(page) => self.open_placement_tool(page),
             _ if self.sim.is_some() => {}
             Save | SaveAs => self.save(matches!(action, SaveAs)),
             SaveBookmark(slot) => {
@@ -502,6 +510,20 @@ impl Editor {
                     let before = self.doc.clone();
                     self.doc.scene.bookmarks.remove(i);
                     self.remember(before);
+                }
+            }
+            ImportNativeContent => {
+                let Some(path) = FileDialog::new().add_filter("R3F Level JSON", &["json"]).pick_file() else { return; };
+                match Scene::load(&path).and_then(|source| crate::content_merge::merge_actors(&self.doc.scene,source)) {
+                    Ok(merged) => {
+                        let before = self.doc.clone();
+                        let first = self.doc.scene.objects.len();
+                        self.doc.scene = merged;
+                        self.doc.selected = Some(first);
+                        self.remember_sheet_edit(before);
+                        self.workspace.log(format!("Imported {} actors.",self.doc.scene.objects.len()-first));
+                    }
+                    Err(message) => error(message),
                 }
             }
             OpenLevelSequence => self.open_animation_workspace(),
@@ -544,6 +566,10 @@ impl Editor {
                     let before = self.doc.clone();
                     let frame = self.animation_frame.round() as u32;
                     let object = &mut self.doc.scene.objects[index];
+                    if object.volume.is_some() {
+                        self.workspace.log("Volumes are fixed in Play and cannot be keyframed.".into());
+                        return;
+                    }
                     {
                         if object.animate_in_physics
                             && object
@@ -708,7 +734,7 @@ impl Editor {
                 self.animation_preview = false;
                 self.remember(before);
             }
-            Add(_) | Duplicate | Delete => {
+            Add(_) | AddVolume(_) | Duplicate | Delete => {
                 let old = self.doc.clone();
                 let objects = &mut self.doc.scene.objects;
                 if objects.len() >= LIMIT && !matches!(action, Delete) {
@@ -719,6 +745,12 @@ impl Editor {
                         let spawn = (self.camera.focus + Vec3::Y * 1.5)
                             .clamp(Vec3::splat(-1000.), Vec3::splat(1000.));
                         objects.push(Object::new(shape, objects.len() + 1, spawn));
+                        self.doc.selected = Some(objects.len() - 1);
+                    }
+                    AddVolume(kind) => {
+                        let spawn = (self.camera.focus + Vec3::Y * 1.5)
+                            .clamp(Vec3::splat(-1000.), Vec3::splat(1000.));
+                        objects.push(kind.make(objects.len() + 1, spawn));
                         self.doc.selected = Some(objects.len() - 1);
                     }
                     Duplicate => {
@@ -893,6 +925,39 @@ impl eframe::App for Editor {
                 }
                 if std::env::var_os("R3F_CAPTURE_STATIC_MESH").is_some() {
                     self.capture_mesh_inspector();
+                    self.saved = self.doc.scene.clone();
+                }
+                if let Ok(value) = std::env::var("R3F_CAPTURE_LAND_SURFACE") {
+                    let land = self.doc.scene.landscape.as_mut().unwrap();
+                    land.hlod_distance = Some(match value.as_str() { "far" => 10., _ => 200. });
+                    self.grid = value == "grid";
+                    if value == "guides" {
+                        self.select_workspace(2);
+                        self.terrain_components = true;
+                    }
+                    self.camera.focus = Vec3::new(0., 1.3, 0.);
+                    self.camera.radius = 23.;
+                    self.camera.pitch = 0.15;
+                    self.saved = self.doc.scene.clone();
+                }
+                if let Ok(profile) = std::env::var("R3F_CAPTURE_VOLUMES") {
+                    use crate::volumes::Volume;
+                    self.camera.focus = Vec3::new(0., 1.3, 0.);
+                    self.camera.radius = 12.;
+                    self.camera.pitch = 0.23;
+                    if profile == "menu" || profile == "volumes" {
+                        self.open_placement();
+                        self.action(Action::AddVolume(Volume::Trigger));
+                        assert!(matches!(self.doc.scene.objects.last().unwrap().volume, Some(Volume::Trigger)));
+                    } else {
+                        let settings=crate::stage::PostProcess { saturation: 0., ..Default::default() };
+                        self.action(Action::AddVolume(Volume::PostProcess { settings }));
+                        let i = self.doc.selected.unwrap();
+                        let o = &mut self.doc.scene.objects[i];
+                        o.position = if profile == "inside" { self.camera.eye().to_array() } else { [130.,20.,60.] };
+                        self.doc.selected = None;
+                        self.workspace.game_view = true;
+                    }
                     self.saved = self.doc.scene.clone();
                 }
                 if std::env::var_os("R3F_CAPTURE_LAND_MANAGE").is_some() {

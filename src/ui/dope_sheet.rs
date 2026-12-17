@@ -98,6 +98,10 @@ impl Editor {
                 let Some(object) = self.doc.scene.objects.get(i) else {
                     return;
                 };
+                if object.volume.is_some() {
+                    self.dope.status = "Volumes cannot be keyframed.".into();
+                    return;
+                }
                 let (position, rotation, size) = if self.animation_preview {
                     if let Some(DKey::Object(key)) = dope::get(&self.doc.scene, at) {
                         (key.position, key.rotation, key.size)
@@ -360,6 +364,7 @@ impl Editor {
                 .objects
                 .iter()
                 .enumerate()
+                .filter(|(_, o)| o.volume.is_none())
                 .map(|(i, o)| (Track::Object(i), format!("{}   |   TRS", o.name))),
         );
         if let Some(rig) = &self.doc.scene.rig {

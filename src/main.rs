@@ -3,6 +3,7 @@
 mod blueprint;
 mod camera;
 mod camera_track;
+mod content_merge;
 mod dope;
 mod editor;
 mod landscape;
@@ -13,10 +14,12 @@ mod projects;
 mod render;
 mod rig;
 mod scene;
+mod spatial;
 mod stage;
 mod terrain_io;
 mod ui;
 mod viewport;
+mod volumes;
 
 fn main() {
     let startup = std::env::args_os().len() == 1 && std::env::var_os("R3F_CAPTURE").is_none();

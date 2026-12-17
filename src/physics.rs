@@ -1,6 +1,7 @@
 use crate::{
-    scene::{CollisionShape, Scene, Shape},
+    scene::{CollisionShape, Object, Scene, Shape},
     stage::{sample_transform, TransformKey, FPS},
+    volumes::{self, Volume},
 };
 use glam::{Mat4, Quat, Vec3};
 use rapier3d::{
@@ -53,6 +54,13 @@ pub struct Simulation {
     gravity_y: f32,
     blueprint_ticks: Vec<crate::blueprint::Command>,
     blueprint_logs: VecDeque<String>,
+    runtime_volumes: Vec<(usize, Object)>,
+    destroyed: Vec<bool>,
+    active_overlaps: BTreeSet<(usize, usize)>,
+    trigger_ids: BTreeSet<usize>,
+    overlap_handlers: std::collections::HashMap<usize, crate::blueprint::Overlap>,
+    names: Vec<String>,
+    local_gravity: Vec<Option<f32>>,
 }
 
 impl Simulation {
@@ -64,10 +72,10 @@ impl Simulation {
         let mut sizes = Vec::new();
         let mut tracks = Vec::new();
         for (index, o) in scene.objects.iter().enumerate() {
-            let driven = o.driven();
+            let driven = o.volume.is_none() && o.driven();
             let builder = if driven {
                 RigidBodyBuilder::kinematic_position_based()
-            } else if o.dynamic {
+            } else if o.volume.is_none() && o.dynamic {
                 RigidBodyBuilder::dynamic().ccd_enabled(true)
             } else {
                 RigidBodyBuilder::fixed()
@@ -109,15 +117,26 @@ impl Simulation {
                     }
                 }
             };
-            colliders.insert_with_parent(
-                collider
-                    .user_data(index as u128)
-                    .friction(o.friction)
-                    .restitution(o.restitution)
-                    .build(),
-                handle,
-                &mut bodies,
-            );
+            if o.volume
+                .is_none_or(|v| matches!(v, Volume::Blocking | Volume::Trigger))
+            {
+                let is_trigger = o.volume == Some(Volume::Trigger);
+                colliders.insert_with_parent(
+                    collider
+                        .sensor(is_trigger)
+                        .active_collision_types(if is_trigger {
+                            ActiveCollisionTypes::default() | ActiveCollisionTypes::KINEMATIC_FIXED
+                        } else {
+                            ActiveCollisionTypes::default()
+                        })
+                        .user_data(index as u128)
+                        .friction(o.friction)
+                        .restitution(o.restitution)
+                        .build(),
+                    handle,
+                    &mut bodies,
+                );
+            }
             handles.push(handle);
         }
         if let Some(land) = &scene.landscape {
@@ -163,6 +182,24 @@ impl Simulation {
             gravity_y: -9.81,
             blueprint_ticks: runtime.tick,
             blueprint_logs: VecDeque::new(),
+            runtime_volumes: scene
+                .objects
+                .iter()
+                .cloned()
+                .enumerate()
+                .filter(|(_, o)| matches!(o.volume, Some(Volume::Physics { .. } | Volume::KillZ)))
+                .collect(),
+            destroyed: vec![false; scene.objects.len()],
+            local_gravity: vec![None; scene.objects.len()],
+            active_overlaps: BTreeSet::new(),
+            trigger_ids: scene
+                .objects
+                .iter()
+                .enumerate()
+                .filter_map(|(i, o)| (o.volume == Some(Volume::Trigger)).then_some(i))
+                .collect(),
+            overlap_handlers: runtime.overlap,
+            names: scene.objects.iter().map(|o| o.name.clone()).collect(),
         };
         for command in &runtime.begin {
             sim.execute_blueprint(command);
@@ -170,16 +207,21 @@ impl Simulation {
         sim
     }
 
+    fn log_runtime(&mut self, message: String) {
+        if self.blueprint_logs.len() >= 48 {
+            self.blueprint_logs.pop_front();
+        }
+        self.blueprint_logs.push_back(message);
+    }
+
     fn execute_blueprint(&mut self, command: &crate::blueprint::Command) {
+        if command.actor.is_some_and(|i| self.destroyed[i]) {
+            return;
+        }
         use crate::blueprint::Op;
         match &command.op {
             Op::Print { text } => {
-                let limit = 48;
-                if self.blueprint_logs.len() >= limit {
-                    self.blueprint_logs.pop_front();
-                }
-                self.blueprint_logs
-                    .push_back(format!("Blueprint · {}: {text}", command.label));
+                self.log_runtime(format!("Blueprint | {}: {text}", command.label));
             }
             Op::SetGravity { y } => self.gravity_y = *y,
             Op::Impulse { xyz: [x, y, z] } => {
@@ -212,6 +254,7 @@ impl Simulation {
                 self.bodies[*body].set_next_kinematic_position(physics_pose(rotation, translation));
             }
         }
+        self.apply_local_gravity();
         self.pipeline.step(
             &vector![0., self.gravity_y, 0.],
             &IntegrationParameters {
@@ -232,6 +275,131 @@ impl Simulation {
         );
         self.ticks += 1;
         self.record_contacts();
+        self.despawn_kill_volume_actors();
+        self.record_trigger_overlaps();
+    }
+
+    fn apply_local_gravity(&mut self) {
+        for (index, &handle) in self.handles.iter().enumerate() {
+            let b = &self.bodies[handle];
+            if self.destroyed[index] || !b.is_dynamic() {
+                continue;
+            }
+            let pos = Vec3::from_array((*b.translation()).into());
+            let chosen = self
+                .runtime_volumes
+                .iter()
+                .rev()
+                .find_map(|(_, v)| match v.volume {
+                    Some(Volume::Physics { gravity_y }) if volumes::contains(v, pos) => {
+                        Some(gravity_y)
+                    }
+                    _ => None,
+                });
+            if chosen == self.local_gravity[index] && chosen.is_none() {
+                continue;
+            }
+            let b = &mut self.bodies[handle];
+            // A mass-scaled step impulse works even when world gravity is zero
+            // and avoids leaving persistent forces behind on exit.
+            if chosen != self.local_gravity[index] {
+                b.set_gravity_scale(if chosen.is_some() { 0. } else { 1. }, true);
+                b.wake_up(true);
+                self.local_gravity[index] = chosen;
+            }
+            if let Some(g) = chosen.filter(|&g| g != 0. && !b.is_sleeping()) {
+                let delta = g * b.mass() * TICK;
+                b.apply_impulse(vector![0., delta, 0.], false);
+            }
+        }
+    }
+
+    fn despawn_kill_volume_actors(&mut self) {
+        for index in 0..self.handles.len() {
+            let handle = self.handles[index];
+            let b = &self.bodies[handle];
+            if self.destroyed[index] || !b.is_dynamic() {
+                continue;
+            }
+            let pos = Vec3::from_array((*b.translation()).into());
+            if let Some((volume_index, _)) = self
+                .runtime_volumes
+                .iter()
+                .find(|(_, v)| v.volume == Some(Volume::KillZ) && volumes::contains(v, pos))
+            {
+                let message = format!(
+                    "Volume | {} despawned {} for this Play session",
+                    self.names[*volume_index], self.names[index]
+                );
+                self.destroyed[index] = true;
+                self.bodies[handle].set_enabled(false);
+                self.log_runtime(message);
+            }
+        }
+    }
+
+    fn record_trigger_overlaps(&mut self) {
+        if self.trigger_ids.is_empty() {
+            return;
+        }
+        let current: BTreeSet<_> = self
+            .narrow
+            .intersection_pairs()
+            .filter_map(|(a, b, overlaps)| {
+                if !overlaps {
+                    return None;
+                }
+                let (a, b) = (
+                    self.colliders[a].user_data as usize,
+                    self.colliders[b].user_data as usize,
+                );
+                let (trigger, other) = if self.trigger_ids.contains(&a) {
+                    (a, b)
+                } else if self.trigger_ids.contains(&b) {
+                    (b, a)
+                } else {
+                    return None;
+                };
+                let &handle = self.handles.get(other)?;
+                (!self.destroyed[other]
+                    && (self.bodies[handle].is_dynamic() || self.bodies[handle].is_kinematic()))
+                .then_some((trigger, other))
+            })
+            .collect();
+        let transitions: Vec<_> = self
+            .active_overlaps
+            .difference(&current)
+            .map(|&(v, a)| (v, a, false))
+            .chain(
+                current
+                    .difference(&self.active_overlaps)
+                    .map(|&(v, a)| (v, a, true)),
+            )
+            .collect();
+        for (trigger, actor, began) in transitions {
+            self.log_runtime(format!(
+                "Volume | {} {} {}",
+                self.names[actor],
+                if began { "entered" } else { "left" },
+                self.names[trigger]
+            ));
+            if let Some(handlers) = self.overlap_handlers.get(&actor) {
+                let commands = if began {
+                    &handlers.begin
+                } else {
+                    &handlers.end
+                }
+                .clone();
+                for command in &commands {
+                    self.execute_blueprint(command);
+                }
+            }
+        }
+        self.active_overlaps = current;
+    }
+
+    pub fn is_destroyed(&self, index: usize) -> bool {
+        self.destroyed.get(index).copied().unwrap_or(false)
     }
 
     fn record_contacts(&mut self) {
@@ -318,6 +486,79 @@ mod tests {
     use super::*;
     use crate::scene::Object;
     use glam::Vec3;
+
+    #[test]
+    fn blocking_volume_is_solid_and_local_gravity_only_affects_bodies_inside() {
+        let mut scene = Scene::example();
+        scene.landscape = None;
+        let mut platform = Volume::Blocking.make(1, Vec3::NEG_Y);
+        platform.size = [4., 2., 4.];
+        let gravity = Volume::Physics { gravity_y: 0. }.make(2, Vec3::new(10., 5., 0.));
+        scene.objects = vec![
+            platform,
+            gravity,
+            Object::new(Shape::Sphere, 3, Vec3::Y * 4.),
+            Object::new(Shape::Sphere, 4, Vec3::new(10., 5., 0.)),
+            Object::new(Shape::Sphere, 5, Vec3::new(20., 5., 0.)),
+        ];
+        let json = serde_json::to_string(&scene).unwrap();
+        let reopened = Scene::parse(&json).unwrap();
+        let mut sim = Simulation::new(&reopened);
+        for _ in 0..180 {
+            sim.tick();
+        }
+        assert!((sim.model(2).w_axis.y - 0.5).abs() < 0.06);
+        assert!((sim.model(3).w_axis.y - 5.).abs() < 1e-5);
+        assert!(sim.model(4).w_axis.y < 0.);
+        assert!(sim.bodies[sim.handles[1]].colliders().is_empty());
+        assert_eq!(serde_json::to_string(&reopened).unwrap(), json);
+    }
+
+    #[test]
+    fn trigger_emits_blueprints_once_per_entry_and_exit_then_kill_volume_despawns_runtime_only() {
+        use crate::blueprint::{Kind, Op};
+        let mut scene = Scene::example();
+        scene.landscape = None;
+        let mut trigger = Volume::Trigger.make(1, Vec3::new(0., 2., 0.));
+        trigger.size = [4., 1., 4.];
+        let mut kill = Volume::KillZ.make(2, Vec3::new(0., -3., 0.));
+        kill.size = [4., 2., 4.];
+        let mut ball = Object::new(Shape::Sphere, 3, Vec3::new(0., 4., 0.));
+        let class = scene
+            .blueprints
+            .create("VolumeActor", Kind::Actor, None)
+            .unwrap();
+        ball.blueprint = Some(class);
+        scene.objects = vec![trigger, kill, ball];
+        let graph = &mut scene.blueprints.classes[0].graph;
+        for (op, msg) in [
+            (Op::BeginOverlap, "Begin marker"),
+            (Op::EndOverlap, "End marker"),
+        ] {
+            let event = graph.add(op, [32., 50.]);
+            let print = graph.add(Op::Print { text: msg.into() }, [300., 50.]);
+            graph.connect(event, print).unwrap();
+        }
+        let data = serde_json::to_string(&scene).unwrap();
+        let scene = Scene::parse(&data).unwrap();
+        let mut sim = Simulation::new(&scene);
+        let mut log = Vec::new();
+        for _ in 0..150 {
+            sim.tick();
+            log.extend(sim.take_blueprint_logs());
+        }
+        for text in ["entered", "left", "Begin marker", "End marker", "despawned"] {
+            assert_eq!(
+                log.iter().filter(|line| line.contains(text)).count(),
+                1,
+                "{text}: {log:?}"
+            );
+        }
+        assert!(sim.is_destroyed(2));
+        assert!(!sim.is_destroyed(0));
+        assert_eq!(serde_json::to_string(&scene).unwrap(), data);
+        assert!(!Simulation::new(&scene).is_destroyed(2));
+    }
 
     #[test]
     fn mesh_collision_override_round_trips_to_the_rapier_shape() {

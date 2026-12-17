@@ -8,7 +8,7 @@ out vec4 result;
 uniform float sky_brightness, sun_strength, fog_density;
 uniform int casts_sun;
 uniform vec3 sun_tint;
-uniform int terrain_grid_on;
+uniform int terrain_grid_on, terrain_components_on;
 uniform vec2 terrain_grid;
 uniform int material_enabled;
 uniform vec3 material_color, material_emission;
@@ -70,20 +70,29 @@ void main(){
         float b=dot(p,vec2(-1.8,2.9)) + cos(p.x*1.3)*1.5;
         float c=dot(p,vec2(0.57,-0.44)) + sin(p.y*.53)*1.2;
         vec2 slope=(vec2(2.4,1.3 + 1.54*cos(p.y*1.4))*cos(a)
-            +vec2(-1.8-1.95*sin(p.x*1.3),2.9)*cos(b))*.071*fine;
+            +vec2(-1.8-1.95*sin(p.x*1.3),2.9)*cos(b))*.049*fine;
         n=normalize(n+vec3(-slope.x,0.,-slope.y));
-        vec2 cell=floor(p*.48);
-        float check=mod(cell.x+cell.y,2.)-.5;
-        ground_tint=.94+.045*sin(c)+fine*(.031*sin(a)+.027*sin(b)+.024*check);
-        if (terrain_grid_on == 1) {
-            vec2 g = p + vec2(terrain_grid.x);
-            vec2 aa = max(fwidth(g), vec2(0.001));
-            vec2 spacing = abs(fract(g + 0.5)-0.5) / aa;
-            vec2 tile = abs(fract(g / terrain_grid.y + 0.5)-0.5) * terrain_grid.y / aa;
-            float minor = (1.0 - smoothstep(0.2, 1.2, min(spacing.x,spacing.y)))
-                        * (1.0 - smoothstep(0.15, 0.7, max(aa.x,aa.y)));
-            float major = 1.0 - smoothstep(0.3, 1.8, min(tile.x,tile.y));
-            ground_tint *= 1.0 - 0.14*minor - 0.19*major;
+        // Small checker is a surface material, not the editor grid.
+        // Filter both directions, and fade the pattern at subpixel scale.
+        vec2 uv=p*4.;
+        vec2 width=max(fwidth(uv),vec2(.001));
+        vec2 wave=1.-2.*smoothstep(-width*.5,width*.5,sin(uv*3.14159265));
+        float check=wave.x*wave.y*(1.-smoothstep(.35,1.1,max(width.x,width.y)));
+        ground_tint=.94+.045*sin(c)+fine*(.020*sin(a)+.018*sin(b))+.022*check;
+    }
+    if (flags.y==2 || flags.y==3) {
+        vec2 g=world_pos.xz+vec2(terrain_grid.x);
+        vec2 aa=max(fwidth(g),vec2(.001));
+        if (flags.y==2 && terrain_grid_on==1) {
+            vec2 spacing=abs(fract(g+0.5)-0.5)/aa;
+            float minor=(1.-smoothstep(.2,1.2,min(spacing.x,spacing.y)))
+                       *(1.-smoothstep(.15,.7,max(aa.x,aa.y)));
+            ground_tint*=1.-.12*minor;
+        }
+        if (terrain_components_on==1) {
+            vec2 tile=abs(fract(g/terrain_grid.y+.5)-.5)*terrain_grid.y/aa;
+            float major=1.-smoothstep(.35,1.8,min(tile.x,tile.y));
+            ground_tint*=1.-.24*major;
         }
     }
     float facing=clamp(dot(n,v),0.,1.);

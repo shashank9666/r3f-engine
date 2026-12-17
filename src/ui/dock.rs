@@ -136,6 +136,150 @@ fn vector(
     });
 }
 
+fn post_effect_fields(
+    ui: &mut Ui,
+    post: &mut crate::stage::PostProcess,
+    base: crate::stage::PostProcess,
+) {
+    ui.add_enabled_ui(post.enabled, |ui| {
+        if header(ui, "Lighting & Glow", "") {
+            post_number(
+                ui,
+                "Bloom Intensity",
+                &mut post.bloom_intensity,
+                base.bloom_intensity,
+                0. ..=2.,
+                "",
+            );
+            post_number(
+                ui,
+                "Bloom Threshold",
+                &mut post.bloom_threshold,
+                base.bloom_threshold,
+                0. ..=4.,
+                "",
+            );
+            post_number(
+                ui,
+                "Ambient Occlusion",
+                &mut post.ambient_occlusion,
+                base.ambient_occlusion,
+                0. ..=1.,
+                "",
+            );
+        }
+        if header(ui, "Camera & Focus", "") {
+            post_number(
+                ui,
+                "Depth of Field",
+                &mut post.dof_strength,
+                base.dof_strength,
+                0. ..=1.,
+                "",
+            );
+            post_number(
+                ui,
+                "Focus Distance",
+                &mut post.focus_distance,
+                base.focus_distance,
+                0.1..=500.,
+                " m",
+            );
+            post_number(
+                ui,
+                "Focus Range",
+                &mut post.focus_range,
+                base.focus_range,
+                0.1..=60.,
+                " m",
+            );
+            post_number(
+                ui,
+                "Camera Motion Blur",
+                &mut post.motion_blur,
+                base.motion_blur,
+                0. ..=1.,
+                "",
+            );
+        }
+        if header(ui, "Color Grade", "") {
+            post_number(
+                ui,
+                "Saturation",
+                &mut post.saturation,
+                base.saturation,
+                0. ..=2.,
+                "",
+            );
+            post_number(
+                ui,
+                "Contrast",
+                &mut post.contrast,
+                base.contrast,
+                0. ..=2.,
+                "",
+            );
+        }
+        if header(ui, "Lens & Finishing", "") {
+            post_number(
+                ui,
+                "Vignette Intensity",
+                &mut post.vignette_intensity,
+                base.vignette_intensity,
+                0. ..=1.,
+                "",
+            );
+            post_number(
+                ui,
+                "Vignette Radius",
+                &mut post.vignette_radius,
+                base.vignette_radius,
+                0. ..=1.,
+                "",
+            );
+            post_number(
+                ui,
+                "Vignette Softness",
+                &mut post.vignette_softness,
+                base.vignette_softness,
+                0.01..=1.,
+                "",
+            );
+            post_number(
+                ui,
+                "Film Grain",
+                &mut post.film_grain,
+                base.film_grain,
+                0. ..=1.,
+                "",
+            );
+            post_number(
+                ui,
+                "Chromatic Aberration",
+                &mut post.chromatic_aberration,
+                base.chromatic_aberration,
+                0. ..=1.,
+                "",
+            );
+            post_number(
+                ui,
+                "Lens Distortion",
+                &mut post.lens_distortion,
+                base.lens_distortion,
+                -1. ..=1.,
+                "",
+            );
+            post_number(ui, "Sharpen", &mut post.sharpen, base.sharpen, 0. ..=1., "");
+            prop(ui, "FXAA", |ui| {
+                ui.checkbox(&mut post.fxaa, "Screen-space edge AA");
+                if icon_button(ui, Icon::Reset, "Reset FXAA", MUTED) {
+                    post.fxaa = base.fxaa;
+                }
+            });
+        }
+    });
+}
+
 fn properties(ui: &mut Ui, o: &mut Object, search: &str, category: usize) {
     ui.spacing_mut().item_spacing.y = 1.;
     let visible =
@@ -170,25 +314,81 @@ fn properties(ui: &mut Ui, o: &mut Object, search: &str, category: usize) {
             [1.; 3],
             o.shape == Primitive::Sphere,
         );
-        prop(ui, "Mobility", |ui| {
-            for (value, name) in [(false, "Static"), (true, "Movable")] {
-                if control(
-                    ui,
-                    Icon::None,
-                    name,
-                    77.,
-                    TEXT,
-                    if o.dynamic == value { SELECT } else { BLACK },
-                )
-                .clicked()
-                {
-                    o.dynamic = value;
-                    if value {
-                        o.animate_in_physics = false;
+        if o.volume.is_none() {
+            prop(ui, "Mobility", |ui| {
+                for (value, name) in [(false, "Static"), (true, "Movable")] {
+                    if control(
+                        ui,
+                        Icon::None,
+                        name,
+                        77.,
+                        TEXT,
+                        if o.dynamic == value { SELECT } else { BLACK },
+                    )
+                    .clicked()
+                    {
+                        o.dynamic = value;
+                        if value {
+                            o.animate_in_physics = false;
+                        }
                     }
                 }
+            });
+        }
+    }
+    if let Some(volume) = &mut o.volume {
+        use crate::volumes::Volume;
+        if !header(ui, volume.label(), "") {
+            return;
+        }
+        match volume {
+            Volume::Blocking => {
+                ui.weak("A solid box collider in Play. Invisible in Game View.");
+                prop(ui, "Friction", |ui| {
+                    ui.add(Slider::new(&mut o.friction, 0. ..=1.));
+                });
+                prop(ui, "Restitution", |ui| {
+                    ui.add(Slider::new(&mut o.restitution, 0. ..=1.));
+                });
             }
-        });
+            Volume::CameraBlocking => {
+                ui.weak("Stops the free perspective camera at the bounds during Play. Shot camera keys are not changed.");
+            }
+            Volume::Physics { gravity_y } => {
+                prop(ui, "Local Gravity", |ui| {
+                    ui.add(
+                        DragValue::new(gravity_y)
+                            .range(-50. ..=50.)
+                            .speed(0.1)
+                            .suffix(" m/s^2"),
+                    );
+                });
+                ui.weak("Applies while a dynamic body's center is inside the volume.");
+            }
+            Volume::Trigger => {
+                ui.weak("A non-blocking sensor. Enter and exit events appear in the Output Log and run attached actor Blueprint overlap events.");
+            }
+            Volume::KillZ => {
+                ui.weak("Despawn dynamic actors that enter this box in Play. Stop restores the authored scene. R3F is Y-up.");
+            }
+            Volume::PostProcess { settings } => {
+                ui.weak("These settings override the level grade when the perspective camera is inside the box.");
+                ui.checkbox(&mut settings.enabled, "Enable this local grade");
+                post_effect_fields(ui, settings, crate::stage::PostProcess::default());
+            }
+            Volume::CullDistance { distance_m } => {
+                prop(ui, "Draw Distance", |ui| {
+                    ui.add(
+                        DragValue::new(distance_m)
+                            .range(1. ..=750.)
+                            .speed(0.5)
+                            .suffix(" m"),
+                    );
+                });
+                ui.weak("While the perspective camera is inside, hide objects beyond this distance without changing physics.");
+            }
+        }
+        return;
     }
     if visible("static mesh shape geometry", 2) && header(ui, "Static Mesh", search) {
         prop(ui, "Mesh", |ui| {
@@ -592,7 +792,9 @@ impl Editor {
                             label(
                                 ui.painter(),
                                 r.right_center() - vec2(104., 0.),
-                                if o.dynamic {
+                                if let Some(kind) = o.volume {
+                                    kind.label()
+                                } else if o.dynamic {
                                     "RigidBodyActor"
                                 } else {
                                     "StaticMeshActor"
@@ -801,150 +1003,7 @@ impl Editor {
                         }
                     });
                     ui.add_space(5.);
-                    ui.add_enabled_ui(post.enabled, |ui| {
-                        if header(ui, "Lighting & Glow", "") {
-                            post_number(
-                                ui,
-                                "Bloom Intensity",
-                                &mut post.bloom_intensity,
-                                base.bloom_intensity,
-                                0. ..=2.,
-                                "",
-                            );
-                            post_number(
-                                ui,
-                                "Bloom Threshold",
-                                &mut post.bloom_threshold,
-                                base.bloom_threshold,
-                                0. ..=4.,
-                                "",
-                            );
-                            post_number(
-                                ui,
-                                "Ambient Occlusion",
-                                &mut post.ambient_occlusion,
-                                base.ambient_occlusion,
-                                0. ..=1.,
-                                "",
-                            );
-                        }
-                        if header(ui, "Camera & Focus", "") {
-                            post_number(
-                                ui,
-                                "Depth of Field",
-                                &mut post.dof_strength,
-                                base.dof_strength,
-                                0. ..=1.,
-                                "",
-                            );
-                            post_number(
-                                ui,
-                                "Focus Distance",
-                                &mut post.focus_distance,
-                                base.focus_distance,
-                                0.1..=500.,
-                                " m",
-                            );
-                            post_number(
-                                ui,
-                                "Focus Range",
-                                &mut post.focus_range,
-                                base.focus_range,
-                                0.1..=60.,
-                                " m",
-                            );
-                            post_number(
-                                ui,
-                                "Camera Motion Blur",
-                                &mut post.motion_blur,
-                                base.motion_blur,
-                                0. ..=1.,
-                                "",
-                            );
-                        }
-                        if header(ui, "Color Grade", "") {
-                            post_number(
-                                ui,
-                                "Saturation",
-                                &mut post.saturation,
-                                base.saturation,
-                                0. ..=2.,
-                                "",
-                            );
-                            post_number(
-                                ui,
-                                "Contrast",
-                                &mut post.contrast,
-                                base.contrast,
-                                0. ..=2.,
-                                "",
-                            );
-                        }
-                        if header(ui, "Lens & Finishing", "") {
-                            post_number(
-                                ui,
-                                "Vignette Intensity",
-                                &mut post.vignette_intensity,
-                                base.vignette_intensity,
-                                0. ..=1.,
-                                "",
-                            );
-                            post_number(
-                                ui,
-                                "Vignette Radius",
-                                &mut post.vignette_radius,
-                                base.vignette_radius,
-                                0. ..=1.,
-                                "",
-                            );
-                            post_number(
-                                ui,
-                                "Vignette Softness",
-                                &mut post.vignette_softness,
-                                base.vignette_softness,
-                                0.01..=1.,
-                                "",
-                            );
-                            post_number(
-                                ui,
-                                "Film Grain",
-                                &mut post.film_grain,
-                                base.film_grain,
-                                0. ..=1.,
-                                "",
-                            );
-                            post_number(
-                                ui,
-                                "Chromatic Aberration",
-                                &mut post.chromatic_aberration,
-                                base.chromatic_aberration,
-                                0. ..=1.,
-                                "",
-                            );
-                            post_number(
-                                ui,
-                                "Lens Distortion",
-                                &mut post.lens_distortion,
-                                base.lens_distortion,
-                                -1. ..=1.,
-                                "",
-                            );
-                            post_number(
-                                ui,
-                                "Sharpen",
-                                &mut post.sharpen,
-                                base.sharpen,
-                                0. ..=1.,
-                                "",
-                            );
-                            prop(ui, "FXAA", |ui| {
-                                ui.checkbox(&mut post.fxaa, "Screen-space edge AA");
-                                if icon_button(ui, Icon::Reset, "Reset FXAA", MUTED) {
-                                    post.fxaa = base.fxaa;
-                                }
-                            });
-                        }
-                    });
+                    post_effect_fields(ui, post, base);
                     ui.add_space(5.);
                     ui.weak("Motion blur uses camera motion in perspective Lit view.");
                 });
@@ -1017,14 +1076,14 @@ impl Editor {
                         );
                     });
                     prop(ui, "Gravity", |ui| {
-                        ui.label("−9.81 m/s² on Y");
+                        ui.label("−9.81 m/s^2 on Y");
                     });
                     prop(ui, "Physics", |ui| {
                         ui.label("Rapier  ·  60 Hz");
                     });
                     prop(ui, "Grid", |ui| {
                         ui.checkbox(&mut self.grid, "Show grid (G)").on_hover_text(
-                            "Show the viewport grid and surface-aligned terrain tile boundaries",
+                            "Show the regular viewport grid. Component boundaries are a separate Landscape Manage option.",
                         );
                     });
                     prop(ui, "Camera speed", |ui| {
@@ -1193,7 +1252,11 @@ impl Editor {
         label(
             ui.painter(),
             r.left_center() + vec2(48., 0.),
-            "StaticMeshComponent",
+            if o.volume.is_some() {
+                "Volume Bounds"
+            } else {
+                "StaticMeshComponent"
+            },
             11.5,
             TEXT,
         );
@@ -1226,7 +1289,7 @@ impl Editor {
                 self.workspace.category = idx;
             }
         }
-        if ui.button("Open Static Mesh Editor").clicked() {
+        if o.volume.is_none() && ui.button("Open Static Mesh Editor").clicked() {
             *q = Some(Action::OpenMeshInspector);
         }
         let query = self.workspace.details_query.trim().to_lowercase();

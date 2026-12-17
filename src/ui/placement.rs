@@ -2,7 +2,8 @@ use super::*;
 use crate::{
     camera::{Camera, Projection, SavedCamera},
     camera_track::{valid_camera_keys, CameraKey},
-    stage::{KeyEasing, MAX_FRAME},
+    stage::{KeyEasing, PostProcess, MAX_FRAME},
+    volumes::Volume,
 };
 use glam::Vec3;
 
@@ -115,6 +116,14 @@ impl CameraMove {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ToolPage {
+    Environment,
+    Post,
+    Modeling,
+    Fracture,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Entry {
     Cube,
@@ -126,6 +135,17 @@ enum Entry {
     Crane,
     Shake,
     Sequence,
+    Lighting,
+    Effects,
+    Modeling,
+    Fracture,
+    BlockingVolume,
+    CameraBlockingVolume,
+    PhysicsVolume,
+    TriggerVolume,
+    KillZVolume,
+    PostProcessVolume,
+    CullDistanceVolume,
 }
 impl Entry {
     fn name(self) -> &'static str {
@@ -139,6 +159,17 @@ impl Entry {
             Self::Crane => Motion::Crane.label(),
             Self::Shake => Motion::Shake.label(),
             Self::Sequence => "Level Sequence (Sequencer)",
+            Self::Lighting => "Edit Sun, Sky and Haze",
+            Self::Effects => "Open Post Processing",
+            Self::Modeling => "Open Modeling Mode",
+            Self::Fracture => "Open Fracture Mode",
+            Self::BlockingVolume => "Blocking Volume",
+            Self::CameraBlockingVolume => "Camera Blocking Volume",
+            Self::PhysicsVolume => "Physics Volume",
+            Self::TriggerVolume => "Trigger Volume",
+            Self::KillZVolume => "Kill Z Volume",
+            Self::PostProcessVolume => "Post Process Volume",
+            Self::CullDistanceVolume => "Cull Distance Volume",
         }
     }
 
@@ -150,6 +181,22 @@ impl Entry {
             Self::Rig => Action::AddPracticeRig,
             Self::Camera => Action::StorePlacementCamera,
             Self::Sequence => Action::OpenLevelSequence,
+            Self::Lighting => Action::OpenPlacementTool(ToolPage::Environment),
+            Self::Effects => Action::OpenPlacementTool(ToolPage::Post),
+            Self::Modeling => Action::OpenPlacementTool(ToolPage::Modeling),
+            Self::Fracture => Action::OpenPlacementTool(ToolPage::Fracture),
+            Self::BlockingVolume => Action::AddVolume(Volume::Blocking),
+            Self::CameraBlockingVolume => Action::AddVolume(Volume::CameraBlocking),
+            Self::PhysicsVolume => Action::AddVolume(Volume::Physics { gravity_y: -2.5 }),
+            Self::TriggerVolume => Action::AddVolume(Volume::Trigger),
+            Self::KillZVolume => Action::AddVolume(Volume::KillZ),
+            Self::PostProcessVolume => Action::AddVolume(Volume::PostProcess {
+                settings: PostProcess {
+                    saturation: 0.65,
+                    ..Default::default()
+                },
+            }),
+            Self::CullDistanceVolume => Action::AddVolume(Volume::CullDistance { distance_m: 30. }),
             Self::Rail => Action::OpenCameraMove(Motion::Rail),
             Self::Crane => Action::OpenCameraMove(Motion::Crane),
             Self::Shake => Action::OpenCameraMove(Motion::Shake),
@@ -159,19 +206,28 @@ impl Entry {
     fn enabled(self, editor: &Editor) -> bool {
         editor.sim.is_none()
             && match self {
-                Self::Cube | Self::Sphere => editor.doc.scene.objects.len() < LIMIT,
+                Self::Cube
+                | Self::Sphere
+                | Self::BlockingVolume
+                | Self::CameraBlockingVolume
+                | Self::PhysicsVolume
+                | Self::TriggerVolume
+                | Self::KillZVolume
+                | Self::PostProcessVolume
+                | Self::CullDistanceVolume => editor.doc.scene.objects.len() < LIMIT,
                 Self::Landscape => editor.doc.scene.landscape.is_none(),
                 Self::Rig => editor.doc.scene.rig.is_none(),
                 Self::Camera | Self::Rail | Self::Crane | Self::Shake => {
                     editor.camera.projection == Projection::Perspective
                 }
-                Self::Sequence => true,
+                _ => true,
             }
     }
 }
 
-const GROUPS: [(&str, &[Entry]); 3] = [
+const GROUPS: [(&str, &[Entry]); 7] = [
     ("Basic", &[Entry::Landscape, Entry::Rig]),
+    ("Lights", &[Entry::Lighting]),
     ("Shapes", &[Entry::Cube, Entry::Sphere]),
     (
         "Cinematic",
@@ -181,6 +237,20 @@ const GROUPS: [(&str, &[Entry]); 3] = [
             Entry::Crane,
             Entry::Shake,
             Entry::Sequence,
+        ],
+    ),
+    ("Visual Effects", &[Entry::Effects]),
+    ("Geometry", &[Entry::Modeling, Entry::Fracture]),
+    (
+        "Volumes",
+        &[
+            Entry::BlockingVolume,
+            Entry::CameraBlockingVolume,
+            Entry::PhysicsVolume,
+            Entry::TriggerVolume,
+            Entry::KillZVolume,
+            Entry::PostProcessVolume,
+            Entry::CullDistanceVolume,
         ],
     ),
 ];
@@ -227,7 +297,14 @@ impl Editor {
         );
         let query = filter.trim().to_lowercase();
         if popup && query.is_empty() {
-            ui.label(RichText::new("CONTENT").size(10.).color(MUTED));
+            ui.label(RichText::new("GET CONTENT").size(10.).color(MUTED));
+            item(
+                ui,
+                q,
+                "Import Actors from R3F Level...",
+                Action::ImportNativeContent,
+                self.sim.is_none(),
+            );
             item(
                 ui,
                 q,
@@ -273,6 +350,17 @@ impl Editor {
                 }
             }
         }
+        if popup && query.is_empty() {
+            ui.menu_button("All", |ui| {
+                ScrollArea::vertical().max_height(440.).show(ui, |ui| {
+                    for (_, entries) in GROUPS {
+                        for &entry in entries {
+                            place_entry(ui, self, q, entry, &mut recent, popup);
+                        }
+                    }
+                });
+            });
+        }
         if count == 0 {
             ui.weak("No matching items.");
         }
@@ -287,6 +375,19 @@ impl Editor {
             data.insert_temp(filter_id, filter);
             data.insert_temp(id, recent);
         });
+    }
+
+    pub(crate) fn open_placement_tool(&mut self, page: ToolPage) {
+        match page {
+            ToolPage::Environment | ToolPage::Post => {
+                self.workspace.show_dock = true;
+                self.workspace.show_details = true;
+                self.workspace.post_tab = matches!(page, ToolPage::Post);
+                self.workspace.world = !self.workspace.post_tab;
+            }
+            ToolPage::Modeling => self.select_workspace(5),
+            ToolPage::Fracture => self.select_workspace(6),
+        }
     }
 
     pub(crate) fn open_placement(&mut self) {

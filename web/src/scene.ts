@@ -103,6 +103,36 @@ export function materialSurface(g: z.infer<typeof material>, base: RGB) {
   };
 }
 
+const postSettings = z.strictObject({
+      enabled: z.boolean().optional(),
+      saturation: z.number().min(0).max(2).optional(),
+      contrast: z.number().min(0).max(2).optional(),
+      vignette_intensity: z.number().min(0).max(1).optional(),
+      vignette_radius: z.number().min(0).max(1).optional(),
+      motion_blur: z.number().min(0).max(1).optional(),
+      bloom_intensity: z.number().min(0).max(2).optional(),
+      bloom_threshold: z.number().min(0).max(4).optional(),
+      dof_strength: z.number().min(0).max(1).optional(),
+      focus_distance: z.number().min(0.1).max(500).optional(),
+      focus_range: z.number().min(0.1).max(60).optional(),
+      ambient_occlusion: z.number().min(0).max(1).optional(),
+      film_grain: z.number().min(0).max(1).optional(),
+      chromatic_aberration: z.number().min(0).max(1).optional(),
+      sharpen: z.number().min(0).max(1).optional(),
+      lens_distortion: z.number().min(-1).max(1).optional(),
+      fxaa: z.boolean().optional(),
+      vignette_softness: z.number().min(0.01).max(1).optional(),
+    });
+
+const volume = z.discriminatedUnion("kind",[
+  z.strictObject({kind:z.literal("blocking")}),
+  z.strictObject({kind:z.literal("camera_blocking")}),
+  z.strictObject({kind:z.literal("physics"),gravity_y:z.number().min(-50).max(50)}),
+  z.strictObject({kind:z.literal("trigger")}),
+  z.strictObject({kind:z.literal("kill_z")}),
+  z.strictObject({kind:z.literal("post_process"),settings:postSettings}),
+  z.strictObject({kind:z.literal("cull_distance"),distance_m:z.number().min(1).max(750)}),
+]);
 const object = z.strictObject({
   name,
   shape: z.enum(["sphere", "box", "sphere_octant", "sphere_octant_mirrored"]),
@@ -116,6 +146,7 @@ const object = z.strictObject({
   collision_shape: z.enum(["automatic", "box_bounds"]).optional(),
   contact_signal: z.boolean().optional(),
   blueprint: z.int().min(1).max(4294967295).nullable().optional(),
+  volume: volume.nullable().optional(),
   friction: fraction,
   restitution: fraction,
   keys: z.array(key).optional(),
@@ -143,6 +174,8 @@ const coordinate = z.number().min(-10000).max(10000);
 const blueprintOp = z.discriminatedUnion("kind", [
   z.strictObject({kind:z.literal("begin_play")}),
   z.strictObject({kind:z.literal("tick")}),
+  z.strictObject({kind:z.literal("begin_overlap")}),
+  z.strictObject({kind:z.literal("end_overlap")}),
   z.strictObject({kind:z.literal("print"),text:z.string()}),
   z.strictObject({kind:z.literal("set_gravity"),y:z.number().min(-50).max(50)}),
   z.strictObject({kind:z.literal("impulse"),xyz:vector(-1000,1000)}),
@@ -176,26 +209,7 @@ export const schema = z.strictObject({
     sun_source_angle_deg: z.number().min(0.1).max(5).optional(),
     fog_density: z.number().min(0).max(0.08).optional(),
     cloud_cover: z.number().min(0).max(1).optional(),
-    post: z.strictObject({
-      enabled: z.boolean().optional(),
-      saturation: z.number().min(0).max(2).optional(),
-      contrast: z.number().min(0).max(2).optional(),
-      vignette_intensity: z.number().min(0).max(1).optional(),
-      vignette_radius: z.number().min(0).max(1).optional(),
-      motion_blur: z.number().min(0).max(1).optional(),
-      bloom_intensity: z.number().min(0).max(2).optional(),
-      bloom_threshold: z.number().min(0).max(4).optional(),
-      dof_strength: z.number().min(0).max(1).optional(),
-      focus_distance: z.number().min(0.1).max(500).optional(),
-      focus_range: z.number().min(0.1).max(60).optional(),
-      ambient_occlusion: z.number().min(0).max(1).optional(),
-      film_grain: z.number().min(0).max(1).optional(),
-      chromatic_aberration: z.number().min(0).max(1).optional(),
-      sharpen: z.number().min(0).max(1).optional(),
-      lens_distortion: z.number().min(-1).max(1).optional(),
-      fxaa: z.boolean().optional(),
-      vignette_softness: z.number().min(0.01).max(1).optional(),
-    }).optional(),
+    post: postSettings.optional(),
   }).optional(),
   landscape: z.strictObject({
     heights: z.array(z.number().min(-8).max(14)).length(1089),

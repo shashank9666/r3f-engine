@@ -187,6 +187,7 @@ impl Editor {
                 ui.separator();
                 if manage {
                     self.brush = Brush::Off;
+                    ui.checkbox(&mut self.terrain_components, "Show Component Boundaries");
                     ui.label("Origin   X 0.0   Y 0.0   Z 0.0");
                     ui.horizontal(|ui| {
                         ui.label("Size");

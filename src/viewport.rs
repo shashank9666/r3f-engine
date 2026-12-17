@@ -115,6 +115,7 @@ impl Editor {
             .and_then(|frame| self.doc.scene.camera_at(frame))
             .map(crate::camera::Camera::from);
         let piloting = self.free_camera.is_some() || shot_preview.is_some();
+        let start_eye = self.camera.eye();
         let speed = self.workspace.speed;
         let flying = fly_controls(
             ui,
@@ -150,7 +151,13 @@ impl Editor {
         let aspect = rect.aspect_ratio();
         let view_camera = shot_preview.unwrap_or(self.camera);
         let vp = view_camera.vp(aspect);
-        let post = self.doc.scene.lighting.post;
+        let mut lighting = self.doc.scene.lighting;
+        let (post, cull_distance) = if view_camera.projection == Projection::Perspective {
+            crate::spatial::settings_at(&self.doc.scene.objects, view_camera.eye(), lighting.post)
+        } else {
+            (lighting.post, None)
+        };
+        lighting.post = post;
         let distortion = if self.shading == crate::render::Shading::Lit
             && self.workspace.show_post
             && post.enabled
@@ -321,18 +328,36 @@ impl Editor {
                         .fracture
                         .pick(picked, ui.input(|i| i.modifiers.command));
                 } else {
-                    self.doc.selected = self
+                    let eligible = self
                         .doc
                         .scene
                         .objects
                         .iter()
                         .enumerate()
-                        .filter(|(n, _)| !self.workspace.hidden.contains(n))
-                        .filter_map(|(n, o)| {
-                            o.hit(origin, ray, preview).map(|distance| (n, distance))
+                        .filter(|(i, _)| !self.workspace.hidden.contains(i));
+                    let hit = eligible
+                        .clone()
+                        .filter(|(_, o)| o.volume.is_none())
+                        .filter(|(_, o)| {
+                            crate::spatial::in_range(
+                                view_camera.eye(),
+                                o.model_at(preview),
+                                cull_distance,
+                            )
                         })
-                        .min_by(|a, b| a.1.total_cmp(&b.1))
-                        .map(|(index, _)| index);
+                        .filter_map(|(i, o)| o.hit(origin, ray, preview).map(|t| (i, t)))
+                        .min_by(|a, b| a.1.total_cmp(&b.1));
+                    let hit = hit.or_else(|| {
+                        if game_view {
+                            None
+                        } else {
+                            eligible
+                                .filter(|(_, o)| o.volume.is_some())
+                                .filter_map(|(i, o)| o.hit(origin, ray, None).map(|t| (i, t)))
+                                .min_by(|a, b| a.1.total_cmp(&b.1))
+                        }
+                    });
+                    self.doc.selected = hit.map(|(index, _)| index);
                 }
             }
         }
@@ -378,6 +403,12 @@ impl Editor {
         if self.dragging.is_some() || active.is_some() {
             ui.ctx().set_cursor_icon(CursorIcon::Grab);
         }
+        if self.sim.is_some() && self.camera.projection == Projection::Perspective && !piloting {
+            let proposed = self.camera.eye();
+            self.camera.focus +=
+                crate::volumes::clip_camera(&self.doc.scene.objects, start_eye, proposed)
+                    - proposed;
+        }
         let shards = if fracture_active {
             self.fracture_preview()
         } else {
@@ -387,8 +418,9 @@ impl Editor {
             show_post: self.workspace.show_post,
             camera: shot_preview.unwrap_or(self.camera),
             grid: self.grid && !game_view,
+            terrain_components: self.terrain_components && !game_view && self.landscape_panel,
             shading: self.shading,
-            lighting: self.doc.scene.lighting,
+            lighting,
             landscape: self.landscape_mesh(),
             items: self
                 .doc
@@ -396,27 +428,36 @@ impl Editor {
                 .objects
                 .iter()
                 .enumerate()
-                .filter(|(n, _)| {
-                    !self.workspace.hidden.contains(n)
+                .filter(|(n, o)| {
+                    o.volume.is_none()
+                        && !self.sim.as_ref().is_some_and(|sim| sim.is_destroyed(*n))
+                        && !self.workspace.hidden.contains(n)
                         && !(shards.is_some() && self.doc.selected == Some(*n))
                 })
-                .map(|(i, o)| Item {
-                    model: match &self.sim {
+                .filter_map(|(i, o)| {
+                    let model = match &self.sim {
                         Some(sim) => sim.model(i),
                         None => o.model_at(preview),
-                    },
-                    color: if self
-                        .sim
-                        .as_ref()
-                        .is_some_and(|sim| sim.signal_tick(i).is_some())
-                    {
-                        [62, 255, 135]
-                    } else {
-                        o.color
-                    },
-                    shape: o.shape,
-                    surface: o.material_surface(),
-                    selected: !game_view && self.sim.is_none() && self.doc.selected == Some(i),
+                    };
+                    crate::spatial::in_range(view_camera.eye(), model, cull_distance).then(|| {
+                        Item {
+                            model,
+                            color: if self
+                                .sim
+                                .as_ref()
+                                .is_some_and(|sim| sim.signal_tick(i).is_some())
+                            {
+                                [62, 255, 135]
+                            } else {
+                                o.color
+                            },
+                            shape: o.shape,
+                            surface: o.material_surface(),
+                            selected: !game_view
+                                && self.sim.is_none()
+                                && self.doc.selected == Some(i),
+                        }
+                    })
                 })
                 .collect(),
         };
@@ -461,6 +502,38 @@ impl Editor {
         });
         if game_view {
             return;
+        }
+        for (i, o) in self.doc.scene.objects.iter().enumerate() {
+            if o.volume.is_none() || self.workspace.hidden.contains(&i) {
+                continue;
+            }
+            let model = o.model();
+            let vertices: [Option<Pos2>; 8] = std::array::from_fn(|n| {
+                let v = Vec3::new(
+                    if n & 1 == 0 { -0.5 } else { 0.5 },
+                    if n & 2 == 0 { -0.5 } else { 0.5 },
+                    if n & 4 == 0 { -0.5 } else { 0.5 },
+                );
+                screen(model.transform_point3(v), vp, rect, distortion)
+            });
+            let selected = self.doc.selected == Some(i);
+            let ink = if selected {
+                Color32::from_rgb(249, 198, 110)
+            } else {
+                Color32::from_rgba_unmultiplied(99, 193, 237, 148)
+            };
+            for n in 0..8 {
+                for bit in [1, 2, 4] {
+                    if n & bit == 0 {
+                        if let (Some(a), Some(b)) = (vertices[n], vertices[n | bit]) {
+                            painter.line_segment(
+                                [a, b],
+                                Stroke::new(if selected { 2_f32 } else { 1_f32 }, ink),
+                            );
+                        }
+                    }
+                }
+            }
         }
         if let (Some(point), Some(land)) = (hit, self.doc.scene.landscape.as_ref()) {
             let ring = (0..=64)

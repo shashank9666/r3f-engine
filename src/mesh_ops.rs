@@ -18,7 +18,7 @@ fn valid_source(source: &Object) -> bool {
 }
 
 fn require_box(source: &Object) -> Result<(), &'static str> {
-    if source.shape != Shape::Box {
+    if source.shape != Shape::Box || source.volume.is_some() {
         return Err("This tool works on box primitives.");
     }
     if !valid_source(source) {

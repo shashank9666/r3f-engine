@@ -82,7 +82,7 @@ impl Editor {
                     .scene
                     .objects
                     .get(*i)
-                    .is_some_and(|o| o.blueprint.is_none())
+                    .is_some_and(|o| o.blueprint.is_none() && o.volume.is_none())
             });
             let mut close = false;
             section(ui, "BLUEPRINT CLASS");
@@ -218,7 +218,11 @@ impl Editor {
                             .scene
                             .objects
                             .get(i)
-                            .filter(|o| Some(i) == self.doc.selected && o.blueprint.is_none())
+                            .filter(|o| {
+                                Some(i) == self.doc.selected
+                                    && o.blueprint.is_none()
+                                    && o.volume.is_none()
+                            })
                             .cloned(),
                         _ => None,
                     };
@@ -311,7 +315,10 @@ impl Editor {
             if kind == Some(Kind::Actor) {
                 attach = top
                     .add_enabled(
-                        !playing && selection.is_some(),
+                        !playing
+                            && selection.is_some_and(|i| {
+                                scene.objects.get(i).is_some_and(|o| o.volume.is_none())
+                            }),
                         Button::new("Attach to Selection"),
                     )
                     .clicked();
@@ -341,8 +348,11 @@ impl Editor {
                     ),
                     ("Set Gravity", Op::SetGravity { y: -9.81 }),
                     ("Impulse", Op::Impulse { xyz: [1., 0., 0.] }),
+                    ("Begin Overlap", Op::BeginOverlap),
+                    ("End Overlap", Op::EndOverlap),
                 ] {
-                    let supported = kind == Some(Kind::Actor) || !matches!(op, Op::Impulse { .. });
+                    let supported = (kind == Some(Kind::Actor) || !op.actor_only())
+                        && (!op.event() || !graph.nodes.iter().any(|n| n.op == op));
                     if ui
                         .add_enabled(!playing && supported, Button::new(label))
                         .clicked()
@@ -419,7 +429,7 @@ impl Editor {
                             }
                         });
                         let id = node.id;
-                        let removable = !node.op.event();
+                        let removable = !node.op.protected_event();
                         if ui
                             .add_enabled(!playing, Button::new("Disconnect Exec Pins"))
                             .clicked()
@@ -453,7 +463,7 @@ impl Editor {
         }
         if let Focus::Class(id) = focus {
             if attach {
-                if let Some(i) = selection {
+                if let Some(i) = selection.filter(|&i| scene.objects[i].volume.is_none()) {
                     scene.objects[i].blueprint = Some(id);
                 }
                 ws.status = "Blueprint attached to the selected actor.".into();

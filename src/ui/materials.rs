@@ -31,7 +31,7 @@ impl Editor {
         let Some(index) = self.doc.selected else {
             return;
         };
-        let Some(source) = self.doc.scene.objects.get(index).cloned() else {
+        let Some(source) = self.doc.scene.objects.get(index).filter(|o| o.volume.is_none()).cloned() else {
             return;
         };
         self.workspace.mesh_inspector.open = false;
@@ -223,6 +223,7 @@ fn preview(ui: &mut Ui, draft: &mut Draft, renderer: Arc<crate::render::Renderer
             },
         ],
         grid: false,
+        terrain_components: false,
         shading: Shading::Lit,
         lighting: crate::stage::Lighting {
             sun_strength: 3.,

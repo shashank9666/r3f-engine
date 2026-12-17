@@ -118,6 +118,12 @@ function Body({ object }: { object: SceneObject }) {
   const shard = useMemo(() => sign ? octantMesh([x, y, z], sign) : null, [sign, x, y, z]);
   useEffect(() => () => { shard?.geometry.dispose(); }, [shard]);
   const contact = { friction: object.friction, restitution: object.restitution };
+  if (object.volume) {
+    if (object.volume.kind !== "blocking") return null;
+    return <RigidBody type="fixed" position={object.position} rotation={[rx,ry,rz]} colliders={false}>
+      <CuboidCollider args={[x / 2,y / 2,z / 2]} {...contact} />
+    </RigidBody>;
+  }
   return (
     <RigidBody
       type={object.dynamic ? "dynamic" : "fixed"}
@@ -195,7 +201,7 @@ function Preview() {
           R3F <span>ENGINE</span>
         </div>
         <strong>{scene.name}</strong>
-        {scene.blueprints && <small>Blueprints run in the native editor only.</small>}
+        {(scene.blueprints || scene.objects.some((o) => o.volume && o.volume.kind !== "blocking")) && <small>Blueprints and volume effects run in the native editor only.</small>}
         <nav>
           <input type="file" ref={input} hidden accept=".json" onChange={(event) => {
             const file = event.currentTarget.files?.[0];

@@ -98,6 +98,7 @@ impl Editor {
             .doc
             .selected
             .and_then(|i| self.doc.scene.objects.get(i))
+            .filter(|o| o.volume.is_none())
         {
             self.workspace.mesh_inspector = MeshInspector {
                 camera: local_frame(source),
@@ -313,6 +314,7 @@ impl Editor {
                 let view = View {
                     camera: state.camera,
                     grid: state.grid,
+                    terrain_components: false,
                     shading: state.shading,
                     lighting,
                     show_post: false,
