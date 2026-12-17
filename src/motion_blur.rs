@@ -42,34 +42,42 @@ impl MotionBlur {
         vp: Mat4,
         rect: [i32; 4],
         intensity: f32,
+        has_effects: bool,
     ) -> Option<Resolve> {
-        if intensity <= 0. || camera.projection != Projection::Perspective {
+        let mut transform = Mat4::IDENTITY;
+        let mut shutter = 0.;
+        if intensity > 0. && camera.projection == Projection::Perspective {
+            let now = Instant::now();
+            let old = self.history.replace(History {
+                camera,
+                vp,
+                rect,
+                at: now,
+            });
+            if let Some(old) = old {
+                let dt = now.duration_since(old.at).as_secs_f32();
+                let movement = camera.eye().distance(old.camera.eye());
+                let turn = (camera.yaw - old.camera.yaw)
+                    .abs()
+                    .max((camera.pitch - old.camera.pitch).abs());
+                if old.rect == rect
+                    && camera.fov_deg == old.camera.fov_deg
+                    && dt <= 0.15
+                    && movement <= 0.8
+                    && turn <= 0.22
+                    && !vp.abs_diff_eq(old.vp, 0.00001)
+                {
+                    let t = reprojection(old.vp, vp);
+                    if t.is_finite() {
+                        transform = t;
+                        shutter = intensity * ((1. / 48.) / dt.max(1. / 240.)).clamp(0., 2.);
+                    }
+                }
+            }
+        } else {
             self.history = None;
-            return None;
         }
-        let now = Instant::now();
-        let old = self.history.replace(History {
-            camera,
-            vp,
-            rect,
-            at: now,
-        })?;
-        let dt = now.duration_since(old.at).as_secs_f32();
-        let movement = camera.eye().distance(old.camera.eye());
-        let turn = (camera.yaw - old.camera.yaw)
-            .abs()
-            .max((camera.pitch - old.camera.pitch).abs());
-        if old.rect != rect
-            || camera.fov_deg != old.camera.fov_deg
-            || dt > 0.15
-            || movement > 0.8
-            || turn > 0.22
-            || vp.abs_diff_eq(old.vp, 0.00001)
-        {
-            return None;
-        }
-        let transform = reprojection(old.vp, vp);
-        if !transform.is_finite() {
+        if !has_effects && shutter == 0. {
             return None;
         }
         let size = [rect[2], rect[3]];
@@ -84,8 +92,7 @@ impl MotionBlur {
         Some(Resolve {
             target: self.target.as_ref()?.fbo,
             transform,
-            // Half-open 24fps shutter; normalize measured viewport velocity.
-            shutter: intensity * ((1. / 48.) / dt.max(1. / 240.)).clamp(0., 2.),
+            shutter,
         })
     }
 
@@ -94,7 +101,6 @@ impl MotionBlur {
             return;
         };
         let loc = |n| gl.get_uniform_location(program, n);
-        gl.use_program(Some(program));
         gl.uniform_1_i32(loc("image").as_ref(), 0);
         gl.uniform_1_i32(loc("depth_image").as_ref(), 1);
         gl.uniform_2_f32(
@@ -154,9 +160,9 @@ impl Target {
         for (t, internal, format, kind, attachment) in [
             (
                 color,
-                glow::RGBA8,
+                glow::RGBA16F,
                 glow::RGBA,
-                glow::UNSIGNED_BYTE,
+                glow::HALF_FLOAT,
                 glow::COLOR_ATTACHMENT0,
             ),
             (
@@ -179,9 +185,14 @@ impl Target {
                 kind,
                 glow::PixelUnpackData::Slice(None),
             );
+            let filtering = if attachment == glow::COLOR_ATTACHMENT0 {
+                glow::LINEAR
+            } else {
+                glow::NEAREST
+            };
             for (p, v) in [
-                (glow::TEXTURE_MIN_FILTER, glow::NEAREST),
-                (glow::TEXTURE_MAG_FILTER, glow::NEAREST),
+                (glow::TEXTURE_MIN_FILTER, filtering),
+                (glow::TEXTURE_MAG_FILTER, filtering),
                 (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
                 (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
             ] {

@@ -2,10 +2,9 @@ import { Suspense, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Canvas, useThree } from "@react-three/fiber";
 import { Physics, RigidBody, BallCollider, CuboidCollider } from "@react-three/rapier";
-import { EffectComposer, ToneMapping, Vignette } from "@react-three/postprocessing";
 import { Color, MathUtils, PerspectiveCamera, Vector3 } from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import { ToneMappingMode } from "postprocessing";
+import { ScenePostEffects } from "./PostEffects";
 import example from "../../scenes/drop-yard.json";
 import { schema, type SceneObject, type Scene } from "./scene";
 import "./style.css";
@@ -49,7 +48,7 @@ function StageLight({ settings }: { settings: Scene["lighting"] }) {
     ? Math.asin(baseSun.y) : MathUtils.degToRad(settings.sun_elevation);
   const sun = new Vector3(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el)).multiplyScalar(16);
   // Match the native Y-up sun direction; the browser's material/sky model remains independent.
-  const background = new Color("#576f86").multiplyScalar(brightness * 2 ** ev);
+  const background = new Color("#576f86").multiplyScalar(brightness);
   useEffect(() => { gl.toneMappingExposure = 2 ** ev; }, [gl, ev]);
   return <>
     <color attach="background" args={[background]} />
@@ -164,13 +163,7 @@ function Preview() {
               {scene.objects.map((o, index) => <Body object={o} key={index} />)}
             </Physics>
           </Suspense>
-          <EffectComposer multisampling={2}>
-            <Vignette offset={0.28} darkness={0.52} />
-            {scene.lighting && <ToneMapping mode={
-              scene.lighting.tone_mapping === "aces" ? ToneMappingMode.ACES_FILMIC
-                : scene.lighting.tone_mapping === "neutral" ? ToneMappingMode.NEUTRAL : ToneMappingMode.LINEAR
-            } />}
-          </EffectComposer>
+          <ScenePostEffects lighting={scene.lighting} />
         </Canvas>
       </section>
       <footer>

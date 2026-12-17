@@ -49,11 +49,11 @@ Use **Perspective** on the viewport toolbar to choose Top, Bottom, Front, Back, 
 
 **Game View** hides the editor grid, axes, handles, brush previews, and selection highlighting without changing scene lighting. **Window → Show Viewport Toolbar** or **Ctrl+Shift+T** toggles the toolbar. The [detailed UE5 menu inventory](docs/ue5-menu-inventory.md) records the reference shown in the video, including work that remains open.
 
-## Native post processing
+## Post processing
 
-Open **World Settings → Post Processing** in the right dock. Set saturation, contrast, and vignette intensity, radius, and softness. These settings save with the scene and are neutral by default. The viewport eye menu's **Post Processing Preview** checkbox compares the grade on/off without changing the scene; tone mapping and exposure stay active. These controls affect native Lit rendering only. The optional browser preview accepts the settings but uses its own effects.
+Open **Window → Post Processing** or select the right-dock **Post Processing** tab. Lighting & Glow contains HDR highlight bloom and depth-based contact AO. Camera & Focus contains manual focus distance/range, depth of field and camera motion blur. Color Grade and Lens & Finishing contain saturation, contrast, vignette, film grain, chromatic aberration, sharpen, signed radial distortion, and FXAA. Click **Exposure / Tone Mapping** to open those controls. Saved values are neutral by default. The viewport Preview toggle is a temporary A/B switch and does not change saved settings or exposure.
 
-See the [UE5 recording checklist](docs/ue5-recording-checklist.md) for what the recording shows and what remains to port.
+The desktop uses native OpenGL. The optional browser scene viewer uses actual React Three Postprocessing components for its equivalent effects where available; it does not implement native camera motion blur. See [post-processing reference and limitations](docs/post-processing.md) and the [UE5 recording checklist](docs/ue5-recording-checklist.md).
 
 ## Animation meets physics
 

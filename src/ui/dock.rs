@@ -64,6 +64,30 @@ fn prop(ui: &mut Ui, title: &str, content: impl FnOnce(&mut Ui)) {
     row.spacing_mut().item_spacing.x = 2.;
     content(&mut row);
 }
+fn post_number(
+    ui: &mut Ui,
+    title: &str,
+    value: &mut f32,
+    default: f32,
+    range: std::ops::RangeInclusive<f32>,
+    suffix: &str,
+) {
+    ui.push_id(title, |ui| {
+        prop(ui, title, |ui| {
+            ui.add(
+                DragValue::new(value)
+                    .range(range)
+                    .speed(if suffix.is_empty() { 0.01 } else { 0.2 })
+                    .fixed_decimals(2)
+                    .suffix(suffix),
+            );
+            if icon_button(ui, Icon::Reset, "Reset to default", MUTED) {
+                *value = default;
+            }
+        });
+    });
+}
+
 fn vector(
     ui: &mut Ui,
     title: &str,
@@ -640,6 +664,191 @@ impl Editor {
         );
     }
 
+    fn post_processing(&mut self, ui: &mut Ui, edit: bool) {
+        use crate::stage::PostProcess;
+        ScrollArea::vertical()
+            .id_salt("post_processing_dock")
+            .show(ui, |ui| {
+                ui.add_space(5.);
+                ui.horizontal(|ui| {
+                    ui.add_space(9.);
+                    ui.label(RichText::new("Post Processing").strong());
+                    if ui.small_button("Exposure / Tone Mapping").clicked() {
+                        self.workspace.post_tab = false;
+                        self.workspace.world = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(9.);
+                    ui.checkbox(&mut self.workspace.show_post, "Preview in viewport")
+                        .on_hover_text("Viewport-only bypass. Does not change the saved grade.");
+                });
+                if !self.workspace.show_post {
+                    ui.weak("Preview is bypassed; changes are still saved to the level.");
+                } else if !matches!(self.shading, crate::render::Shading::Lit) {
+                    ui.weak("Switch to Lit to preview these effects.");
+                }
+                let post = &mut self.doc.scene.lighting.post;
+                let base = PostProcess::default();
+                ui.add_enabled_ui(edit, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add_space(9.);
+                        ui.checkbox(&mut post.enabled, "Enable for this level");
+                        if ui.small_button("Reset all").clicked() {
+                            *post = base.clone();
+                        }
+                    });
+                    ui.add_space(5.);
+                    ui.add_enabled_ui(post.enabled, |ui| {
+                        if header(ui, "Lighting & Glow", "") {
+                            post_number(
+                                ui,
+                                "Bloom Intensity",
+                                &mut post.bloom_intensity,
+                                base.bloom_intensity,
+                                0. ..=2.,
+                                "",
+                            );
+                            post_number(
+                                ui,
+                                "Bloom Threshold",
+                                &mut post.bloom_threshold,
+                                base.bloom_threshold,
+                                0. ..=4.,
+                                "",
+                            );
+                            post_number(
+                                ui,
+                                "Ambient Occlusion",
+                                &mut post.ambient_occlusion,
+                                base.ambient_occlusion,
+                                0. ..=1.,
+                                "",
+                            );
+                        }
+                        if header(ui, "Camera & Focus", "") {
+                            post_number(
+                                ui,
+                                "Depth of Field",
+                                &mut post.dof_strength,
+                                base.dof_strength,
+                                0. ..=1.,
+                                "",
+                            );
+                            post_number(
+                                ui,
+                                "Focus Distance",
+                                &mut post.focus_distance,
+                                base.focus_distance,
+                                0.1..=500.,
+                                " m",
+                            );
+                            post_number(
+                                ui,
+                                "Focus Range",
+                                &mut post.focus_range,
+                                base.focus_range,
+                                0.1..=60.,
+                                " m",
+                            );
+                            post_number(
+                                ui,
+                                "Camera Motion Blur",
+                                &mut post.motion_blur,
+                                base.motion_blur,
+                                0. ..=1.,
+                                "",
+                            );
+                        }
+                        if header(ui, "Color Grade", "") {
+                            post_number(
+                                ui,
+                                "Saturation",
+                                &mut post.saturation,
+                                base.saturation,
+                                0. ..=2.,
+                                "",
+                            );
+                            post_number(
+                                ui,
+                                "Contrast",
+                                &mut post.contrast,
+                                base.contrast,
+                                0. ..=2.,
+                                "",
+                            );
+                        }
+                        if header(ui, "Lens & Finishing", "") {
+                            post_number(
+                                ui,
+                                "Vignette Intensity",
+                                &mut post.vignette_intensity,
+                                base.vignette_intensity,
+                                0. ..=1.,
+                                "",
+                            );
+                            post_number(
+                                ui,
+                                "Vignette Radius",
+                                &mut post.vignette_radius,
+                                base.vignette_radius,
+                                0. ..=1.,
+                                "",
+                            );
+                            post_number(
+                                ui,
+                                "Vignette Softness",
+                                &mut post.vignette_softness,
+                                base.vignette_softness,
+                                0.01..=1.,
+                                "",
+                            );
+                            post_number(
+                                ui,
+                                "Film Grain",
+                                &mut post.film_grain,
+                                base.film_grain,
+                                0. ..=1.,
+                                "",
+                            );
+                            post_number(
+                                ui,
+                                "Chromatic Aberration",
+                                &mut post.chromatic_aberration,
+                                base.chromatic_aberration,
+                                0. ..=1.,
+                                "",
+                            );
+                            post_number(
+                                ui,
+                                "Lens Distortion",
+                                &mut post.lens_distortion,
+                                base.lens_distortion,
+                                -1. ..=1.,
+                                "",
+                            );
+                            post_number(
+                                ui,
+                                "Sharpen",
+                                &mut post.sharpen,
+                                base.sharpen,
+                                0. ..=1.,
+                                "",
+                            );
+                            prop(ui, "FXAA", |ui| {
+                                ui.checkbox(&mut post.fxaa, "Screen-space edge AA");
+                                if icon_button(ui, Icon::Reset, "Reset FXAA", MUTED) {
+                                    post.fxaa = base.fxaa;
+                                }
+                            });
+                        }
+                    });
+                    ui.add_space(5.);
+                    ui.weak("Motion blur uses camera motion in perspective Lit view.");
+                });
+            });
+    }
+
     fn details(&mut self, ui: &mut Ui, q: &mut Option<Action>) {
         ui.spacing_mut().item_spacing.y = 0.;
         ui.painter()
@@ -647,28 +856,49 @@ impl Editor {
         let r = strip(ui, 23., TITLE);
         let mut tabs = local(ui, r);
         tabs.spacing_mut().interact_size.y = 22.;
+        let width = tabs.available_width();
+        let world_width = (width * 0.34).clamp(95., 130.);
+        let post_width = (width * 0.38).clamp(111., 135.);
+        let details_width = (width - world_width - post_width - 24.).clamp(60., 98.);
         if tab(
             &mut tabs,
             Icon::Details,
             "Details",
-            112.,
-            !self.workspace.world,
+            details_width,
+            !self.workspace.world && !self.workspace.post_tab,
         ) {
             self.workspace.world = false;
-        }
-        if !self.workspace.world && icon_button(&mut tabs, Icon::Close, "Close Details", MUTED) {
-            self.workspace.show_details = false;
+            self.workspace.post_tab = false;
         }
         if tab(
             &mut tabs,
             Icon::World,
             "World Settings",
-            139.,
-            self.workspace.world,
+            world_width,
+            self.workspace.world && !self.workspace.post_tab,
         ) {
             self.workspace.world = true;
+            self.workspace.post_tab = false;
+        }
+        if tab(
+            &mut tabs,
+            Icon::Camera,
+            "Post Processing",
+            post_width,
+            self.workspace.post_tab,
+        ) {
+            self.workspace.post_tab = true;
+            self.workspace.world = false;
+        }
+        if icon_button(&mut tabs, Icon::Close, "Close right-dock settings", MUTED) {
+            self.workspace.show_details = false;
         }
         let edit = self.sim.is_none();
+        if self.workspace.post_tab {
+            self.post_processing(ui, edit);
+            return;
+        }
+
         if self.workspace.world {
             if !header(ui, "World", "") {
                 return;
@@ -759,36 +989,6 @@ impl Editor {
                     if ui.button("Reset lighting").clicked() {
                         *light = Lighting::default();
                     }
-                });
-            }
-            if header(ui, "Post Processing", "") {
-                ui.add_enabled_ui(edit, |ui| {
-                    let post = &mut self.doc.scene.lighting.post;
-                    ui.checkbox(&mut post.enabled, "Enable post processing");
-                    ui.add_enabled_ui(post.enabled, |ui| {
-                        for (name, value, range) in [
-                            ("Saturation", &mut post.saturation, 0. ..=2.),
-                            ("Contrast", &mut post.contrast, 0. ..=2.),
-                            ("Vignette Intensity", &mut post.vignette_intensity, 0. ..=1.),
-                            ("Vignette Radius", &mut post.vignette_radius, 0. ..=1.),
-                            ("Vignette Softness", &mut post.vignette_softness, 0.01..=1.),
-                            ("Camera Motion Blur", &mut post.motion_blur, 0. ..=1.),
-                        ] {
-                            prop(ui, name, |ui| {
-                                ui.add(
-                                    DragValue::new(value)
-                                        .range(range)
-                                        .speed(0.01)
-                                        .fixed_decimals(2),
-                                );
-                            });
-                        }
-                    });
-                    if ui.button("Reset post processing").clicked() {
-                        *post = crate::stage::PostProcess::default();
-                    }
-                    ui.weak("Motion blur: perspective Lit viewport, camera motion only. Zero turns it off.");
-                    ui.weak("Lit view only. Tone mapping and exposure are in Color & Environment.");
                 });
             }
             return;

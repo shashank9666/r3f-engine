@@ -206,9 +206,11 @@ impl Renderer {
             blur_program: compile(
                 gl,
                 include_str!("sky.vert"),
-                include_str!("motion_blur.glsl"),
+                &include_str!("motion_blur.glsl")
+                    .replace("// DISPLAY_COLOR", display)
+                    .replace("// POST_DEPTH", include_str!("post_depth.glsl")),
             )
-            .map_err(|e| eprintln!("Camera motion blur disabled: {e}"))
+            .map_err(|e| eprintln!("Native post-processing compositor disabled: {e}"))
             .ok(),
             map,
             fbo,
@@ -337,13 +339,20 @@ impl Renderer {
             } else {
                 0.
             };
-        let blur = motion.prepare(gl, view.camera, vp, rect, intensity);
+        let post = view.lighting.post;
+        let perspective = view.camera.projection == crate::camera::Projection::Perspective;
+        let advanced = lit
+            && view.show_post
+            && self.blur_program.is_some()
+            && post.needs_framebuffer(perspective);
+        let blur = motion.prepare(gl, view.camera, vp, rect, intensity, advanced);
         let [draw_x, draw_y] = if blur.is_some() { [0, 0] } else { [x, y] };
-        let display_uniforms = |program| {
+        let display_uniforms = |program, raw: bool, origin_x: i32, origin_y: i32| {
             let loc = |name| gl.get_uniform_location(program, name);
             gl.uniform_1_f32(loc("exposure").as_ref(), gain);
             gl.uniform_1_f32(loc("sky_brightness").as_ref(), sky_brightness);
             gl.uniform_1_i32(loc("tone_mapping").as_ref(), tone_mapping);
+            gl.uniform_1_i32(loc("linear_output").as_ref(), raw as i32);
             gl.uniform_1_f32(
                 loc("sun_strength").as_ref(),
                 if lit { view.lighting.sun_strength } else { 1. },
@@ -364,8 +373,8 @@ impl Renderer {
             );
             gl.uniform_4_f32(
                 loc("post_frame").as_ref(),
-                draw_x as f32,
-                draw_y as f32,
+                origin_x as f32,
+                origin_y as f32,
                 w as f32,
                 h as f32,
             );
@@ -406,7 +415,7 @@ impl Renderer {
         gl.clear(glow::DEPTH_BUFFER_BIT);
         gl.disable(glow::DEPTH_TEST);
         gl.use_program(Some(self.sky));
-        display_uniforms(self.sky);
+        display_uniforms(self.sky, blur.is_some(), draw_x, draw_y);
         let eye = view.camera.eye().to_array();
         gl.uniform_3_f32_slice(gl.get_uniform_location(self.sky, "eye").as_ref(), &eye);
         gl.uniform_matrix_4_f32_slice(
@@ -431,7 +440,7 @@ impl Renderer {
         gl.uniform_1_i32(loc("shading").as_ref(), view.shading as i32);
         gl.uniform_1_i32(loc("shadow_map").as_ref(), 0);
         gl.uniform_1_i32(loc("casts_sun").as_ref(), casting as i32);
-        display_uniforms(self.program);
+        display_uniforms(self.program, blur.is_some(), draw_x, draw_y);
         gl.uniform_3_f32_slice(loc("eye").as_ref(), &eye);
         gl.uniform_3_f32_slice(loc("sun").as_ref(), &light.to_array());
         gl.uniform_matrix_4_f32_slice(loc("light_vp").as_ref(), false, &light_vp.to_cols_array());
@@ -449,6 +458,36 @@ impl Renderer {
             gl.bind_framebuffer(glow::FRAMEBUFFER, target);
             gl.viewport(x, y, w, h);
             gl.scissor(x, y, w, h);
+            gl.use_program(Some(program));
+            display_uniforms(program, false, x, y);
+            let uniform = |name| gl.get_uniform_location(program, name);
+            gl.uniform_2_f32(
+                uniform("bloom").as_ref(),
+                post.bloom_intensity,
+                post.bloom_threshold,
+            );
+            gl.uniform_3_f32(
+                uniform("dof").as_ref(),
+                if perspective { post.dof_strength } else { 0. },
+                post.focus_distance,
+                post.focus_range,
+            );
+            gl.uniform_1_f32(
+                uniform("ambient_occlusion").as_ref(),
+                if perspective {
+                    post.ambient_occlusion
+                } else {
+                    0.
+                },
+            );
+            gl.uniform_4_f32(
+                uniform("lens").as_ref(),
+                post.film_grain,
+                post.chromatic_aberration,
+                post.sharpen,
+                post.lens_distortion,
+            );
+            gl.uniform_1_i32(uniform("use_fxaa").as_ref(), post.fxaa as i32);
             motion.resolve(gl, program, plan);
         }
         gl.bind_vertex_array(None);

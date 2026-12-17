@@ -1,11 +1,13 @@
 uniform float exposure;
 uniform int tone_mapping;
 uniform int apply_post;
+uniform int linear_output;
 uniform vec4 post_frame;
 uniform vec3 post_vignette;
 uniform vec2 post_grade;
 
 vec3 display_color(vec3 linear) {
+    if (linear_output == 1) return max(linear, vec3(0.0));
     vec3 x = max(vec3(0.0), linear * exposure);
     if (tone_mapping == 1) {
         // Real-time ACES-inspired fit, not an ACES color-management pipeline.

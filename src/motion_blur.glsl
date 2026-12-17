@@ -1,31 +1,37 @@
 #version 330 core
-in vec2 uv; // sky.vert supplies NDC, not sampled UV
+in vec2 uv; // fullscreen triangle NDC
 out vec4 color;
 uniform sampler2D image;
 uniform sampler2D depth_image;
 uniform mat4 current_to_previous;
 uniform vec2 size;
 uniform float shutter;
+uniform vec2 bloom; // Intensity, exposed-linear threshold
+uniform vec3 dof; // Strength, focus distance, in-focus transition width
+uniform float ambient_occlusion;
+uniform vec4 lens; // Grain, color fringe, sharpen, signed distortion
+uniform int use_fxaa;
+// DISPLAY_COLOR
 
 float linear_depth(float d) {
-    // Same clip planes as perspective Camera::vp.
     return 0.03 / max(1.0 - d * (1.0 - 0.03 / 3000.0), 0.00001);
 }
+// POST_DEPTH
 
-void main() {
-    vec2 p = uv * 0.5 + 0.5;
-    color = texture(image, p);
+const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
+vec3 source(vec2 p) { return texture(image, p).rgb; }
+float perceptual_luma(vec3 c) { return sqrt(clamp(dot(c, LUMA) * exposure, 0.0, 1.0)); }
+
+vec3 blur_motion(vec2 p, vec3 center) {
     float depth = texture(depth_image, p).r;
-    if (depth >= 0.999999) return; // No reliable sky velocity in this camera-only pass.
-    vec4 previous = current_to_previous * vec4(uv, depth * 2.0 - 1.0, 1.0);
-    if (previous.w <= 0.00001) return;
+    if (depth >= 0.999999) return center;
+    vec4 previous = current_to_previous * vec4(p * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+    if (previous.w <= 0.00001) return center;
     vec2 motion = ((previous.xy / previous.w) * 0.5 + 0.5 - p) * shutter;
     float pixels = length(motion * size);
-    if (pixels < 0.5) return;
+    if (pixels < 0.5) return center;
     motion *= min(1.0, 16.0 / pixels);
-    // The existing scene shaders emit display-encoded values. Decode for the
-    // weighted average and re-encode once; this is not a new HDR stage.
-    vec3 sum = pow(max(color.rgb, vec3(0.0)), vec3(2.2)) * 2.0;
+    vec3 sum = center * 2.0;
     float weight = 2.0;
     float z = linear_depth(depth);
     for (int i = 1; i <= 6; ++i) {
@@ -33,8 +39,83 @@ void main() {
         if (any(lessThan(q, vec2(0.0))) || any(greaterThan(q, vec2(1.0)))) continue;
         float d = texture(depth_image, q).r;
         if (d >= 0.999999 || abs(linear_depth(d) - z) > max(0.20, z * 0.08)) continue;
-        sum += pow(max(texture(image, q).rgb, vec3(0.0)), vec3(2.2));
+        sum += source(q);
         weight += 1.0;
     }
-    color.rgb = pow(sum / weight, vec3(1.0 / 2.2));
+    return sum / weight;
+}
+
+vec3 highlight(vec3 c) {
+    float energy = max(c.r,max(c.g,c.b));
+    float value = energy * exposure;
+    float knee = max(0.05,bloom.y*0.35);
+    float soft = clamp(value-bloom.y+knee,0.0,2.0*knee);
+    float contribution = max(value-bloom.y,soft*soft/(4.0*knee));
+    return c * clamp(contribution / max(value,0.0001),0.0,1.0);
+}
+
+vec3 hdr_bloom(vec2 p) {
+    // Two screen-space radii over the original linear HDR target.
+    vec3 result = highlight(source(p)) * 0.06;
+    vec2 step_size = vec2(max(5.0,size.y/115.0)) / size;
+    for (int i=0; i<8; ++i) {
+        float a = float(i) * 0.785398;
+        vec2 d = vec2(cos(a),sin(a)) * step_size;
+        result += highlight(source(p + d)) * 0.075;
+        result += highlight(source(p + d*2.55)) * 0.0425;
+    }
+    return result * bloom.x;
+}
+
+vec3 fxaa(vec2 p, vec3 center) {
+    vec2 px = 1.0 / size;
+    float nw = perceptual_luma(source(p + px*vec2(-1.0,1.0)));
+    float ne = perceptual_luma(source(p + px*vec2(1.0,1.0)));
+    float sw = perceptual_luma(source(p + px*vec2(-1.0,-1.0)));
+    float se = perceptual_luma(source(p + px*vec2(1.0,-1.0)));
+    float m = perceptual_luma(center);
+    float lo = min(m,min(min(nw,ne),min(sw,se)));
+    float hi = max(m,max(max(nw,ne),max(sw,se)));
+    if (hi-lo < max(0.04,0.13*hi)) return center;
+    vec2 dir = vec2(-(nw+ne-sw-se), nw+sw-ne-se);
+    float reduce = max((nw+ne+sw+se) * 0.03125, 0.0078125);
+    dir = clamp(dir/(min(abs(dir.x),abs(dir.y))+reduce),vec2(-7.0),vec2(7.0))*px;
+    vec3 a = (source(p-dir/6.0)+source(p+dir/6.0))*0.5;
+    vec3 b = a*0.5+(source(p-dir*0.5)+source(p+dir*0.5))*0.25;
+    float lum = perceptual_luma(b);
+    return lum < lo || lum > hi ? a : b;
+}
+
+void main() {
+    vec2 p = uv*0.5+0.5;
+    if (lens.w != 0.0) {
+        vec2 q = p*2.0-1.0;
+        float k = 0.09*lens.w;
+        float crop = 1.0 + 2.0*max(k,0.0);
+        p = 0.5 + 0.5*q*(1.0+k*dot(q,q))/crop;
+    }
+    p = clamp(p,vec2(0.0),vec2(1.0));
+    vec3 rgb = source(p);
+    if (use_fxaa != 0) rgb = fxaa(p,rgb);
+    if (shutter > 0.0) rgb = blur_motion(p,rgb);
+    if (dof.x > 0.0) rgb = post_dof(p,rgb,dof.x,dof.y,dof.z);
+    if (ambient_occlusion > 0.0) rgb *= post_ao(p,ambient_occlusion);
+    if (bloom.x > 0.0) rgb += hdr_bloom(p);
+    if (lens.z > 0.0) {
+        vec2 px = 1.0 / size;
+        vec3 average = (source(p+vec2(px.x,0))+source(p-vec2(px.x,0))
+                       +source(p+vec2(0,px.y))+source(p-vec2(0,px.y)))*0.25;
+        rgb += clamp(source(p)-average,vec3(-0.24),vec3(0.24))*lens.z*0.85;
+    }
+    if (lens.y > 0.0) {
+        vec2 offset = (p-0.5)*length(p-0.5)*lens.y*0.035;
+        vec3 orig = source(p);
+        rgb += vec3(source(p+offset).r-orig.r,0.0,source(p-offset).b-orig.b);
+    }
+    vec3 output_color = display_color(rgb);
+    if (lens.x > 0.0) {
+        float noise = fract(sin(dot(floor(gl_FragCoord.xy),vec2(12.9898,78.233))) * 43758.5453)-0.5;
+        output_color += vec3(noise*(0.25+0.75*(1.0-dot(output_color,LUMA)))*lens.x*0.12);
+    }
+    color=vec4(clamp(output_color,0.0,1.0),1.0);
 }

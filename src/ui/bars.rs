@@ -151,6 +151,21 @@ impl Editor {
                 {
                     self.workspace.show_dock = true;
                 }
+                if ui
+                    .selectable_label(
+                        self.workspace.show_dock
+                            && self.workspace.show_details
+                            && self.workspace.post_tab,
+                        "Post Processing",
+                    )
+                    .clicked()
+                {
+                    self.workspace.show_dock = true;
+                    self.workspace.show_details = true;
+                    self.workspace.world = false;
+                    self.workspace.post_tab = true;
+                    ui.close_menu();
+                }
                 for (t, name) in [
                     (Tray::Content, "Content Drawer"),
                     (Tray::Log, "Output Log"),
@@ -517,6 +532,7 @@ impl Editor {
         popup(ui, settings, |ui| {
             if ui.button("World Settings").clicked() {
                 self.workspace.world = true;
+                self.workspace.post_tab = false;
                 self.workspace.show_details = true;
                 self.workspace.show_dock = true;
                 ui.memory_mut(|m| m.close_popup());

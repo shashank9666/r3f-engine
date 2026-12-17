@@ -35,6 +35,17 @@ pub struct PostProcess {
     pub vignette_radius: f32,
     pub vignette_softness: f32,
     pub motion_blur: f32,
+    pub bloom_intensity: f32,
+    pub bloom_threshold: f32,
+    pub dof_strength: f32,
+    pub focus_distance: f32,
+    pub focus_range: f32,
+    pub ambient_occlusion: f32,
+    pub film_grain: f32,
+    pub chromatic_aberration: f32,
+    pub sharpen: f32,
+    pub lens_distortion: f32,
+    pub fxaa: bool,
 }
 
 impl Default for PostProcess {
@@ -47,6 +58,17 @@ impl Default for PostProcess {
             vignette_radius: 0.55,
             vignette_softness: 0.45,
             motion_blur: 0.,
+            bloom_intensity: 0.,
+            bloom_threshold: 1.,
+            dof_strength: 0.,
+            focus_distance: 20.,
+            focus_range: 4.,
+            ambient_occlusion: 0.,
+            film_grain: 0.,
+            chromatic_aberration: 0.,
+            sharpen: 0.,
+            lens_distortion: 0.,
+            fxaa: false,
         }
     }
 }
@@ -63,6 +85,28 @@ impl PostProcess {
             && (0. ..=1.).contains(&self.vignette_radius)
             && (0.01..=1.).contains(&self.vignette_softness)
             && (0. ..=1.).contains(&self.motion_blur)
+            && (0. ..=2.).contains(&self.bloom_intensity)
+            && (0. ..=4.).contains(&self.bloom_threshold)
+            && (0. ..=1.).contains(&self.dof_strength)
+            && (0.1..=500.).contains(&self.focus_distance)
+            && (0.1..=60.).contains(&self.focus_range)
+            && (0. ..=1.).contains(&self.ambient_occlusion)
+            && (0. ..=1.).contains(&self.film_grain)
+            && (0. ..=1.).contains(&self.chromatic_aberration)
+            && (0. ..=1.).contains(&self.sharpen)
+            && (-1. ..=1.).contains(&self.lens_distortion)
+    }
+
+    /// Skip offscreen allocation for a neutral grade or focus parameters alone.
+    pub fn needs_framebuffer(self, perspective: bool) -> bool {
+        self.enabled
+            && (self.bloom_intensity > 0.
+                || (perspective && (self.dof_strength > 0. || self.ambient_occlusion > 0.))
+                || self.film_grain > 0.
+                || self.chromatic_aberration > 0.
+                || self.sharpen > 0.
+                || self.lens_distortion != 0.
+                || self.fxaa)
     }
 
     pub fn active(self) -> bool {
@@ -402,6 +446,27 @@ mod post_process_tests {
             .unwrap()
             .get("post")
             .is_none());
+    }
+
+    #[test]
+    fn advanced_controls_are_neutral_by_default_and_validate_saved_ranges() {
+        let mut post = PostProcess::default();
+        assert!(!post.needs_framebuffer(true));
+        post.focus_distance = 6.;
+        assert!(!post.needs_framebuffer(true));
+        post.dof_strength = 0.5;
+        assert!(post.needs_framebuffer(true));
+        assert!(!post.needs_framebuffer(false));
+        post.bloom_intensity = 0.8;
+        assert!(post.needs_framebuffer(false));
+        post.enabled = false;
+        assert!(!post.needs_framebuffer(true));
+        assert_eq!(
+            serde_json::from_str::<PostProcess>(&serde_json::to_string(&post).unwrap()).unwrap(),
+            post
+        );
+        post.lens_distortion = f32::INFINITY;
+        assert!(!post.valid());
     }
 
     #[test]

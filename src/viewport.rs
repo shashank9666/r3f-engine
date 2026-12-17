@@ -24,12 +24,34 @@ impl AxisDrag {
     }
 }
 
-fn screen(point: Vec3, vp: glam::Mat4, rect: Rect) -> Option<Pos2> {
+fn lens_source(ndc: glam::Vec2, amount: f32) -> glam::Vec2 {
+    let k = 0.09 * amount;
+    ndc * ((1. + k * ndc.length_squared()) / (1. + 2. * k.max(0.)))
+}
+
+// Invert the compositor's monotonic radial mapping for guide/gizmo projection.
+fn lens_output(ndc: glam::Vec2, amount: f32) -> glam::Vec2 {
+    let k = 0.09 * amount;
+    if k == 0. || ndc.length_squared() < 1e-10 {
+        return ndc;
+    }
+    let r_src = ndc.length();
+    let target = r_src * (1. + 2. * k.max(0.));
+    let mut r = target.min(1.6);
+    for _ in 0..7 {
+        r -= (r * (1. + k * r * r) - target) / (1. + 3. * k * r * r).max(0.16);
+        r = r.clamp(0., 1.6);
+    }
+    ndc * (r / r_src)
+}
+
+fn screen(point: Vec3, vp: glam::Mat4, rect: Rect, distortion: f32) -> Option<Pos2> {
     let pos = vp * point.extend(1.);
     if pos.w <= 0. {
         return None;
     }
-    Some(rect.center() + vec2(pos.x * rect.width(), -pos.y * rect.height()) * (0.5 / pos.w))
+    let ndc = lens_output(glam::vec2(pos.x, pos.y) / pos.w, distortion);
+    Some(rect.center() + vec2(ndc.x * rect.width(), -ndc.y * rect.height()) * 0.5)
 }
 
 fn fly_controls(ui: &Ui, res: &Response, camera: &mut Camera, speed: f32, allowed: bool) -> bool {
@@ -127,6 +149,15 @@ impl Editor {
         let aspect = rect.aspect_ratio();
         let view_camera = shot_preview.unwrap_or(self.camera);
         let vp = view_camera.vp(aspect);
+        let post = self.doc.scene.lighting.post;
+        let distortion = if self.shading == crate::render::Shading::Lit
+            && self.workspace.show_post
+            && post.enabled
+        {
+            post.lens_distortion
+        } else {
+            0.
+        };
         let pointer = res.interact_pointer_pos().or_else(|| res.hover_pos());
         let brushing = !game_view
             && self.brush != Brush::Off
@@ -140,9 +171,10 @@ impl Editor {
                 .filter(|point| rect.contains(*point))
                 .and_then(|point| {
                     let delta = (point - rect.center()) / rect.size();
-                    let (origin, ray) = self
-                        .camera
-                        .ray(glam::vec2(delta.x * 2., -2. * delta.y), aspect);
+                    let (origin, ray) = self.camera.ray(
+                        lens_source(glam::vec2(delta.x * 2., -2. * delta.y), distortion),
+                        aspect,
+                    );
                     self.doc.scene.landscape.as_ref()?.ray_hit(origin, ray)
                 })
         } else {
@@ -179,7 +211,7 @@ impl Editor {
         }) {
             let object = &self.doc.scene.objects[index];
             let center = Vec3::from(object.position);
-            if let Some(start) = screen(center, vp, rect) {
+            if let Some(start) = screen(center, vp, rect, distortion) {
                 let axes = [Vec3::X, Vec3::Y, Vec3::Z];
                 for (axis, direction) in axes.into_iter().enumerate() {
                     let local_axis = if tool == Tool::Scale {
@@ -187,7 +219,7 @@ impl Editor {
                     } else {
                         direction
                     };
-                    let Some(end) = screen(center + local_axis, vp, rect) else {
+                    let Some(end) = screen(center + local_axis, vp, rect, distortion) else {
                         continue;
                     };
                     let vel = end - start;
@@ -213,6 +245,7 @@ impl Editor {
                                     center + (u * angle.cos() + v * angle.sin()) * radius,
                                     vp,
                                     rect,
+                                    distortion,
                                 )
                             })
                             .collect::<Vec<_>>();
@@ -268,7 +301,10 @@ impl Editor {
         if res.clicked() && active.is_none() && self.sim.is_none() && !brushing && !flying {
             if let Some(point) = pointer {
                 let uv = (point - rect.center()) / rect.size();
-                let (origin, ray) = view_camera.ray(glam::vec2(uv.x * 2., -uv.y * 2.), aspect);
+                let (origin, ray) = view_camera.ray(
+                    lens_source(glam::vec2(uv.x * 2., -uv.y * 2.), distortion),
+                    aspect,
+                );
                 self.doc.selected = self
                     .doc
                     .scene
@@ -394,7 +430,7 @@ impl Editor {
                     let x = point.x + angle.cos() * self.brush_radius;
                     let z = point.z + angle.sin() * self.brush_radius;
                     land.height(glam::vec2(x, z))
-                        .and_then(|y| screen(glam::vec3(x, y + 0.04, z), vp, rect))
+                        .and_then(|y| screen(glam::vec3(x, y + 0.04, z), vp, rect, distortion))
                 })
                 .collect::<Vec<_>>();
             for segment in ring.windows(2) {
@@ -588,5 +624,18 @@ mod tests {
         assert_eq!(h.drag(vec2(5., 0.), Some(0.25)), 0.25);
         assert_eq!(h.drag(vec2(-30., 0.), Some(0.25)), -0.25);
         assert!((h.drag(vec2(0., 0.), None) + 0.15).abs() < 1e-6);
+    }
+    #[test]
+    fn lens_warp_and_picker_round_trip_at_viewport_edges() {
+        for strength in [-1., -0.5, 0., 0.5, 1.] {
+            for x in -10..=10 {
+                for y in -10..=10 {
+                    let point = glam::vec2(x as f32, y as f32) * 0.1;
+                    let source = lens_source(point, strength);
+                    assert!(source.abs().max_element() <= 1.00001);
+                    assert!((lens_output(source, strength) - point).length() < 0.0001);
+                }
+            }
+        }
     }
 }

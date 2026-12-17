@@ -77,7 +77,7 @@ void main(){
     rgb=display_color(rgb);
     if(flags.x==1) {
         float rim=1.-smoothstep(.15,.25,facing);
-        rgb=mix(rgb,vec3(1.,.64,.045),rim);
+        rgb=mix(rgb,linear_output == 1 ? pow(vec3(1.,.64,.045),vec3(2.2)) : vec3(1.,.64,.045),rim);
     }
     result=vec4(rgb,1.);
 }
