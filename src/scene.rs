@@ -241,12 +241,16 @@ pub struct Scene {
     pub rig: Option<crate::rig::Rig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landscape: Option<crate::landscape::Landscape>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gravity_y: Option<f32>,
 }
 
 impl Scene {
     pub fn example() -> Self {
         Self::parse(EXAMPLE).expect("embedded example must be valid")
     }
+
+    pub fn world_gravity(&self) -> f32 { self.gravity_y.unwrap_or(-9.81) }
 
     pub fn camera_at(&self, frame: f32) -> Option<SavedCamera> {
         crate::camera_track::sample_camera(&self.camera_keys, frame).or(self.shot_camera)
@@ -357,6 +361,9 @@ impl Scene {
         };
         if !valid_name(&self.name) {
             return Err("Scene name must be 1–64 characters".into());
+        }
+        if !(-50. ..=50.).contains(&self.world_gravity()) {
+            return Err("World gravity must be between -50 and 50 m/s^2".into());
         }
         if self.landscape.as_ref().is_some_and(|land| !land.valid()) {
             return Err("Invalid landscape heightfield or foliage cells".into());

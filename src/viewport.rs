@@ -189,11 +189,15 @@ impl Editor {
             None
         };
         if let Some(point) = hit {
-            if !flying
-                && (res.dragged_by(PointerButton::Primary)
-                    || res.hovered() && ui.input(|i| i.pointer.primary_pressed()))
-            {
-                self.landscape_dab(point, ui.input(|i| i.stable_dt.clamp(1. / 120., 1. / 30.)));
+            let (pressed, down, moved, dt) = ui.input(|i| (
+                i.pointer.primary_pressed(), i.pointer.primary_down(),
+                i.pointer.delta().length_sq() > 0.01, i.stable_dt.clamp(1. / 120., 1. / 30.),
+            ));
+            let start = pressed && res.hovered();
+            let continuous = down && self.has_landscape_stroke() && self.brush_applies_without_moving();
+            let moved_stroke = res.dragged_by(PointerButton::Primary) && moved;
+            if !flying && (start || continuous || moved_stroke) {
+                self.landscape_dab(point, dt);
                 ui.ctx().request_repaint();
             }
         }
@@ -539,8 +543,8 @@ impl Editor {
             let ring = (0..=64)
                 .map(|i| {
                     let angle = i as f32 / 64. * std::f32::consts::TAU;
-                    let x = point.x + angle.cos() * self.brush_radius;
-                    let z = point.z + angle.sin() * self.brush_radius;
+                    let x = point.x + angle.cos() * self.current_brush_radius();
+                    let z = point.z + angle.sin() * self.current_brush_radius();
                     land.height(glam::vec2(x, z))
                         .and_then(|y| screen(glam::vec3(x, y + 0.04, z), vp, rect, distortion))
                 })

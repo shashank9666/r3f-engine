@@ -46,6 +46,11 @@ pub struct Editor {
     pub brush: Brush,
     pub brush_radius: f32,
     pub brush_strength: f32,
+    pub brush_falloff: crate::landscape::Falloff,
+    pub brush_feather: f32,
+    pub brush_clay: bool,
+    pub brush_hold: bool,
+    pub foliage_radius: f32,
     landscape_cache: Option<(Landscape, Arc<LandscapeMesh>)>,
     landscape_stroke: Option<(Snapshot, f32, Vec2)>,
     landscape_dabbed: bool,
@@ -165,8 +170,13 @@ impl Editor {
             last_edit: f64::NEG_INFINITY,
             landscape_panel: landscape_panel && !outdoor,
             brush: Brush::Off,
-            brush_radius: 2.8,
-            brush_strength: 1.5,
+            brush_radius: 20.48,
+            brush_strength: 0.3,
+            brush_falloff: Default::default(),
+            brush_feather: 0.5,
+            brush_clay: false,
+            brush_hold: true,
+            foliage_radius: 2.8,
             landscape_cache: None,
             landscape_stroke: None,
             landscape_dabbed: false,
@@ -357,22 +367,40 @@ impl Editor {
         Some(mesh)
     }
 
+    pub fn current_brush_radius(&self) -> f32 {
+        if matches!(self.brush, Brush::PaintTrees | Brush::EraseTrees) { self.foliage_radius } else { self.brush_radius }
+    }
+
+    pub fn brush_applies_without_moving(&self) -> bool {
+        self.brush_hold && !matches!(self.brush, Brush::PaintTrees | Brush::EraseTrees)
+    }
+
+    pub fn has_landscape_stroke(&self) -> bool {
+        self.landscape_stroke.is_some()
+    }
+
     pub fn landscape_dab(&mut self, point: Vec3, duration: f32) {
+        let radius = self.current_brush_radius();
         let xz = Vec2::new(point.x, point.z);
         let (_, height, last) = self
             .landscape_stroke
             .get_or_insert_with(|| (self.doc.clone(), point.y, xz));
         if let Some(land) = &mut self.doc.scene.landscape {
-            let steps =
-                ((last.distance(xz) / (self.brush_radius * 0.34)).ceil() as usize).clamp(1, 24);
+            let steps = ((last.distance(xz) / (radius * 0.34)).ceil() as usize).clamp(1, 24);
+            let profile = crate::landscape::SculptProfile {
+                falloff: self.brush_falloff,
+                feather: self.brush_feather,
+                clay: self.brush_clay,
+            };
             for i in 1..=steps {
                 let pos = last.lerp(xz, i as f32 / steps as f32);
-                land.dab(
+                land.stamp(
                     self.brush,
                     pos,
-                    self.brush_radius,
-                    self.brush_strength * duration / steps as f32,
+                    radius,
+                    5. * self.brush_strength * duration / steps as f32,
                     *height,
+                    Some(profile),
                 );
             }
             *last = xz;
@@ -627,6 +655,7 @@ impl Editor {
                             name: "Untitled".into(),
                             objects: vec![floor],
                             blueprints: Default::default(),
+                            gravity_y: None,
                             lighting: crate::stage::Lighting {
                                 tone_mapping: crate::stage::ToneMap::Aces,
                                 ..Default::default()
@@ -930,6 +959,9 @@ impl eframe::App for Editor {
                 if let Ok(value) = std::env::var("R3F_CAPTURE_LAND_SURFACE") {
                     let land = self.doc.scene.landscape.as_mut().unwrap();
                     land.hlod_distance = Some(match value.as_str() { "far" => 10., _ => 200. });
+                    if value == "wide-checker" {
+                        land.surface.checker_size_m = 0.50;
+                    }
                     self.grid = value == "grid";
                     if value == "guides" {
                         self.select_workspace(2);
@@ -959,6 +991,13 @@ impl eframe::App for Editor {
                         self.workspace.game_view = true;
                     }
                     self.saved = self.doc.scene.clone();
+                }
+                if std::env::var_os("R3F_CAPTURE_LAND_SCULPT").is_some() {
+                    self.select_workspace(2);
+                    self.brush = Brush::Raise;
+                    self.camera.focus = Vec3::new(0., 1.3, 0.);
+                    self.camera.radius = 23.;
+                    self.camera.pitch = 0.15;
                 }
                 if std::env::var_os("R3F_CAPTURE_LAND_MANAGE").is_some() {
                     self.select_workspace(2);

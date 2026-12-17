@@ -1075,8 +1075,33 @@ impl Editor {
                                 .desired_width(ui.available_width()),
                         );
                     });
-                    prop(ui, "Gravity", |ui| {
-                        ui.label("−9.81 m/s^2 on Y");
+                    if header(ui, "Game Mode", "") {
+                        let bp = &mut self.doc.scene.blueprints;
+                        let choices = bp.classes.iter().filter(|class| class.kind == crate::blueprint::Kind::GameMode)
+                            .map(|class| (class.id, class.name.as_str())).collect::<Vec<_>>();
+                        let selected = choices.iter().find_map(|(id, name)| (Some(*id) == bp.world_mode).then_some(*name)).unwrap_or("Inherit Project Default");
+                        prop(ui, "GameMode Override", |ui| {
+                            ui.add_enabled_ui(edit, |ui| {
+                                ComboBox::from_id_salt("details_gamemode_override").selected_text(selected).show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut bp.world_mode, None, "Inherit Project Default");
+                                    for (id, name) in &choices { ui.selectable_value(&mut bp.world_mode, Some(*id), *name); }
+                                });
+                            });
+                        });
+                        if choices.is_empty() {
+                            ui.weak("Create a GameMode class from the Blueprints toolbar to override it.");
+                        }
+                    }
+                    prop(ui, "Override Gravity", |ui| {
+                        let mut enabled = self.doc.scene.gravity_y.is_some();
+                        if ui.add_enabled(edit, Checkbox::new(&mut enabled, "")).changed() {
+                            self.doc.scene.gravity_y = enabled.then_some(-9.81);
+                        }
+                    });
+                    prop(ui, "World Gravity Y", |ui| {
+                        if let Some(y) = &mut self.doc.scene.gravity_y {
+                            ui.add_enabled(edit, DragValue::new(y).range(-50. ..=50.).speed(0.1).suffix(" m/s^2"));
+                        } else { ui.label("-9.81 m/s^2"); }
                     });
                     prop(ui, "Physics", |ui| {
                         ui.label("Rapier  ·  60 Hz");

@@ -10,3 +10,11 @@ A new Basic Outdoor scene starts at world origin. Its pale 96 m square basin has
 - **Sculpt** provides Raise, Lower, Smooth and Flatten; Foliage remains a separate mode. No unsupported terrain tools are presented as working.
 
 This layout was referenced against the local UE 5.9 Landscape Editor source and Epic's [Landscape Technical Guide](https://dev.epicgames.com/documentation/unreal-engine/landscape-technical-guide-in-unreal-engine). Unreal's section-size formulas, recommended vertex dimensions, edit layers, streaming and larger source grids are not implemented by this 33×33 runtime. World width and component count in this editor are not substitutes for UE's independent section-resolution controls.
+
+## Terrain scale and World Settings
+
+**Component Width** is the world size of one chunk (24 m per side in the 96 m, 4x4 Basic Outdoor template). Changing it resizes the level terrain while preserving the authored height samples. **Terrain Surface** gives the material its own **Checker Width** (0.20 m per square by default), separate **Grid Spacing** (1.00 m), and editable light/dark colors. Default tan colors approximate the UE 5.9 Open World screenshots, not a copy of Epic's material or a claim about its exact texel-to-metre scale. All three sizes are shown in metres in R3F.
+
+In **World Settings**, GameMode Override uses the same Blueprint fallback as the toolbar. Override Gravity sets world Y gravity for Rapier and the browser preview; 0 disables the default downward acceleration. Liquid/region gravity overrides still apply through Physics Volumes. World Partition settings are not exposed as working in R3F.
+
+Reference on the installed UE 5.9: `LandscapeEditorDetailCustomization_NewLandscape.cpp` and `LandscapeEditorDetailCustomization_ResizeLandscape.cpp` separate section sizes from component counts and overall resolution; the included OpenWorld template and the supplied screenshots were the visual reference. Sculpt controls use the radius/strength/feather defaults and named falloff profiles from the installed Landscape Editor, adapted to R3F's native terrain scale and editing model.

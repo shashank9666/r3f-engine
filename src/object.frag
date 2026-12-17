@@ -9,7 +9,8 @@ uniform float sky_brightness, sun_strength, fog_density;
 uniform int casts_sun;
 uniform vec3 sun_tint;
 uniform int terrain_grid_on, terrain_components_on;
-uniform vec2 terrain_grid;
+uniform vec2 terrain_grid, terrain_tile_scale;
+uniform vec3 terrain_light, terrain_dark;
 uniform int material_enabled;
 uniform vec3 material_color, material_emission;
 uniform vec2 material_values; // metallic, perceptual roughness
@@ -61,33 +62,28 @@ void main(){
     if(shading==3) {result=vec4(n*.5+.5,1.);return;}
     vec3 v=normalize(eye-world_pos);
     float ground_tint=1.;
+    vec3 albedo=color;
     if (flags.y==2) {
-        // Shared world coordinates keep this pale, rough surface continuous across LOD seams.
+        // World-anchored checker material; the cell size is measured in metres.
+        // Integrate each axis approximately at its pixel footprint and fade before aliasing.
         vec2 p=world_pos.xz;
-        vec2 footprint=fwidth(p);
-        float fine=1.-smoothstep(.08,.65,max(footprint.x,footprint.y));
-        float a=dot(p,vec2(2.4,1.3)) + sin(p.y*1.4)*1.1;
-        float b=dot(p,vec2(-1.8,2.9)) + cos(p.x*1.3)*1.5;
-        float c=dot(p,vec2(0.57,-0.44)) + sin(p.y*.53)*1.2;
-        vec2 slope=(vec2(2.4,1.3 + 1.54*cos(p.y*1.4))*cos(a)
-            +vec2(-1.8-1.95*sin(p.x*1.3),2.9)*cos(b))*.049*fine;
-        n=normalize(n+vec3(-slope.x,0.,-slope.y));
-        // Small checker is a surface material, not the editor grid.
-        // Filter both directions, and fade the pattern at subpixel scale.
-        vec2 uv=p*4.;
+        vec2 uv=p/terrain_tile_scale.x;
         vec2 width=max(fwidth(uv),vec2(.001));
-        vec2 wave=1.-2.*smoothstep(-width*.5,width*.5,sin(uv*3.14159265));
-        float check=wave.x*wave.y*(1.-smoothstep(.35,1.1,max(width.x,width.y)));
-        ground_tint=.94+.045*sin(c)+fine*(.020*sin(a)+.018*sin(b))+.022*check;
+        vec2 wave=smoothstep(-width,width,sin(uv*3.14159265))*2.-1.;
+        float check=wave.x*wave.y*(1.-smoothstep(.35,1.10,max(width.x,width.y)));
+        albedo=mix(terrain_dark,terrain_light,.5+.5*check);
+        // Very low-amplitude broad variation keeps flat areas calm and lets the
+        // heightfield's real normals, rather than repetitive bump stripes, shape the hills.
+        ground_tint=.985+.015*sin(p.x*.21+p.y*.14+sin(p.y*.11));
     }
     if (flags.y==2 || flags.y==3) {
         vec2 g=world_pos.xz+vec2(terrain_grid.x);
         vec2 aa=max(fwidth(g),vec2(.001));
         if (flags.y==2 && terrain_grid_on==1) {
-            vec2 spacing=abs(fract(g+0.5)-0.5)/aa;
+            vec2 spacing=abs(fract(g/terrain_tile_scale.y+0.5)-0.5)*terrain_tile_scale.y/aa;
             float minor=(1.-smoothstep(.2,1.2,min(spacing.x,spacing.y)))
                        *(1.-smoothstep(.15,.7,max(aa.x,aa.y)));
-            ground_tint*=1.-.12*minor;
+            ground_tint*=1.-.32*minor;
         }
         if (terrain_components_on==1) {
             vec2 tile=abs(fract(g/terrain_grid.y+.5)-.5)*terrain_grid.y/aa;
@@ -97,7 +93,7 @@ void main(){
     }
     float facing=clamp(dot(n,v),0.,1.);
     float edge=pow(1.-facing,3.);
-    vec3 base=color*ground_tint;
+    vec3 base=albedo*ground_tint;
     if(flags.y==1){
         if(local_normal.y>.95) base=deck(base);
         else if(abs(local_pos.y)<.20) base*=.54;
@@ -110,7 +106,10 @@ void main(){
     vec3 light=(ambient+bounce)*sky_brightness+sun_tint*diffuse*sun_strength;
     vec3 h=(v+sun)/max(.0001,length(v+sun));
     float spec=pow(max(0.,dot(n,h)),52.)*(flags.y==2 ? .10 : .53)*visibility*sun_strength;
-    vec3 rgb=pow(base,vec3(2.2))*light + sun_tint*spec + sky_brightness*max(0.,.11+.12*n.y)*edge*vec3(.76,.9,1.);
+    // The dry landscape should not pick up the generic actor grazing boost;
+    // that strong blue term washed out the checker just where it fills the frame.
+    float grazing=flags.y==2 ? .08 : 1.;
+    vec3 rgb=pow(base,vec3(2.2))*light + sun_tint*spec + sky_brightness*max(0.,.11+.12*n.y)*edge*grazing*vec3(.76,.9,1.);
     if(material_enabled == 1) {
         // GGX direct term; the ambient term is sky fill, not a baked probe.
         float metal=material_values.x, rough=material_values.y;

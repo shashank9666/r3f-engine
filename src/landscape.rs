@@ -7,6 +7,36 @@ const CELLS: usize = SIDE - 1;
 pub const TILE_COUNT: usize = 4;
 pub const COMPONENT_CHOICES: [usize; 4] = [1, 2, 4, 8];
 pub const SIZE_RANGE: RangeInclusive<f32> = 8. ..=512.;
+pub const CHECK_SIZE_RANGE: RangeInclusive<f32> = 0.02..=8.;
+pub const GRID_STEP_RANGE: RangeInclusive<f32> = 0.1..=16.;
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TerrainSurface {
+    pub checker_size_m: f32,
+    pub grid_step_m: f32,
+    pub light_srgb: [u8; 3],
+    pub dark_srgb: [u8; 3],
+}
+
+impl Default for TerrainSurface {
+    fn default() -> Self {
+        Self {
+            checker_size_m: 0.20,
+            grid_step_m: 1.,
+            light_srgb: [154, 137, 118],
+            dark_srgb: [140, 122, 104],
+        }
+    }
+}
+
+impl TerrainSurface {
+    fn valid(self) -> bool {
+        CHECK_SIZE_RANGE.contains(&self.checker_size_m) && GRID_STEP_RANGE.contains(&self.grid_step_m)
+    }
+    fn is_default(&self) -> bool { *self == Self::default() }
+}
+
 const DEFAULT_SIZE: f32 = 32.;
 const BASE: f32 = -0.55;
 const MIN: f32 = -8.;
@@ -58,6 +88,49 @@ impl Brush {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Falloff {
+    #[default]
+    Smooth,
+    Linear,
+    Sphere,
+    Tip,
+}
+
+impl Falloff {
+    pub const ALL: [Self; 4] = [Self::Smooth, Self::Linear, Self::Sphere, Self::Tip];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Smooth => "Smooth",
+            Self::Linear => "Linear",
+            Self::Sphere => "Sphere",
+            Self::Tip => "Tip",
+        }
+    }
+
+    fn weight(self, distance: f32, feather: f32) -> f32 {
+        if distance >= 1. { return 0.; }
+        let feather = feather.clamp(0., 1.);
+        let inner = 1. - feather;
+        if distance <= inner { return 1.; }
+        let t = ((distance - inner) / feather).clamp(0., 1.);
+        match self {
+            Self::Smooth => 1. - soft01(t),
+            Self::Linear => 1. - t,
+            Self::Sphere => (1. - t * t).sqrt(),
+            Self::Tip => 1. - (1. - (1. - t).powi(2)).sqrt(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct SculptProfile {
+    pub falloff: Falloff,
+    pub feather: f32,
+    pub clay: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Landscape {
@@ -75,6 +148,8 @@ pub struct Landscape {
     pub components: usize,
     #[serde(default, skip_serializing_if = "is_false")]
     pub pale_basin: bool,
+    #[serde(default, skip_serializing_if = "TerrainSurface::is_default")]
+    pub surface: TerrainSurface,
 }
 
 impl Default for Landscape {
@@ -86,6 +161,7 @@ impl Default for Landscape {
             size_m: DEFAULT_SIZE,
             components: TILE_COUNT,
             pale_basin: false,
+            surface: TerrainSurface::default(),
         }
     }
 }
@@ -94,6 +170,7 @@ pub struct LandscapeMesh {
     pub vertices: Vec<f32>,
     pub pale_ground: bool,
     pub terrain_grid: [f32; 2],
+    pub surface: TerrainSurface,
     pub sections: [(Range<i32>, [u8; 3]); 3],
     pub chunks: Vec<TerrainChunk>,
     pub lod_distance: f32,
@@ -146,6 +223,16 @@ impl Landscape {
         self.components
     }
 
+    pub fn component_size_m(&self) -> f32 {
+        self.size_m / self.tile_count() as f32
+    }
+
+    pub fn set_component_size_m(&mut self, width: f32) {
+        if width.is_finite() {
+            self.size_m = (width * self.tile_count() as f32).clamp(*SIZE_RANGE.start(), *SIZE_RANGE.end());
+        }
+    }
+
     fn tile_cells(&self) -> usize {
         CELLS / self.tile_count()
     }
@@ -167,6 +254,7 @@ impl Landscape {
 
     pub fn valid(&self) -> bool {
         SIZE_RANGE.contains(&self.size_m)
+            && self.surface.valid()
             && COMPONENT_CHOICES.contains(&self.components)
             && self
                 .hlod_distance
@@ -274,7 +362,12 @@ impl Landscape {
         (position, 1.35 + 1.25 * ((h >> 20) & 255) as f32 / 255.)
     }
 
+    #[cfg(test)]
     pub fn dab(&mut self, mode: Brush, center: Vec2, radius: f32, strength: f32, target: f32) {
+        self.stamp(mode, center, radius, strength, target, None);
+    }
+
+    pub fn stamp(&mut self, mode: Brush, center: Vec2, radius: f32, strength: f32, target: f32, profile: Option<SculptProfile>) {
         if !center.is_finite()
             || !radius.is_finite()
             || radius <= 0.
@@ -313,16 +406,35 @@ impl Landscape {
             _ => {}
         }
         let snapshot = (mode == Brush::Smooth).then(|| self.heights.clone());
+        let clay_plane = if profile.is_some_and(|p| p.clay) && matches!(mode, Brush::Raise | Brush::Lower) {
+            // Deposit toward a local tangent estimated from the shared heightfield,
+            // filling low (or shaving high) samples without piling onto peaks.
+            let span = (radius * 0.23).max(self.size_m / CELLS as f32);
+            let center_height = self.height(center).unwrap_or(target);
+            let h = |offset| self.height(center + offset).unwrap_or(center_height);
+            let slope = Vec2::new(h(Vec2::X * span) - h(-Vec2::X * span),
+                                  h(Vec2::Y * span) - h(-Vec2::Y * span)) / (2. * span);
+            Some((center_height, slope))
+        } else { None };
         for z in 0..SIDE {
             for x in 0..SIDE {
                 let d = center.distance(Vec2::new(self.coord(x), self.coord(z))) / radius;
                 if d >= 1. {
                     continue;
                 }
-                let w = (1. - d * d).powi(2) * strength;
+                let influence = profile.map_or_else(|| (1. - d * d).powi(2), |p| p.falloff.weight(d, p.feather));
+                let w = influence * strength;
                 let i = z * SIDE + x;
                 let h = self.heights[i];
                 self.heights[i] = match mode {
+                    Brush::Raise | Brush::Lower if clay_plane.is_some() => {
+                        let (base, slope) = clay_plane.unwrap();
+                        let plane = base + slope.dot(Vec2::new(self.coord(x),self.coord(z)) - center);
+                        let direction = if mode == Brush::Raise { 1. } else { -1. };
+                        let goal = plane + direction * strength;
+                        let change = (direction * (goal - h)).clamp(0., strength * 3.);
+                        h + direction * change * influence
+                    }
                     Brush::Raise => h + w,
                     Brush::Lower => h - w,
                     Brush::Flatten => h + (target - h) * w.clamp(0., 1.),
@@ -389,7 +501,8 @@ impl Landscape {
         LandscapeMesh {
             vertices,
             pale_ground: self.pale_basin,
-            terrain_grid: [self.size_m * 0.5, self.size_m / self.tile_count() as f32],
+            terrain_grid: [self.size_m * 0.5, self.component_size_m()],
+            surface: self.surface,
             chunks: Vec::new(),
             lod_distance: 0.,
             sections: [
@@ -409,7 +522,8 @@ impl Landscape {
     fn chunked_mesh(&self, distance: Option<f32>) -> LandscapeMesh {
         let mut mesh = LandscapeMesh {
             pale_ground: self.pale_basin,
-            terrain_grid: [self.size_m * 0.5, self.size_m / self.tile_count() as f32],
+            terrain_grid: [self.size_m * 0.5, self.component_size_m()],
+            surface: self.surface,
             vertices: Vec::new(),
             sections: [(0..0, [0; 3]), (0..0, [0; 3]), (0..0, [0; 3])],
             chunks: Vec::new(),
@@ -556,6 +670,27 @@ fn cone(out: &mut Vec<f32>, pos: Vec3, radius: f32, height: f32, sides: usize) {
 mod tests {
     use super::*;
     #[test]
+    fn sculpt_falloff_profiles_and_clay_change_the_actual_heightfield() {
+        for profile in Falloff::ALL {
+            assert_eq!(profile.weight(0.5,0.5),1.);
+            assert_eq!(profile.weight(1.,0.5),0.);
+            assert_eq!(profile.weight(0.99,0.),1.);
+        }
+        assert!(Falloff::Sphere.weight(0.75,0.5) > Falloff::Linear.weight(0.75,0.5));
+        assert!(Falloff::Tip.weight(0.75,0.5) < Falloff::Linear.weight(0.75,0.5));
+        let mut land = Landscape::default();
+        let high = (SIDE / 2) * SIDE + SIDE / 2 + 1;
+        land.heights[high] = 2.;
+        let mut plain = land.clone();
+        let profile = SculptProfile { falloff: Falloff::Smooth, feather: 0.5, clay: true };
+        land.stamp(Brush::Raise, Vec2::ZERO, 6., 0.2, BASE, Some(profile));
+        plain.stamp(Brush::Raise, Vec2::ZERO, 6., 0.2, BASE, Some(SculptProfile { clay:false, ..profile }));
+        assert_eq!(land.heights[high],2.);
+        assert!(plain.heights[high] > 2.);
+        assert!(land.height(Vec2::ZERO).unwrap() > BASE);
+    }
+
+    #[test]
     fn brush_picking_and_physics_mesh_share_the_same_triangles() {
         let mut land = Landscape::default();
         land.dab(Brush::Raise, Vec2::ZERO, 4., 3., 0.);
@@ -620,6 +755,26 @@ mod tests {
         assert!(!land.valid());
         land.components = 4;
         land.size_m = 0.;
+        assert!(!land.valid());
+    }
+
+    #[test]
+    fn terrain_pattern_scale_is_independent_of_world_component_width() {
+        let mut land = Landscape::basin();
+        assert_eq!(land.component_size_m(), 24.);
+        let stored_heights = land.heights.clone();
+        land.set_component_size_m(12.);
+        land.surface.checker_size_m = 0.35;
+        land.surface.grid_step_m = 2.0;
+        land.surface.light_srgb = [150, 130, 100];
+        assert_eq!(land.heights, stored_heights);
+        assert_eq!(land.size_m, 48.);
+        assert_eq!(land.mesh().surface, land.surface);
+        assert_eq!(land.mesh().terrain_grid, [24., 12.]);
+        assert_eq!(land.height(Vec2::ZERO), Some(0.));
+        let decoded: Landscape = serde_json::from_str(&serde_json::to_string(&land).unwrap()).unwrap();
+        assert_eq!(decoded, land);
+        land.surface.checker_size_m = 0.;
         assert!(!land.valid());
     }
 

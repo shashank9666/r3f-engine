@@ -221,7 +221,7 @@ function Preview() {
           <Camera reset={camera} shot={scene.shot_camera} />
           <gridHelper args={[100, 100, "#7590a6", "#647e98"]} position-y={-0.68} />
           <Suspense fallback={null}>
-            <Physics key={revision} paused={!playing} timeStep={1 / 60} gravity={[0, -9.81, 0]}>
+            <Physics key={revision} paused={!playing} timeStep={1 / 60} gravity={[0, scene.gravity_y ?? -9.81, 0]}>
               {scene.objects.map((o, index) => <Body object={o} key={index} />)}
             </Physics>
           </Suspense>

@@ -195,6 +195,7 @@ export const schema = z.strictObject({
   version: z.literal(1),
   name,
   objects: z.array(object).max(256),
+  gravity_y: z.number().min(-50).max(50).nullable().optional(),
   blueprints: blueprintLibrary.optional(),
   lighting: z.strictObject({
     tone_mapping: z.enum(["none", "aces", "neutral"]).optional(),
@@ -216,6 +217,12 @@ export const schema = z.strictObject({
     size_m: z.number().min(8).max(512).optional(),
     components: z.int().refine((v) => [1, 2, 4, 8].includes(v)).optional(),
     pale_basin: z.boolean().optional(),
+    surface: z.strictObject({
+      checker_size_m: z.number().min(0.02).max(8).optional(),
+      grid_step_m: z.number().min(0.1).max(16).optional(),
+      light_srgb: z.tuple([byte,byte,byte]).optional(),
+      dark_srgb: z.tuple([byte,byte,byte]).optional(),
+    }).optional(),
     hlod_distance: z.number().min(10).max(200).nullable().optional(),
     trees: z.array(z.int().min(0).max(575))
       .refine((ids) => ids.every((id, i) => i === 0 || id > ids[i - 1]), "Foliage cells must be sorted and unique")

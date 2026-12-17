@@ -174,7 +174,9 @@ impl Editor {
             };
             if mode == Mode::Landscape {
                 let id = ui.id().with("landscape-management-tab");
-                let mut manage = ui.data_mut(|d| d.get_temp::<bool>(id).unwrap_or(true));
+                let default_manage = !cfg!(feature = "capture")
+                    || std::env::var_os("R3F_CAPTURE_LAND_SCULPT").is_none();
+                let mut manage = ui.data_mut(|d| d.get_temp::<bool>(id).unwrap_or(default_manage));
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut manage, true, "Manage");
                     if ui.selectable_value(&mut manage, false, "Sculpt").clicked()
@@ -219,6 +221,15 @@ impl Editor {
                     if changed && land.hlod_distance.is_none() {
                         land.hlod_distance = Some((land.size_m * 0.75).clamp(10., 200.));
                     }
+                    ui.horizontal(|ui| {
+                        ui.label("Component Width");
+                        let count = land.tile_count() as f32;
+                        let mut dim = land.component_size_m();
+                        if ui.add(DragValue::new(&mut dim).range(*crate::landscape::SIZE_RANGE.start() / count ..= *crate::landscape::SIZE_RANGE.end() / count).speed(0.25).suffix(" m")).on_hover_text("Size of one terrain component. Resizes the landscape without changing its height samples.").changed() {
+                            land.set_component_size_m(dim);
+                        }
+                    });
+                    ui.weak(format!("Sample spacing: {:.2} m", land.size_m / (crate::landscape::SIDE - 1) as f32));
                     let quads = (crate::landscape::SIDE - 1) / land.tile_count();
                     ui.weak(format!("{quads} × {quads} quads per component"));
                     ui.weak(format!(
@@ -241,6 +252,26 @@ impl Editor {
                         *action = Some(Action::FrameLandscape);
                     }
                     ui.separator();
+                    if land.pale_basin {
+                        CollapsingHeader::new("Terrain Surface").default_open(true).show(ui, |ui| {
+                            Grid::new("terrain_surface_tile_controls").spacing(vec2(8.,7.)).show(ui, |ui| {
+                                ui.label("Checker Width");
+                                ui.add(DragValue::new(&mut land.surface.checker_size_m).range(crate::landscape::CHECK_SIZE_RANGE).speed(0.01).suffix(" m")).on_hover_text("Width of one checker square, independent of the terrain geometry.");
+                                ui.end_row();
+                                ui.label("Grid Spacing");
+                                ui.add(DragValue::new(&mut land.surface.grid_step_m).range(crate::landscape::GRID_STEP_RANGE).speed(0.05).suffix(" m")).on_hover_text("Spacing of the editor grid shown with G.");
+                                ui.end_row();
+                                ui.label("Light Tile");
+                                ui.color_edit_button_srgb(&mut land.surface.light_srgb);
+                                ui.end_row();
+                                ui.label("Dark Tile");
+                                ui.color_edit_button_srgb(&mut land.surface.dark_srgb);
+                                ui.end_row();
+                            });
+                            if ui.small_button("Reset Surface").clicked() { land.surface = Default::default(); }
+                        });
+                        ui.separator();
+                    }
                     ui.strong("Heightmap");
                     if ui
                         .button("Import grayscale PNG…")
@@ -294,6 +325,41 @@ impl Editor {
                     return;
                 }
             }
+            if mode == Mode::Landscape {
+                use crate::landscape::Falloff;
+                ui.horizontal_wrapped(|ui| {
+                    for (tool,label) in [(Brush::Raise,"Sculpt"),(Brush::Lower,"Erase"),(Brush::Smooth,"Smooth"),(Brush::Flatten,"Flatten"),(Brush::Off,"Select")] {
+                        ui.selectable_value(&mut self.brush, tool, label);
+                    }
+                });
+                ui.separator();
+                CollapsingHeader::new("Tool Settings").default_open(true).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Tool Strength");
+                        ui.add(DragValue::new(&mut self.brush_strength).range(0.01..=1.).speed(0.01).fixed_decimals(2));
+                    });
+                });
+                CollapsingHeader::new("Brush Settings").default_open(true).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Brush Radius");
+                        ui.add(DragValue::new(&mut self.brush_radius).range(0.25..=256.).speed(0.1).suffix(" m"));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Brush Falloff");
+                        ui.add(DragValue::new(&mut self.brush_feather).range(0. ..=1.).speed(0.02).fixed_decimals(2));
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        for profile in Falloff::ALL {
+                            ui.selectable_value(&mut self.brush_falloff, profile, profile.label());
+                        }
+                    });
+                    ui.add_enabled_ui(matches!(self.brush, Brush::Raise | Brush::Lower), |ui| {
+                        ui.checkbox(&mut self.brush_clay, "Use Clay Brush").on_hover_text("Build toward the local surface plane instead of freely raising or lowering peaks.");
+                    });
+                    ui.checkbox(&mut self.brush_hold, "Apply Without Moving");
+                });
+                return;
+            }
             ui.strong(if mode == Mode::Foliage {
                 "Paint foliage"
             } else {
@@ -311,24 +377,13 @@ impl Editor {
             ui.horizontal(|ui| {
                 ui.label("Radius");
                 ui.add(
-                    DragValue::new(&mut self.brush_radius)
+                    DragValue::new(&mut self.foliage_radius)
                         .range(1.0..=12.0)
                         .speed(0.1)
                         .suffix(" m"),
                 );
             });
-            if mode == Mode::Landscape {
-                ui.horizontal(|ui| {
-                    ui.label("Strength");
-                    ui.add(
-                        DragValue::new(&mut self.brush_strength)
-                            .range(0.1..=24.0)
-                            .speed(0.1),
-                    );
-                });
-            } else {
-                ui.weak(format!("{} trees", land.trees.len()));
-            }
+            ui.weak(format!("{} trees", land.trees.len()));
         });
         if imported {
             self.fresh_key_edit();

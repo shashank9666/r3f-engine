@@ -179,7 +179,7 @@ impl Simulation {
             ticks: 0,
             accumulator: 0.0,
             paused: false,
-            gravity_y: -9.81,
+            gravity_y: scene.world_gravity(),
             blueprint_ticks: runtime.tick,
             blueprint_logs: VecDeque::new(),
             runtime_volumes: scene
@@ -558,6 +558,18 @@ mod tests {
         assert!(!sim.is_destroyed(0));
         assert_eq!(serde_json::to_string(&scene).unwrap(), data);
         assert!(!Simulation::new(&scene).is_destroyed(2));
+    }
+
+    #[test]
+    fn saved_world_gravity_drives_rapier_and_defaults_for_old_levels() {
+        let mut scene = Scene::example();
+        assert_eq!(scene.world_gravity(), -9.81);
+        scene.objects = vec![Object::new(Shape::Sphere, 1, Vec3::new(0.,10.,0.))];
+        scene.gravity_y = Some(5.);
+        let scene = Scene::parse(&serde_json::to_string(&scene).unwrap()).unwrap();
+        let mut sim = Simulation::new(&scene);
+        for _ in 0..15 { sim.tick(); }
+        assert!(sim.model(0).w_axis.y > 10.1);
     }
 
     #[test]
