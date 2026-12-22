@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { Leva, useControls } from "leva";
 import { defaultsDetail, type BrowserEffects } from "../PostEffects";
 import type { DisplayOverrides, PostOverrides } from "../PostPanel";
@@ -26,12 +26,23 @@ export type EngineInspectorProps = {
 export function EngineInspector(props: EngineInspectorProps) {
   const { browser, setBrowser, post, setPost, physics, setPhysics, renderer, setRenderer, viewport, setViewport, env, setEnv } = props;
 
-  useControls("Renderer", {
-    dpr: { value: renderer.dpr, min: 0.5, max: 2, step: 0.1, label: "DPR", onChange: (v: number) => setRenderer({ dpr: v }) },
-    shadows: { value: renderer.shadows, label: "Shadows", onChange: (v: boolean) => setRenderer({ shadows: v }) },
-    toneMapping: { value: renderer.toneMapping, options: ["none", "neutral", "aces"], label: "Tone Mapping", onChange: (v: "none" | "neutral" | "aces") => setRenderer({ toneMapping: v }) },
-    exposure: { value: renderer.exposure, min: -6, max: 6, step: 0.1, label: "Exposure EV", onChange: (v: number) => setRenderer({ exposure: v }) },
-  }, [renderer.dpr, renderer.shadows, renderer.toneMapping, renderer.exposure]);
+  const rendererChange = useRef(setRenderer);
+  useEffect(() => { rendererChange.current = setRenderer; }, [setRenderer]);
+  const [, syncRendererControls] = useControls("Renderer", () => ({
+    dpr: { value: renderer.dpr, min: 0.5, max: 2, step: 0.1, label: "DPR",
+      onChange: (v: number, _path, context) => { if (context.fromPanel && !context.initial) rendererChange.current({ dpr: v }); } },
+    shadows: { value: renderer.shadows, label: "Shadows",
+      onChange: (v: boolean, _path, context) => { if (context.fromPanel && !context.initial) rendererChange.current({ shadows: v }); } },
+    toneMapping: { value: renderer.toneMapping, options: ["none", "neutral", "aces"], label: "Tone Mapping",
+      onChange: (v: "none" | "neutral" | "aces", _path, context) => { if (context.fromPanel && !context.initial) rendererChange.current({ toneMapping: v }); } },
+    exposure: { value: renderer.exposure, min: -6, max: 6, step: 0.1, label: "Exposure EV",
+      onChange: (v: number, _path, context) => { if (context.fromPanel && !context.initial) rendererChange.current({ exposure: v }); } },
+  }), []);
+  useEffect(() => {
+    syncRendererControls({
+      dpr: renderer.dpr, shadows: renderer.shadows, toneMapping: renderer.toneMapping, exposure: renderer.exposure,
+    });
+  }, [syncRendererControls, renderer.dpr, renderer.shadows, renderer.toneMapping, renderer.exposure]);
 
   useControls("Physics (Rapier)", {
     gravityY: { value: physics.gravityY, min: -30, max: 5, step: 0.1, label: "Gravity Y", onChange: (v: number) => setPhysics({ gravityY: v }) },

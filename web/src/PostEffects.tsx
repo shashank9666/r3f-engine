@@ -34,7 +34,6 @@ import {
   ChromaticAberration,
   DepthOfField,
   EffectComposer,
-  EffectGroup,
   FXAA,
   HueSaturation,
   LensDistortion,
@@ -46,7 +45,7 @@ import {
 } from "@react-three/postprocessing";
 import { useEffect, useMemo, useState, type RefObject } from "react";
 import { BokehEffect, BlendFunction, Effect, EffectAttribute, GlitchMode, LUT1DEffect, RealisticBokehEffect, SMAAPreset, ShockWaveEffect, ToneMappingMode, EdgeDetectionMode, PredicationMode, KernelSize } from "postprocessing";
-import { HalfFloatType, type Texture, type Mesh, type Object3D, SRGBColorSpace, TextureLoader, Uniform, UnsignedByteType, Vector3 } from "three";
+import { ACESFilmicToneMapping, NeutralToneMapping, NoToneMapping, HalfFloatType, type Texture, type Mesh, type Object3D, SRGBColorSpace, TextureLoader, Uniform, UnsignedByteType, Vector3 } from "three";
 import type { Scene } from "./scene";
 import type { PreviewLut } from "./PreviewLut";
 import { CameraShutter } from "./CameraShutter";
@@ -238,14 +237,22 @@ function DepthEdges({ opacity }: { opacity: number }) {
 
 // The priority-2 orientation gizmo suppresses Fiber's implicit scene render.
 // Keep one explicit base pass when the composer is absent or still loading.
-export function DirectSceneRender() {
+export function DirectSceneRender({ lighting }: { lighting?: Scene["lighting"] }) {
+  const toneMapping = lighting?.tone_mapping === "aces" ? ACESFilmicToneMapping
+    : lighting?.tone_mapping === "neutral" ? NeutralToneMapping : NoToneMapping;
   useFrame(({ gl, scene, camera }) => {
-    const previousAutoClear = gl.autoClear;
+    const { autoClear, toneMapping: previousTone, toneMappingExposure, outputColorSpace } = gl;
     gl.autoClear = true;
+    gl.toneMapping = toneMapping;
+    gl.toneMappingExposure = 2 ** (lighting?.exposure_ev ?? 0);
+    gl.outputColorSpace = SRGBColorSpace;
     try {
       gl.render(scene, camera);
     } finally {
-      gl.autoClear = previousAutoClear;
+      gl.autoClear = autoClear;
+      gl.toneMapping = previousTone;
+      gl.toneMappingExposure = toneMappingExposure;
+      gl.outputColorSpace = outputColorSpace;
     }
   }, 1);
   return null;
@@ -309,7 +316,7 @@ export function ScenePostEffects({ lighting, browser = defaultBrowserEffects, lu
     height: detail.dofHeight || undefined,
   };
 
-  const anyFx = displayTone || cameraBlur > 0 || ao > 0 || (depthAvailable && browser.bokeh !== "off")
+  const anyFx = cameraBlur > 0 || ao > 0 || (depthAvailable && browser.bokeh !== "off")
     || dof > 0 || bloom > 0 || (browser.godRays && sun && hdrAvailable)
     || (browser.lensFlare && flare && depthAvailable)
     || (browser.selectiveBloom && hasSelection && hdrAvailable) || browser.outline
@@ -320,7 +327,7 @@ export function ScenePostEffects({ lighting, browser = defaultBrowserEffects, lu
     || (overlay && browser.overlayOpacity > 0) || gamma !== 1 || fxaa || browser.smaa
     || browser.ascii || browser.glitch || browser.grid || (detail.styleOpacity > 0 && (browser.style ?? "off") !== "off")
     || pulse > 0 || detail.tiltShift2Blur > 0.001 || detail.depthPickingEnabled > 0;
-  if (!anyFx) return <DirectSceneRender />;
+  if (!anyFx) return <DirectSceneRender lighting={lighting} />;
 
   return (
     <EffectComposer
@@ -368,16 +375,13 @@ export function ScenePostEffects({ lighting, browser = defaultBrowserEffects, lu
       {browser.selectiveBloom && hasSelection && hdrAvailable && <SelectiveBloom lights={lights}
         intensity={detail.selectiveBloomIntensity} luminanceThreshold={detail.selectiveBloomThreshold} luminanceSmoothing={detail.selectiveBloomSmoothing}
         ignoreBackground={!!detail.selectiveBloomIgnoreBackground} inverted={!!detail.selectiveBloomInverted} mipmapBlur />}
-      {(displayTone || saturation !== 0 || hue !== 0 || contrast !== 0 || brightness !== 0 || vignette > 0) && (
-        <EffectGroup>
-          {/* Display tone mapping remains in place even when cosmetic post-processing is bypassed. */}
-          {displayTone && <ToneMapping mode={toneMode} adaptive={!!detail.toneMappingAdaptive} resolution={detail.toneMappingResolution} middleGrey={detail.toneMappingMiddleGrey} maxLuminance={detail.toneMappingMaxLuminance} averageLuminance={detail.toneMappingAverageLuminance} adaptationRate={detail.toneMappingAdaptationRate} blendFunction={blend(detail.toneMappingBlend)} />}
-          {(saturation !== 0 || hue !== 0) && <HueSaturation saturation={saturation} hue={hue} blendFunction={blend(detail.hueSaturationBlend)} />}
-          {(contrast !== 0 || brightness !== 0) && <BrightnessContrast contrast={contrast} brightness={brightness} blendFunction={blend(detail.brightnessContrastBlend)} />}
-          {vignette > 0 && <SceneVignette intensity={vignette}
-            radius={settings?.vignette_radius ?? 0.55} softness={settings?.vignette_softness ?? 0.45} />}
-        </EffectGroup>
-      )}
+      {/* With effects enabled the composer owns tone mapping; keep it on the main chain
+          so the terminal pass performs the display color conversion exactly once. */}
+      {displayTone && <ToneMapping mode={toneMode} resolution={detail.toneMappingResolution} middleGrey={detail.toneMappingMiddleGrey} maxLuminance={detail.toneMappingMaxLuminance} averageLuminance={detail.toneMappingAverageLuminance} adaptationRate={detail.toneMappingAdaptationRate} blendFunction={blend(detail.toneMappingBlend)} />}
+      {(saturation !== 0 || hue !== 0) && <HueSaturation saturation={saturation} hue={hue} blendFunction={blend(detail.hueSaturationBlend)} />}
+      {(contrast !== 0 || brightness !== 0) && <BrightnessContrast contrast={contrast} brightness={brightness} blendFunction={blend(detail.brightnessContrastBlend)} />}
+      {vignette > 0 && <SceneVignette intensity={vignette}
+        radius={settings?.vignette_radius ?? 0.55} softness={settings?.vignette_softness ?? 0.45} />}
       {distortion !== 0 && <LensDistortion distortion={[distortion, distortion]} skew={detail.lensSkew} principalPoint={[detail.lensPrincipalX, detail.lensPrincipalY] as any} focalLength={[detail.lensFocalX, detail.lensFocalY] as any} blendFunction={blend(detail.lensDistortionBlend)} />}
       {fringing > 0 && <ChromaticAberration offset={[detail.chromaOffsetX * (fringing || 1), detail.chromaOffsetY * (fringing || 1)] as any} radialModulation modulationOffset={detail.fringingRadial} blendFunction={blend(detail.chromaBlend)} />}
       {sharpen > 0 && <Sharpness sharpness={sharpen} radius={detail.sharpnessRadius} />}

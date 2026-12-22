@@ -21,7 +21,7 @@ export const defaultEnvironmentOptions: EnvironmentOptions = {
 
 // Deterministic locally generated sprite instead of Drei's remote default URL.
 let cloudSprite: string | undefined;
-function localCloudSprite() {
+export function localCloudSprite() {
   if (cloudSprite) return cloudSprite;
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = 128;

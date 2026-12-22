@@ -73,6 +73,20 @@ export type MenuItem =
 export function MenuBar({ menus }: { menus: { label: string; items: MenuItem[] }[] }) {
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const bar = useRef<HTMLDivElement>(null);
+  const hasAddMenu = menus.some(menu => menu.label === "Add");
+  useEffect(() => {
+    if (!hasAddMenu) return;
+    const onAdd = (event: KeyboardEvent) => {
+      const target = event.target;
+      if (event.defaultPrevented || !event.shiftKey || event.ctrlKey || event.metaKey || event.altKey ||
+          event.key.toLowerCase() !== "a" ||
+          (target instanceof HTMLElement && (target.isContentEditable || !!target.closest("input, textarea, select, [role='dialog']")))) return;
+      event.preventDefault();
+      setOpenMenu(menu => menu === "Add" ? null : "Add");
+    };
+    document.addEventListener("keydown", onAdd);
+    return () => document.removeEventListener("keydown", onAdd);
+  }, [hasAddMenu]);
 
   useEffect(() => {
     if (!openMenu) return;

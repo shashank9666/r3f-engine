@@ -30,9 +30,13 @@ Default is **Blender Dark** (neutral charcoal surfaces, Blender-orange selection
 
 Drag to orbit, right-drag to pan, scroll to zoom. Dropping any supported file anywhere in the viewport shows a full-viewport import overlay and routes to the same import pipeline as the toolbar.
 
-## Drei scene tools
+## Layout and scene tools
 
-- **Drei → Import model into scene** adds a GLB, glTF, FBX or VRM object beside the existing scene; select any matching local textures or .bin with the model. **Open Model** still opens the dedicated animation preview.
-- **Drei → Add rounded cube** places real Drei geometry in the scene. Select an item in the viewport or inspector to move, rotate, scale, hide, or remove it. Added objects live in the current browser session and are not serialized to scene JSON.
-- **Help → Drei examples (reference)** contains isolated examples, not editor options.
-- The web preview defaults to ACES Filmic when a scene does not specify a tone mapper. Explicit scene settings and viewport overrides take precedence.
+The web Layout workspace groups the application menus, 3D Viewport header, Outliner, Properties and playback strip. It follows Blender's layout patterns rather than duplicating all Blender workspaces or features.
+
+- **Add → Import model into scene** adds a GLB, glTF, FBX or VRM object alongside the current scene. Pick matching textures or .bin files together with the model. **Open Model** still opens the dedicated animation preview.
+- **Add → Rounded Cube** adds a mesh. **Add → Cloud** adds a cloud with editable color, opacity and volume. Select added objects in the Outliner or Properties, then use **Object → Move, Rotate or Scale**.
+- **Add → Decal on Surface** enters placement mode. Click a mesh in the opened scene to project the decal onto it; use **Esc** to cancel. Decals follow their target during physics playback and have an adjustable size.
+- **Shift+A** opens the viewport Add menu. The former labs are not part of the editor UI.
+- Added objects are browser-session edits and are not saved into the source scene JSON.
+- The web preview defaults to ACES Filmic unless the loaded scene or viewport override sets a different tone mapper.
