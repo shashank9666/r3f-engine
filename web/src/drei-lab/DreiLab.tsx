@@ -51,6 +51,7 @@ export function DreiLab({ onClose }: { onClose: () => void }) {
   useEffect(() => { if (filtered.length && !filtered.some(c => c.name === selected)) setSelected(filtered[0].name); }, [filtered, selected]);
 
   const current = allCells.find(c => c.name === selected) ?? filtered[0];
+  const Demo = current?.render;
 
   return <div className="drei-lab" ref={container}>
     <div className="drei-lab__head">
@@ -100,15 +101,15 @@ export function DreiLab({ onClose }: { onClose: () => void }) {
           <Canvas camera={{ position: [2.8, 2.2, 3.2], fov: 45 }} dpr={[1, 1.5]} gl={{ antialias: true }}>
             <Suspense fallback={null}>
               <color attach="background" args={["#1a1c1f"]} />
-              {current && !current.dom && <CellErrorBoundary key={current.name} name={current.name}>
-                {current.render()}
+              {current && Demo && !current.dom && <CellErrorBoundary key={current.name} name={current.name} inCanvas>
+                <Demo />
               </CellErrorBoundary>}
             </Suspense>
             <View.Port />
           </Canvas>
-          {current?.dom && <div className="drei-lab__dom">
+          {current?.dom && Demo && <div className="drei-lab__dom">
             <CellErrorBoundary key={current.name} name={current.name}>
-              {current.render()}
+              <Demo />
             </CellErrorBoundary>
           </div>}
         </div>

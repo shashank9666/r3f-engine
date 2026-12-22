@@ -4,11 +4,12 @@ import * as THREE from "three";
 import { cell, type LabCell } from "../types";
 import { CellLight, Spin } from "../utils";
 
+const sampleModel = `${import.meta.env.BASE_URL}models/loader-sample`;
 const svgTex = "data:image/svg+xml;utf8," + encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64'><rect width='64' height='64' fill='#f0953c'/></svg>`);
 
 export const assetsCells: LabCell[] = [
-  cell("Gltf", () => <Suspense fallback={<mesh><boxGeometry /><meshStandardMaterial color="#555" wireframe /></mesh>}><CellLight/><Gltf src="/models/does-not-exist.glb" /></Suspense>, "Gltf mounted (loads when src exists)"),
-  cell("Fbx", () => <Suspense fallback={<mesh><boxGeometry /><meshStandardMaterial color="#555" wireframe /></mesh>}><CellLight/><Fbx path="/models/does-not-exist.fbx" /></Suspense>, "Fbx mounted (loads when path exists)"),
+  cell("Gltf", () => <Suspense fallback={<mesh><boxGeometry /><meshStandardMaterial color="#555" wireframe /></mesh>}><CellLight/><Gltf src={`${sampleModel}.glb`} /></Suspense>, "Loads a bundled GLB sample offline"),
+  cell("Fbx", () => <Suspense fallback={<mesh><boxGeometry /><meshStandardMaterial color="#555" wireframe /></mesh>}><CellLight/><Fbx path={`${sampleModel}.fbx`} /></Suspense>, "Loads a bundled FBX sample offline"),
   cell("Ktx2", () => { void Ktx2; return <group><CellLight/><mesh><boxGeometry /><meshStandardMaterial color="#6fb6ff" /></mesh></group>; }, "Ktx2 referenced (requires KTX2 transcoder setup)"),
   cell("FaceLandmarker", () => { const F: any = FaceLandmarker; void FaceLandmarkerDefaults; return <group><CellLight/><mesh><sphereGeometry args={[0.5,24,24]} /><meshStandardMaterial color="#777" /></mesh><F basePath="" options={FaceLandmarkerDefaults.options as any}>{null as any}</F></group>; }, "FaceLandmarker mounted"),
   cell("FaceLandmarkerDefaults", () => { void FaceLandmarkerDefaults; return <group><CellLight/><mesh><boxGeometry /><meshStandardMaterial color="#9ad0ff" /></mesh></group>; }, "FaceLandmarkerDefaults referenced"),

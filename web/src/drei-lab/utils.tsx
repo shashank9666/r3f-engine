@@ -1,9 +1,10 @@
 import { Component, useRef, type ReactNode, type RefObject } from "react";
 import { useFrame } from "@react-three/fiber";
+import { Html } from "@react-three/drei";
 import { Color, Group, Mesh, type Object3D } from "three";
 
 export class CellErrorBoundary extends Component<
-  { children: ReactNode; name: string },
+  { children: ReactNode; name: string; inCanvas?: boolean },
   { error: string | null }
 > {
   state = { error: null as string | null };
@@ -12,10 +13,12 @@ export class CellErrorBoundary extends Component<
   }
   render() {
     if (this.state.error) {
-      return <div className="drei-lab__cell-error" title={this.state.error}>
+      const message = <div className="drei-lab__cell-error" role="status" title={this.state.error}>
         <strong>{this.props.name}</strong>
-        <span>Preview unavailable offline</span>
+        <span>Preview unavailable</span>
       </div>;
+      // A Fiber canvas cannot render DOM tags directly, even from an error boundary.
+      return this.props.inCanvas ? <Html center>{message}</Html> : message;
     }
     return this.props.children;
   }
