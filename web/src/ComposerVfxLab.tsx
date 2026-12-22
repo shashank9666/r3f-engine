@@ -1,7 +1,7 @@
 import { useFrame } from "@react-three/fiber";
 import { useEffect, useState } from "react";
 import { Add, compileShader, Mul, ShaderMaterialMaster, Sin, Time, Unit, Vec3, $, OneMinus } from "shader-composer";
-import { AdditiveBlending, Color, IcosahedronGeometry, ShaderMaterial, Vector2 } from "three";
+import { AdditiveBlending, Color, IcosahedronGeometry, InstancedBufferAttribute, ShaderMaterial, Vector2 } from "three";
 import {
   InstancedParticles,
   ParticleAttribute,
@@ -13,19 +13,28 @@ import {
 
 const PARTICLES = 256;
 
-/** Shim only this lab emitter's matrix attribute. No Three prototypes or other scenes change. */
+/** Adapt legacy VFX dirty ranges without changing Three globally. */
 function makeOldRangeCompatible(mesh: InstancedParticles) {
-  const attr = mesh.instanceMatrix;
   const upstream = mesh.onBeforeRender as () => void;
-  if ("updateRange" in attr) return () => upstream.call(mesh);
-  const pending = { offset: 0, count: -1 };
-  Object.defineProperty(attr, "updateRange", { value: pending, configurable: true });
+  const legacyRanges = new WeakMap<InstancedBufferAttribute, { offset: number; count: number }>();
   const flush = () => {
-    pending.count = -1;
+    // ParticleAttribute.write() adds new attributes lazily during emit().
+    const attributes = [mesh.instanceMatrix, ...Object.values(mesh.geometry.attributes)]
+      .filter((attr): attr is InstancedBufferAttribute => attr instanceof InstancedBufferAttribute);
+    for (const attr of attributes) {
+      if (!("updateRange" in attr)) {
+        const pending = { offset: 0, count: -1 };
+        Object.defineProperty(attr, "updateRange", { value: pending, configurable: true });
+        legacyRanges.set(attr, pending);
+      }
+      const pending = legacyRanges.get(attr);
+      if (pending) pending.count = -1;
+    }
     upstream.call(mesh);
-    // The first batch is flushed before the renderer uploads any buffers.
-    // Later writes add their dirty window to Three's own pending list.
-    if (pending.count > 0) attr.addUpdateRange(pending.offset, pending.count);
+    for (const attr of attributes) {
+      const pending = legacyRanges.get(attr);
+      if (pending && pending.count > 0) attr.addUpdateRange(pending.offset, pending.count);
+    }
   };
   mesh.onBeforeRender = flush;
   return flush;
