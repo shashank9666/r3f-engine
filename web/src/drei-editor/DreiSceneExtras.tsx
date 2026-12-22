@@ -152,7 +152,7 @@ export const defaultDreiExtras: DreiExtraState = {
   motionPathControls: { enabled: false },
   sampler: { enabled: false, count: 50 },
   helper: { enabled: false, type: "box" },
-  gltf: { enabled: false, src: "/models/Duck.glb", position: [3, 0, 0], scale: 1 },
+  gltf: { enabled: false, src: `${import.meta.env.BASE_URL}models/loader-sample.glb`, position: [3, 0, 0], scale: 1 },
   fbx: { enabled: false, src: "", position: [-3, 0, 0], scale: 0.01 },
   texture: { enabled: false, url: "https://threejs.org/examples/textures/uv_grid_opengl.jpg" },
   cubeTexture: { enabled: false, path: "https://threejs.org/examples/textures/cube/Bridge2/", ext: "jpg" },

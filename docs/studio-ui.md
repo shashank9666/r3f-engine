@@ -29,3 +29,10 @@ Default is **Blender Dark** (neutral charcoal surfaces, Blender-orange selection
 | `Esc` | Close active dialog or floating panel |
 
 Drag to orbit, right-drag to pan, scroll to zoom. Dropping any supported file anywhere in the viewport shows a full-viewport import overlay and routes to the same import pipeline as the toolbar.
+
+## Drei scene tools
+
+- **Drei → Import model into scene** adds a GLB, glTF, FBX or VRM object beside the existing scene; select any matching local textures or .bin with the model. **Open Model** still opens the dedicated animation preview.
+- **Drei → Add rounded cube** places real Drei geometry in the scene. Select an item in the viewport or inspector to move, rotate, scale, hide, or remove it. Added objects live in the current browser session and are not serialized to scene JSON.
+- **Help → Drei examples (reference)** contains isolated examples, not editor options.
+- The web preview defaults to ACES Filmic when a scene does not specify a tone mapper. Explicit scene settings and viewport overrides take precedence.

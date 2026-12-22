@@ -13,6 +13,7 @@ import { DreiViewport, defaultViewportOptions, type ViewportOptions } from "./Dr
 
 import { defaultEnvironmentOptions, type EnvironmentOptions } from "./DreiEnvironment";
 import { DreiSceneExtras, defaultDreiExtras, type DreiExtraState } from "./drei-editor/DreiSceneExtras";
+import { DreiScenePanel, SceneImportObject, type SceneImport, type SceneTool } from "./drei-editor/SceneImports";
 import { fractureGeometry } from "./FractureMesh";
 import { DirectSceneRender, ScenePostEffects, defaultBrowserEffects, type BrowserEffects } from "./PostEffects";
 import { Select, Selection } from "@react-three/postprocessing";
@@ -221,6 +222,21 @@ function Preview() {
   const modelInput = useRef<HTMLInputElement>(null);
   const vrmInput = useRef<HTMLInputElement>(null);
   const motionInput = useRef<HTMLInputElement>(null);
+  const sceneImportInput = useRef<HTMLInputElement>(null);
+  const [dreiItems, setDreiItems] = useState<SceneImport[]>([]);
+  const [dreiSelected, setDreiSelected] = useState<number | null>(null);
+  const [dreiMode, setDreiMode] = useState<SceneTool>("translate");
+  const nextSceneItem = useRef(0);
+  const sceneImportSession = useRef(0);
+  const sceneItemAssets = useRef(new Map<number, PreviewAsset>());
+  useEffect(() => () => {
+    sceneImportSession.current++;
+    const assets = [...sceneItemAssets.current.values()];
+    sceneItemAssets.current.clear();
+    if (assets.length) void import("./AnimationAsset").then(({ releaseAsset }) => {
+      for (const asset of assets) releaseAsset(asset.scene);
+    });
+  }, []);
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem("r3f-studio-theme", theme);
@@ -243,7 +259,7 @@ function Preview() {
   const [openPost, setOpenPost] = useState(false);
   const [display, setDisplay] = useState<DisplayOverrides>({});
   const [renderScale, setRenderScale] = useState(0);
-  const [engineRenderer, setEngineRenderer] = useState({ dpr: 1.5, exposure: 0, toneMapping: 'none' as 'none'|'neutral'|'aces', shadows: true });
+  const [engineRenderer, setEngineRenderer] = useState({ dpr: 1.5, shadows: true });
   const [enginePhysics, setEnginePhysics] = useState({ gravityY: scene.gravity_y ?? -9.81, debug: false, paused: false, wireframe: false, shadows: true });
   const [viewportOpts, setViewportOpts] = useState<ViewportOptions>(defaultViewportOptions);
   const [envOpts, setEnvOpts] = useState<EnvironmentOptions>(defaultEnvironmentOptions);
@@ -300,9 +316,10 @@ function Preview() {
     return () => window.removeEventListener("keydown", onKey);
   }, [dialog, animationOpen, openPost, clip, snapshot.clips, snapshot.time]);
   const post = Object.keys(overrides).length ? { ...scene.lighting?.post, ...overrides } : scene.lighting?.post;
-  const hasDisplayOverride = Object.keys(display).length > 0;
-  const previewLighting = useMemo(() => !hasDisplayOverride && post === scene.lighting?.post
-    ? scene.lighting : { ...scene.lighting, ...display, post }, [display, hasDisplayOverride, post, scene.lighting]);
+  const previewLighting = useMemo(() => ({
+    ...scene.lighting, ...display, post,
+    tone_mapping: display.tone_mapping ?? scene.lighting?.tone_mapping ?? "aces",
+  } as const), [display, post, scene.lighting]);
 
   function resetPost() {
     setOverrides({}); setDisplay({}); setBrowser(defaultBrowserEffects); setOutlined(-1); setPulse(0);
@@ -428,6 +445,57 @@ function Preview() {
   }
   function stopExportWebM() { const fn = (window as any).__r3fStopRecording; if (fn) fn(); }
 
+  function addDreiItem(id: number, name: string, asset?: PreviewAsset) {
+    setDreiItems(items => [...items, {
+      id, name, asset, visible: true,
+      position: [items.length % 2 === 0 ? -3 : 3, 1 + Math.floor(items.length / 2) * 1.5, 4],
+      rotation: [0, 0, 0], scale: [1, 1, 1],
+    }]);
+    setDreiSelected(id);
+    setInspectorOpen(true);
+  }
+
+  function patchDreiItem(id: number, patch: Partial<SceneImport>) {
+    setDreiItems(items => items.map(item => item.id === id ? { ...item, ...patch } : item));
+  }
+
+  function removeDreiItem(id: number) {
+    setDreiItems(items => items.filter(item => item.id !== id));
+    setDreiSelected(current => current === id ? null : current);
+    const asset = sceneItemAssets.current.get(id);
+    sceneItemAssets.current.delete(id);
+    if (asset) void import("./AnimationAsset").then(({ releaseAsset }) => releaseAsset(asset.scene));
+  }
+
+  function clearDreiItems() {
+    sceneImportSession.current++;
+    const assets = [...sceneItemAssets.current.values()];
+    sceneItemAssets.current.clear();
+    setDreiItems([]);
+    setDreiSelected(null);
+    if (assets.length) void import("./AnimationAsset").then(({ releaseAsset }) => {
+      for (const asset of assets) releaseAsset(asset.scene);
+    });
+  }
+
+  async function importDreiAsset(files: File[]) {
+    if (!files.length) return;
+    const id = ++nextSceneItem.current;
+    const session = sceneImportSession.current;
+    try {
+      const { loadPreviewAsset, previewModelFile, releaseAsset } = await import("./AnimationAsset");
+      const models = files.filter(file => previewModelFile.test(file.name));
+      if (models.length !== 1) throw Error("Select one GLB, glTF, FBX or VRM file and its matching local resources.");
+      const asset = await loadPreviewAsset(models[0], files.filter(file => file !== models[0]), id);
+      if (sceneImportSession.current !== session) { releaseAsset(asset.scene); return; }
+      sceneItemAssets.current.set(id, asset);
+      addDreiItem(id, asset.name, asset);
+      push("success", "Imported into scene: " + asset.name);
+    } catch (e) {
+      if (sceneImportSession.current === session) showError(e instanceof Error ? e.message : "Could not import into this scene.");
+    }
+  }
+
   async function open(files: File[]) {
     const mainAsset = files.find(f=>/\.(glb|gltf|vrm|fbx)$/i.test(f.name));
     const file = mainAsset ?? files[0];
@@ -455,6 +523,7 @@ function Preview() {
         throw Error(issue.path.join(".") + " · " + issue.message);
       }
       if (modelGeneration.current !== request) return;
+      clearDreiItems();
       closeModel();
       setScene(parsed.data);
       setVfxLab(false);
@@ -486,7 +555,6 @@ function Preview() {
     { kind: "item", label: "Engine Inspector", icon: "sliders", onSelect: () => setInspectorOpen(v => !v) },
     { kind: "item", label: "VFX Lab", icon: "bolt", disabled: !!model, onSelect: () => setVfxLab(v => !v) },
     { kind: "separator" },
-    { kind: "item", label: "Drei Lab (100% exports)", icon: "grid", onSelect: () => setDialog("drei-lab") },
     { kind: "item", label: "PostFX Lab (100% exports)", icon: "sparkles", onSelect: () => setDialog("postfx-lab") },
     { kind: "item", label: "Shader Composer Lab (100% exports)", icon: "bolt", onSelect: () => setDialog("shader-lab") },
     { kind: "item", label: "Composer Suite Lab (100% exports)", icon: "bolt", onSelect: () => setDialog("composer-suite-lab") },
@@ -513,7 +581,13 @@ function Preview() {
     { kind: "separator" },
     { kind: "item", label: "Reset Camera", icon: "home", onSelect: () => home(n => n + 1) },
   ];
+  const dreiMenu: MenuItem[] = [
+    { kind: "item", label: "Import model into scene", icon: "upload", onSelect: () => sceneImportInput.current?.click() },
+    { kind: "item", label: "Add rounded cube", icon: "cube", onSelect: () => addDreiItem(++nextSceneItem.current, "Rounded cube") },
+    { kind: "item", label: "Scene controls", icon: "sliders", onSelect: () => setInspectorOpen(true) },
+  ];
   const helpMenu: MenuItem[] = [
+    { kind: "item", label: "Drei examples (reference)", icon: "grid", onSelect: () => setDialog("drei-lab") },
     { kind: "item", label: "Keyboard & Controls", icon: "keyboard", onSelect: () => setDialog("shortcuts") },
     { kind: "item", label: "Studio Settings", icon: "settings", shortcut: "Ctrl ,", onSelect: () => setDialog("settings") },
   ];
@@ -538,6 +612,9 @@ function Preview() {
       <input type="file" ref={modelInput} aria-label="Local GLB file" hidden multiple
         accept=".glb,.gltf,.fbx,.vrm,.bin,.png,.jpg,.jpeg,.webp,.avif,.bmp,.tga"
         onChange={event => { void open(Array.from(event.currentTarget.files ?? [])); event.currentTarget.value = ""; }} />
+      <input type="file" ref={sceneImportInput} aria-label="Import model into current scene" hidden multiple
+        accept=".glb,.gltf,.fbx,.vrm,.bin,.png,.jpg,.jpeg,.webp,.avif,.bmp,.tga"
+        onChange={event => { void importDreiAsset(Array.from(event.currentTarget.files ?? [])); event.currentTarget.value = ""; }} />
       <input type="file" ref={vrmInput} aria-label="VRM avatar file" hidden accept=".vrm"
         title="VRM 1.0 (preferred) or VRM 0.x"
         onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ""; void selectVrmAvatar(file); }} />
@@ -554,7 +631,7 @@ function Preview() {
             </svg>
             R3F <span>ENGINE</span>
           </div>
-          <MenuBar menus={[{ label: "File", items: fileMenu }, { label: "View", items: viewMenu }, { label: "Help", items: helpMenu }]} />
+          <MenuBar menus={[{ label: "File", items: fileMenu }, { label: "View", items: viewMenu }, { label: "Drei", items: dreiMenu }, { label: "Help", items: helpMenu }]} />
           <div className="ui-appbar__doc"><b>{model?.name ?? scene.name}</b></div>
           <div className="ui-appbar__actions">
             <button className="icon-btn" aria-label="Toggle theme"
@@ -666,7 +743,7 @@ function Preview() {
                   </Physics>}
                 </Suspense>
                 <Suspense fallback={<DirectSceneRender />}>
-                  <ScenePostEffects lighting={previewLighting} displayTone={!!scene.lighting || hasDisplayOverride}
+                  <ScenePostEffects lighting={previewLighting} displayTone={previewLighting.tone_mapping !== "none"}
                     browser={model ? {...browser, outline:false, selectiveBloom:false} : browser} lut={lut} overlay={overlay} sun={sun} lights={lights}
                     hasSelection={!model && outlined >= 0} pulse={pulse} />
                 </Suspense>
@@ -674,6 +751,9 @@ function Preview() {
             );
             return needsSelection ? <Selection enabled>{sceneContent}</Selection> : sceneContent;
           })()}
+          {dreiItems.map(item => <SceneImportObject key={item.id} item={item} selected={dreiSelected === item.id}
+            mode={dreiMode} select={() => { setDreiSelected(item.id); setInspectorOpen(true); }}
+            update={patch => patchDreiItem(item.id, patch)} />)}
           {vfxLab && !model && <Suspense fallback={null}><ComposerVfxLab /></Suspense>}
           {studio && !model && <StudioShadows key={revision} scene={scene} />}
         </Canvas>
@@ -688,6 +768,8 @@ function Preview() {
       {inspectorOpen && <aside className="studio-inspector" aria-label="Engine inspector">
         <div className="studio-inspector__head"><span>Engine Inspector</span><button className="icon-btn" onClick={() => setInspectorOpen(false)} title="Close inspector"><Icon name="close" small /></button></div>
         <div className="studio-inspector__body">
+          {dreiItems.length > 0 && <DreiScenePanel items={dreiItems} selected={dreiSelected}
+            mode={dreiMode} onMode={setDreiMode} onSelect={setDreiSelected} onPatch={patchDreiItem} onRemove={removeDreiItem} />}
           <EngineInspector
             theme={theme}
             display={display}
@@ -698,8 +780,16 @@ function Preview() {
             setPost={(v) => setOverrides(o => ({ ...o, ...v }))}
             physics={enginePhysics}
             setPhysics={(v) => setEnginePhysics(p => ({ ...p, ...v }))}
-            renderer={engineRenderer}
-            setRenderer={(v) => { setEngineRenderer(p => ({ ...p, ...v })); if (v.toneMapping !== undefined) setDisplay(d => ({ ...d, tone_mapping: v.toneMapping })); if (v.exposure !== undefined) setDisplay(d => ({ ...d, exposure_ev: v.exposure })); }}
+            renderer={{...engineRenderer, toneMapping: previewLighting.tone_mapping, exposure: previewLighting.exposure_ev ?? 0}}
+            setRenderer={({dpr, shadows, toneMapping, exposure}) => {
+              if (dpr !== undefined || shadows !== undefined) setEngineRenderer(p => ({
+                dpr: dpr ?? p.dpr, shadows: shadows ?? p.shadows,
+              }));
+              if (toneMapping !== undefined || exposure !== undefined) setDisplay(d => ({
+                ...d, ...(toneMapping !== undefined && {tone_mapping: toneMapping}),
+                ...(exposure !== undefined && {exposure_ev: exposure}),
+              }));
+            }}
             viewport={viewportOpts}
             setViewport={setViewportOpts}
             env={envOpts}

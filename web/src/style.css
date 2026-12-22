@@ -36,3 +36,8 @@
 .ui-viewport{ min-height:0; height:100%; }
 .studio-inspector__body .leva-c-kWgxhW-bCBHqk-fill-true{ position:static !important; }
 main { height: 100dvh; display: flex; flex-direction: column; }
+
+/* Drei object tools operate on the current viewport, not the demo canvas. */
+.drei-scene-panel { display: grid; gap: 8px; padding: 12px; border-bottom: 1px solid var(--ui-border); }
+.drei-scene-panel small { color: var(--ui-text-soft); }
+.drei-scene-panel__actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
