@@ -446,3 +446,7 @@
 .drei-lab__cell-error { display: grid; gap: 4px; padding: 14px; color: var(--ui-text-soft); font-size: 12px; }
 .drei-lab__cell-error strong { color: var(--ui-danger); font-family: var(--ui-mono); }
 @media (max-width: 900px) { .drei-lab__body { grid-template-columns: 1fr; } .drei-lab__nav { max-height: 240px; border-right: 0; border-bottom: 1px solid var(--ui-border); } }
+
+.ui-menu__popover--add { min-width: 278px; max-height: min(68vh, 610px); overflow: auto; }
+.ui-menu__popover--add > input { position: sticky; top: 0; z-index: 1; width: 100%; min-width: 0; padding: 7px; background: var(--ui-surface); color: var(--ui-text); }
+.ui-menu__heading { padding: 10px 8px 3px; color: var(--ui-text-soft); font-size: 10px; font-weight: 700; letter-spacing: .045em; text-transform: uppercase; }

@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { createRoot } from "react-dom/client";
 import { Canvas, useThree } from "@react-three/fiber";
-import { BakeShadows } from "@react-three/drei";
+import { AsciiRenderer, BakeShadows } from "@react-three/drei";
 import { Physics, RigidBody, BallCollider, CuboidCollider, ConvexHullCollider } from "@react-three/rapier";
 import { BufferGeometry, Float32BufferAttribute, Color, MathUtils, Vector3, SRGBColorSpace, TextureLoader, type Texture, type Mesh, type HemisphereLight, type DirectionalLight, type AnimationClip } from "three";
 import { OutdoorSky, StudioShadows, GroundContactShadows, previewSun } from "./DreiEnvironment";
@@ -9,10 +9,11 @@ import { AnimatedModel, ModelBoundary, type PreviewRigActions } from "./LocalGlb
 import { AnimationPanel, type AnimationSnapshot } from "./AnimationPanel";
 import type { PreviewAsset } from "./AnimationAsset";
 import { vrmSpecLabel } from "./VrmAvatar";
-import { DreiViewport, defaultViewportOptions, type ViewportOptions } from "./DreiViewport";
+import { DreiViewport, defaultViewportOptions, type Navigation, type ViewportOptions } from "./DreiViewport";
 
 import { defaultEnvironmentOptions, type EnvironmentOptions } from "./DreiEnvironment";
 import { DreiScenePanel, PlaceSceneDecal, SceneImportObject, type DecalPlacement, type SceneImport, type SceneTool } from "./drei-editor/SceneImports";
+import { dreiAddCatalog, dreiLabel, mediaAccept, type DreiKind } from "./drei-editor/AddCatalog";
 import { fractureGeometry } from "./FractureMesh";
 import { DirectSceneRender, ScenePostEffects, defaultBrowserEffects, type BrowserEffects } from "./PostEffects";
 import { Select, Selection } from "@react-three/postprocessing";
@@ -198,6 +199,13 @@ function Preview() {
   const vrmInput = useRef<HTMLInputElement>(null);
   const motionInput = useRef<HTMLInputElement>(null);
   const sceneImportInput = useRef<HTMLInputElement>(null);
+  const mediaInput = useRef<HTMLInputElement>(null);
+  const pendingDreiMedia = useRef<DreiKind | null>(null);
+  const sceneMediaSources = useRef(new Map<number,string>());
+  const streams = useRef(new Map<number,MediaStream>());
+  const pendingCaptures = useRef(new Map<number,symbol>());
+  const [asciiView, setAsciiView] = useState(false);
+  const [dreiCamera, setDreiCamera] = useState<number | null>(null);
   const [dreiItems, setDreiItems] = useState<SceneImport[]>([]);
   const [dreiSelected, setDreiSelected] = useState<number | null>(null);
   const [dreiMode, setDreiMode] = useState<SceneTool>("translate");
@@ -208,6 +216,11 @@ function Preview() {
   const sceneItemAssets = useRef(new Map<number, PreviewAsset>());
   useEffect(() => () => {
     sceneImportSession.current++;
+    for (const stream of streams.current.values()) stream.getTracks().forEach(track => track.stop());
+    streams.current.clear();
+    pendingCaptures.current.clear();
+    for (const url of sceneMediaSources.current.values()) URL.revokeObjectURL(url);
+    sceneMediaSources.current.clear();
     const assets = [...sceneItemAssets.current.values()];
     sceneItemAssets.current.clear();
     if (assets.length) void import("./AnimationAsset").then(({ releaseAsset }) => {
@@ -420,7 +433,7 @@ function Preview() {
   }
   function stopExportWebM() { const fn = (window as any).__r3fStopRecording; if (fn) fn(); }
 
-  function addDreiItem(id: number, name: string, asset?: PreviewAsset, extra?: Pick<SceneImport, "cloud"|"decal">) {
+  function addDreiItem(id: number, name: string, asset?: PreviewAsset, extra?: Partial<Omit<SceneImport, "id"|"name"|"asset">>) {
     setDreiItems(items => [...items, {
       id, name, asset, visible: true,
       position: [items.length % 2 === 0 ? -3 : 3, 1 + Math.floor(items.length / 2) * 1.5, 4],
@@ -431,18 +444,101 @@ function Preview() {
     setInspectorOpen(true);
   }
 
+  function addDreiKind(kind: DreiKind, file?: File) {
+    const accept = mediaAccept[kind];
+    if (accept && !file) {
+      pendingDreiMedia.current = kind;
+      if (mediaInput.current) {
+        mediaInput.current.accept = accept;
+        mediaInput.current.click();
+      }
+      return;
+    }
+    if (file && !accept?.split(",").some(ext => file.name.toLowerCase().endsWith(ext))) {
+      showError("Choose a supported file for " + dreiLabel(kind).replace("…","") + ".");
+      return;
+    }
+    if (["environment","hdri","contact","sky","accumulative"].includes(kind)) {
+      const existing = dreiItems.find(item => item.kind === kind);
+      if (existing) { setDreiSelected(existing.id); setInspectorOpen(true); return; }
+    }
+    const id = ++nextSceneItem.current;
+    const extra: Partial<SceneImport> = {kind};
+    if (file) {
+      const url = URL.createObjectURL(file);
+      sceneMediaSources.current.set(id,url);
+      extra.source = kind === "hdri" ? url + "#asset." + file.name.split(".").pop()!.toLowerCase() : url;
+    }
+    if (!["sky","stars","environment","perspective","orthographic","audio","image","video","svg","splat","ktx2","monitor","screenFeed","webcamFeed","hdri"].includes(kind))
+      extra.color = kind === "contact" || kind === "accumulative" || kind === "shadow" ? "#17232d" : kind === "spot" || kind === "lightformer" ? "#fff1d7" : "#73c9bb";
+    if (!["box","sphere","circle","cone","cylinder","capsule","plane","torus","torusKnot","ring","tetrahedron","octahedron","icosahedron","dodecahedron","polyhedron","shape","extrude","lathe","tube","label","image","video","svg","splat","grid","backdrop","reflection","edges","gradient","instances","sampled","ktx2","screenFeed","webcamFeed","monitor"].includes(kind))
+      extra.strength = kind === "perspective" ? 50 : kind === "orthographic" ? 46 : kind === "sprite" ? 4 : kind === "contact" || kind === "accumulative" || kind === "audio" ? 0.65 : 1;
+    if (["text","text3d","billboard","label","screenLabel","sizedLabel"].includes(kind)) extra.text = kind === "label" ? "Label" : "Text";
+    if (["environment","hdri","sky","stars","shadow","contact","accumulative","grid"].includes(kind)) extra.position = [0, kind === "environment" || kind === "sky" || kind === "stars" ? 0 : 0.02, 0];
+    if (kind === "backdrop") extra.position = [0,-0.7,-5];
+    if (kind === "spot" || kind === "lightformer") extra.position = [-2,3,1];
+    if (kind === "perspective" || kind === "orthographic") {
+      extra.position = [7,5,11];
+      extra.rotation = [-0.31,0.55,0];
+    }
+    if (kind === "monitor") extra.feedCamera = dreiItems.find(item => item.kind === "perspective" || item.kind === "orthographic")?.id;
+    if (kind === "hdri" || kind === "environment") {
+      const other = dreiItems.find(item => item.kind === "environment" || item.kind === "hdri");
+      if (other) removeDreiItem(other.id);
+    }
+    addDreiItem(id, file?.name ?? dreiLabel(kind), undefined, extra);
+  }
+
   function placeDecal(decal: DecalPlacement) {
     lastDecalPlacement.current = performance.now();
     setPlacingDecal(false);
     addDreiItem(++nextSceneItem.current, "Surface decal", undefined, {decal});
   }
 
+  function stopCapture(id:number) {
+    pendingCaptures.current.delete(id);
+    const stream = streams.current.get(id);
+    streams.current.delete(id);
+    stream?.getTracks().forEach(track => track.stop());
+  }
+
+  async function captureDreiMedia(item:SceneImport) {
+    if (streams.current.has(item.id)) {
+      stopCapture(item.id); patchDreiItem(item.id,{stream:undefined}); return;
+    }
+    if (pendingCaptures.current.has(item.id)) return;
+    const request = Symbol();
+    pendingCaptures.current.set(item.id,request);
+    try {
+      const stream = item.kind === "screenFeed" ? await navigator.mediaDevices.getDisplayMedia({video:true,audio:false})
+        : await navigator.mediaDevices.getUserMedia({video:true,audio:false});
+      if (pendingCaptures.current.get(item.id) !== request) { stream.getTracks().forEach(track => track.stop()); return; }
+      streams.current.set(item.id,stream);
+      for (const track of stream.getVideoTracks()) track.addEventListener("ended", () => {
+        if (streams.current.get(item.id) === stream) { stopCapture(item.id); patchDreiItem(item.id,{stream:undefined}); }
+      },{once:true});
+      patchDreiItem(item.id,{stream});
+    } catch (error) {
+      if (pendingCaptures.current.get(item.id) === request) showError(error instanceof Error ? error.message : "Capture was not started.");
+    } finally { if (pendingCaptures.current.get(item.id) === request) pendingCaptures.current.delete(item.id); }
+  }
+
   function patchDreiItem(id: number, patch: Partial<SceneImport>) {
+    if (patch.visible === false) {
+      setDreiCamera(cameraId => cameraId === id ? null : cameraId);
+      stopCapture(id);
+      patch = {...patch,stream:undefined};
+    }
     setDreiItems(items => items.map(item => item.id === id ? { ...item, ...patch } : item));
   }
 
   function removeDreiItem(id: number) {
-    setDreiItems(items => items.filter(item => item.id !== id));
+    stopCapture(id);
+    setDreiItems(items => items.filter(item => item.id !== id).map(item => item.feedCamera === id ? {...item,feedCamera:undefined} : item));
+    setDreiCamera(cameraId => cameraId === id ? null : cameraId);
+    const url = sceneMediaSources.current.get(id);
+    sceneMediaSources.current.delete(id);
+    if (url) URL.revokeObjectURL(url);
     setDreiSelected(current => current === id ? null : current);
     const asset = sceneItemAssets.current.get(id);
     sceneItemAssets.current.delete(id);
@@ -451,6 +547,10 @@ function Preview() {
 
   function clearDreiItems() {
     setPlacingDecal(false);
+    setDreiCamera(null);
+    for (const id of [...streams.current.keys(),...pendingCaptures.current.keys()]) stopCapture(id);
+    for (const url of sceneMediaSources.current.values()) URL.revokeObjectURL(url);
+    sceneMediaSources.current.clear();
     sceneImportSession.current++;
     const assets = [...sceneItemAssets.current.values()];
     sceneItemAssets.current.clear();
@@ -545,9 +645,25 @@ function Preview() {
     { kind: "item", label: "Animation and Rig", icon: "film", disabled: !model, onSelect: () => setAnimationOpen(v => !v) },
   ];
   const viewportMenu: MenuItem[] = [
-    { kind: "item", label: "Reset view", icon: "home", onSelect: () => home(n => n + 1) },
+    { kind: "item", label: "Reset view", icon: "home", onSelect: () => { setDreiCamera(null); home(n => n + 1); } },
     { kind: "item", label: viewportOpts.showGrid ? "Hide grid" : "Show grid", icon: "grid",
       onSelect: () => setViewportOpts(v => ({...v,showGrid:!v.showGrid})) },
+    { kind: "item", label: viewportOpts.viewCube ? "Use axis gizmo" : "Use view cube",
+      onSelect: () => setViewportOpts(v => ({...v,showGizmo:true,viewCube:!v.viewCube})) },
+    { kind: "item", label: asciiView ? "Use shaded viewport" : "Use ASCII viewport",
+      onSelect: () => setAsciiView(v => !v) },
+    { kind: "heading", label: "Navigation" },
+    ...([["orbit","Orbit"],["map","Map navigation"],["trackball","Trackball"],["arcball","Arcball"],["smooth","Smooth camera"],["fly","Fly (WASD)"]] as const).map(([kind,label]): MenuItem => ({
+      kind:"item",label: (viewportOpts.navigation ?? "orbit") === kind ? label + " ✓" : label,
+      onSelect:() => { setDreiCamera(null); setViewportOpts(v => ({...v,navigation:kind as Navigation})); },
+    })),
+    { kind:"heading", label:"Diagnostics" },
+    { kind:"item", label:viewportOpts.diagnostics === "fps" ? "Hide FPS panel" : "Show FPS panel",
+      onSelect:() => setViewportOpts(v => ({...v,diagnostics:v.diagnostics === "fps" ? undefined : "fps"})) },
+    { kind:"item", label:viewportOpts.diagnostics === "gpu" ? "Hide GPU stats" : "Show GPU stats",
+      onSelect:() => setViewportOpts(v => ({...v,diagnostics:v.diagnostics === "gpu" ? undefined : "gpu"})) },
+    { kind:"item", label:viewportOpts.adaptiveEvents ? "Disable adaptive picking" : "Enable adaptive picking",
+      onSelect:() => setViewportOpts(v => ({...v,adaptiveEvents:!v.adaptiveEvents})) },
   ];
   const addMenu: MenuItem[] = [
     { kind: "item", label: "Import model into scene", icon: "upload", onSelect: () => sceneImportInput.current?.click() },
@@ -558,6 +674,12 @@ function Preview() {
       disabled: !!model, onSelect: () => setPlacingDecal(v => !v) },
     { kind: "item", label: vfxLab ? "Remove Particle Emitter" : "Particle Emitter", icon: "bolt",
       disabled: !!model, onSelect: () => setVfxLab(v => !v) },
+    ...Object.entries(dreiAddCatalog).flatMap(([group,items]): MenuItem[] => [
+      {kind:"heading",label:group},
+      ...Object.entries(items).map(([kind,label]): MenuItem => ({
+        kind:"item",label,onSelect:() => addDreiKind(kind as DreiKind),
+      })),
+    ]),
   ];
   const objectMenu: MenuItem[] = [
     ...(["translate","rotate","scale"] as const).map((mode): MenuItem => ({
@@ -595,6 +717,11 @@ function Preview() {
       <input type="file" ref={sceneImportInput} aria-label="Import model into current scene" hidden multiple
         accept=".glb,.gltf,.fbx,.vrm,.bin,.png,.jpg,.jpeg,.webp,.avif,.bmp,.tga"
         onChange={event => { void importDreiAsset(Array.from(event.currentTarget.files ?? [])); event.currentTarget.value = ""; }} />
+      <input type="file" ref={mediaInput} aria-label="Import Drei media into scene" hidden onChange={event => {
+        const file = event.currentTarget.files?.[0], kind = pendingDreiMedia.current;
+        event.currentTarget.value = ""; pendingDreiMedia.current = null;
+        if (kind && file) addDreiKind(kind,file);
+      }} />
       <input type="file" ref={vrmInput} aria-label="VRM avatar file" hidden accept=".vrm"
         title="VRM 1.0 (preferred) or VRM 0.x"
         onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ""; void selectVrmAvatar(file); }} />
@@ -698,7 +825,7 @@ function Preview() {
           <StageLight settings={previewLighting} skyActive={outdoor} hemi={hemi} beam={beam}
             rays={browser.godRays && post?.enabled !== false} setSun={setSun} />
           {outdoor && <OutdoorSky settings={scene.lighting} withClouds={clouds} />}
-          <DreiViewport reset={camera} shot={model ? undefined : scene.shot_camera} model={!!model} options={viewportOpts} />
+          <DreiViewport reset={camera} shot={model ? undefined : scene.shot_camera} model={!!model} options={asciiView ? {...viewportOpts,showGizmo:false} : viewportOpts} cameraLocked={dreiCamera !== null} />
           {(() => {
             const needsSelection = !model && (browser.outline || browser.selectiveBloom) && post?.enabled !== false;
             const sceneContent = (
@@ -714,19 +841,22 @@ function Preview() {
                     {contactShadows && <GroundContactShadows key={revision} scene={scene} />}
                   </Physics>}
                 </Suspense>
-                <Suspense fallback={<DirectSceneRender lighting={previewLighting} />}>
+                {asciiView ? <AsciiRenderer color bgColor="#121820" resolution={0.12} /> : <Suspense fallback={<DirectSceneRender lighting={previewLighting} />}>
                   <ScenePostEffects lighting={previewLighting} displayTone={previewLighting.tone_mapping !== "none"}
                     browser={model ? {...browser, outline:false, selectiveBloom:false} : browser} lut={lut} overlay={overlay} sun={sun} lights={lights}
                     hasSelection={!model && outlined >= 0} pulse={pulse} />
-                </Suspense>
+                </Suspense>}
               </>
             );
             return needsSelection ? <Selection enabled>{sceneContent}</Selection> : sceneContent;
           })()}
           {placingDecal && !model && <PlaceSceneDecal place={placeDecal} />}
-          {dreiItems.map(item => <SceneImportObject key={item.id} item={item} selected={dreiSelected === item.id}
+          {dreiItems.map(item => <ModelBoundary key={item.id} report={() => {
+            setDreiCamera(id => id === item.id ? null : id);
+            showError("Could not render " + item.name + ". Other scene objects are unchanged.");
+          }}><SceneImportObject item={item} cameraActive={dreiCamera === item.id} selected={dreiCamera === null && dreiSelected === item.id}
             mode={dreiMode} select={() => { if (placingDecal || performance.now() - lastDecalPlacement.current < 160) return; setDreiSelected(item.id); setInspectorOpen(true); }}
-            update={patch => patchDreiItem(item.id, patch)} />)}
+            update={patch => patchDreiItem(item.id, patch)} /></ModelBoundary>)}
           {vfxLab && !model && <Suspense fallback={null}><ComposerVfxLab /></Suspense>}
           {studio && !model && <StudioShadows key={revision} scene={scene} />}
         </Canvas>
@@ -759,7 +889,7 @@ function Preview() {
         <div className="studio-inspector__head"><span>Properties</span><button className="icon-btn" onClick={() => setInspectorOpen(false)} title="Close inspector"><Icon name="close" small /></button></div>
         <div className="studio-inspector__body">
           {dreiItems.length > 0 && <DreiScenePanel items={dreiItems} selected={dreiSelected}
-            mode={dreiMode} onMode={setDreiMode} onSelect={setDreiSelected} onPatch={patchDreiItem} onRemove={removeDreiItem} />}
+            mode={dreiMode} onMode={setDreiMode} onSelect={setDreiSelected} onPatch={patchDreiItem} onRemove={removeDreiItem} activeCamera={dreiCamera} viewCamera={setDreiCamera} capture={item => void captureDreiMedia(item)} />}
           <EngineInspector
             theme={theme}
             display={display}

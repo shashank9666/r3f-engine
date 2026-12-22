@@ -68,11 +68,18 @@ export function Modal({ open, onClose, title, subtitle, icon, size = "md", child
 
 export type MenuItem =
   | { kind: "item"; label: string; icon?: IconName; shortcut?: string; onSelect: () => void; disabled?: boolean }
-  | { kind: "separator" };
+  | { kind: "separator" }
+  | { kind: "heading"; label: string };
 
 export function MenuBar({ menus }: { menus: { label: string; items: MenuItem[] }[] }) {
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const bar = useRef<HTMLDivElement>(null);
+  const search = useRef<HTMLInputElement>(null);
+  const [query, setQuery] = useState("");
+  useEffect(() => {
+    setQuery("");
+    if (openMenu === "Add") search.current?.focus();
+  }, [openMenu]);
   const hasAddMenu = menus.some(menu => menu.label === "Add");
   useEffect(() => {
     if (!hasAddMenu) return;
@@ -110,9 +117,16 @@ export function MenuBar({ menus }: { menus: { label: string; items: MenuItem[] }
             {menu.label}
           </button>
           {openMenu === menu.label && (
-            <div className="ui-menu__popover" role="menu">
-              {menu.items.map((item, i) => item.kind === "separator"
+            <div className={`ui-menu__popover${menu.label === "Add" ? " ui-menu__popover--add" : ""}`} role="menu" aria-label={menu.label}>
+              {menu.label === "Add" && <input ref={search} aria-label="Search Add menu" placeholder="Search Add menu…" value={query}
+                onChange={e => setQuery(e.currentTarget.value)} onKeyDown={e => {
+                  if (e.key === "Enter") { e.preventDefault(); e.currentTarget.parentElement?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.click(); }
+                  if (e.key === "ArrowDown") { e.preventDefault(); e.currentTarget.parentElement?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus(); }
+                }} />}
+              {menu.items.filter(item => menu.label !== "Add" || !query.trim() ||
+                item.kind === "item" && item.label.toLowerCase().includes(query.trim().toLowerCase())).map((item, i) => item.kind === "separator"
                 ? <div className="ui-menu__sep" key={i} role="separator" />
+                : item.kind === "heading" ? <div className="ui-menu__heading" key={item.label}>{item.label}</div>
                 : <button role="menuitem" key={item.label} disabled={item.disabled}
                     onClick={() => { setOpenMenu(null); item.onSelect(); }}>
                     {item.icon && <Icon name={item.icon} small />}
