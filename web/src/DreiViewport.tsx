@@ -7,7 +7,30 @@ import type { Scene } from "./scene";
 const homeTarget = [0, 1.12, 0] as const;
 const homeEye = [9.6, 10.22, 15.66] as const;
 
-function PreviewOrbit({ shot, model }: { shot: Scene["shot_camera"]; model: boolean }) {
+export type OrbitOptions = {
+  enableDamping: boolean; dampingFactor: number; minDistance: number; maxDistance: number;
+  enablePan: boolean; enableZoom: boolean; enableRotate: boolean;
+  minPolarAngle: number; maxPolarAngle: number; minAzimuthAngle: number; maxAzimuthAngle: number;
+  panSpeed: number; rotateSpeed: number; zoomSpeed: number; autoRotate: boolean; autoRotateSpeed: number;
+};
+export type GridOptions = {
+  cellSize: number; cellThickness: number; cellColor: string;
+  sectionSize: number; sectionThickness: number; sectionColor: string;
+  fadeDistance: number; fadeStrength: number; infiniteGrid: boolean;
+};
+export type GizmoOptions = {
+  alignment: "top-left" | "top-right" | "bottom-left" | "bottom-right";
+  marginX: number; marginY: number; axisColors: [string, string, string]; labelColor: string;
+};
+export type ViewportOptions = { orbit: OrbitOptions; grid: GridOptions; gizmo: GizmoOptions; showGrid: boolean; showGizmo: boolean };
+export const defaultViewportOptions: ViewportOptions = {
+  orbit: { enableDamping: false, dampingFactor: 0.05, minDistance: 0.4, maxDistance: 750, enablePan: true, enableZoom: true, enableRotate: true, minPolarAngle: 0, maxPolarAngle: Math.PI, minAzimuthAngle: -Infinity, maxAzimuthAngle: Infinity, panSpeed: 1, rotateSpeed: 1, zoomSpeed: 1, autoRotate: false, autoRotateSpeed: 2 },
+  grid: { cellSize: 1, cellThickness: 0.7, cellColor: "#647e98", sectionSize: 10, sectionThickness: 1.15, sectionColor: "#7590a6", fadeDistance: 80, fadeStrength: 1.4, infiniteGrid: false },
+  gizmo: { alignment: "bottom-right", marginX: 66, marginY: 66, axisColors: ["#ed6757", "#9ac962", "#6196eb"], labelColor: "white" },
+  showGrid: true, showGizmo: true,
+};
+
+function PreviewOrbit({ shot, model, options }: { shot: Scene["shot_camera"]; model: boolean; options: OrbitOptions }) {
   const { camera, size } = useThree();
   const orbit = useRef<ComponentRef<typeof OrbitControls>>(null);
 
@@ -35,20 +58,29 @@ function PreviewOrbit({ shot, model }: { shot: Scene["shot_camera"]; model: bool
     }
   }, [camera, size]);
 
-  return <OrbitControls ref={orbit} makeDefault enableDamping={false} minDistance={0.4} maxDistance={750} />;
+  return <OrbitControls ref={orbit} makeDefault enableDamping={options.enableDamping} dampingFactor={options.dampingFactor}
+    minDistance={options.minDistance} maxDistance={options.maxDistance}
+    enablePan={options.enablePan} enableZoom={options.enableZoom} enableRotate={options.enableRotate}
+    minPolarAngle={options.minPolarAngle} maxPolarAngle={options.maxPolarAngle}
+    minAzimuthAngle={options.minAzimuthAngle === -Infinity ? undefined : options.minAzimuthAngle}
+    maxAzimuthAngle={options.maxAzimuthAngle === Infinity ? undefined : options.maxAzimuthAngle}
+    panSpeed={options.panSpeed} rotateSpeed={options.rotateSpeed} zoomSpeed={options.zoomSpeed}
+    autoRotate={options.autoRotate} autoRotateSpeed={options.autoRotateSpeed} />;
 }
 
 /** Unlit editor guides only; no external environment textures or font requests. */
-export function DreiViewport({ reset, shot, model = false }: { reset: number; shot: Scene["shot_camera"]; model?: boolean }) {
+export function DreiViewport({ reset, shot, model = false, options = defaultViewportOptions }: { reset: number; shot: Scene["shot_camera"]; model?: boolean; options?: ViewportOptions }) {
+  const g = options.grid;
+  const gz = options.gizmo;
   return <>
-    <PreviewOrbit key={reset} shot={shot} model={model} />
-    <Grid args={[100, 100]} position-y={-0.679}
-      cellSize={1} cellThickness={0.7} cellColor="#647e98"
-      sectionSize={10} sectionThickness={1.15} sectionColor="#7590a6"
-      fadeDistance={80} fadeStrength={1.4} />
+    <PreviewOrbit key={reset} shot={shot} model={model} options={options.orbit} />
+    {options.showGrid && <Grid args={[100, 100]} position-y={-0.679}
+      cellSize={g.cellSize} cellThickness={g.cellThickness} cellColor={g.cellColor}
+      sectionSize={g.sectionSize} sectionThickness={g.sectionThickness} sectionColor={g.sectionColor}
+      fadeDistance={g.fadeDistance} fadeStrength={g.fadeStrength} infiniteGrid={g.infiniteGrid} />}
     {/* Draw the orientation overlay after the scene composer. */}
-    <GizmoHelper alignment="bottom-right" margin={[66, 66]} renderPriority={2}>
-      <GizmoViewport axisColors={["#ed6757", "#9ac962", "#6196eb"]} labelColor="white" />
-    </GizmoHelper>
+    {options.showGizmo && <GizmoHelper alignment={gz.alignment} margin={[gz.marginX, gz.marginY]} renderPriority={2}>
+      <GizmoViewport axisColors={gz.axisColors} labelColor={gz.labelColor} />
+    </GizmoHelper>}
   </>;
 }

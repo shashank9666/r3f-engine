@@ -8,12 +8,45 @@ import { OutdoorSky, StudioShadows, GroundContactShadows, previewSun } from "./D
 import { AnimatedModel, ModelBoundary, type PreviewRigActions } from "./LocalGlbModel";
 import { AnimationPanel, type AnimationSnapshot } from "./AnimationPanel";
 import type { PreviewAsset } from "./AnimationAsset";
-import { DreiViewport } from "./DreiViewport";
+import { vrmSpecLabel } from "./VrmAvatar";
+import { DreiViewport, defaultViewportOptions, type ViewportOptions } from "./DreiViewport";
+
+import { defaultEnvironmentOptions, type EnvironmentOptions } from "./DreiEnvironment";
+import { DreiSceneExtras, defaultDreiExtras, type DreiExtraState } from "./drei-editor/DreiSceneExtras";
 import { fractureGeometry } from "./FractureMesh";
-import { ScenePostEffects, defaultBrowserEffects, type BrowserEffects } from "./PostEffects";
+import { DirectSceneRender, ScenePostEffects, defaultBrowserEffects, type BrowserEffects } from "./PostEffects";
 import { Select, Selection } from "@react-three/postprocessing";
 import { parsePreviewLut, type PreviewLut } from "./PreviewLut";
 import { PostPanel, type DisplayOverrides, type PostOverrides } from "./PostPanel";
+import { Icon } from "./ui/Icons";
+import { MenuBar, type MenuItem } from "./ui/Modal";
+import { OpenFileModal, SettingsModal, ShortcutsModal } from "./ui/Dialogs";
+import { ToastStack, useToasts } from "./ui/Toasts";
+import { DreiLab } from "./drei-lab/DreiLab";
+import { EngineInspector } from "./ui/EngineInspector";
+import { DreiExtrasInspector } from "./ui/DreiExtrasInspector";
+import { PostFxLab } from "./postfx-lab/PostFxLab";
+import { ShaderLab } from "./shader-lab/ShaderLab";
+import { ThreeLab } from "./three-lab/ThreeLab";
+import { FiberLab } from "./fiber-lab/FiberLab";
+import { RapierLab } from "./rapier-lab/RapierLab";
+import { VrmLab } from "./vrm-lab/VrmLab";
+import ComposerSuiteLab from "./composer-suite-lab/ComposerSuiteLab";
+import { Lab_leva } from "./labs/leva/Lab";
+import { Lab_zustand } from "./labs/zustand/Lab";
+import { Lab_maath } from "./labs/maath/Lab";
+import { Lab_use_gesture } from "./labs/use-gesture/Lab";
+import { Lab_miniplex } from "./labs/miniplex/Lab";
+import { Lab_jotai } from "./labs/jotai/Lab";
+import { Lab_valtio } from "./labs/valtio/Lab";
+import { Lab_spring_three } from "./labs/spring-three/Lab";
+import { Lab_framer_motion } from "./labs/framer-motion/Lab";
+import { Lab_gltfjsx } from "./labs/gltfjsx/Lab";
+import { Lab_csg } from "./labs/csg/Lab";
+import { Lab_xr } from "./labs/xr/Lab";
+import { Lab_a11y } from "./labs/a11y/Lab";
+import { Lab_gpu_pathtracer } from "./labs/gpu-pathtracer/Lab";
+import { Lab_test_renderer } from "./labs/test-renderer/Lab";
 import example from "../../scenes/drop-yard.json";
 import { materialSurface, schema, type SceneObject, type Scene } from "./scene";
 import "./style.css";
@@ -92,7 +125,7 @@ function octantMesh(size: SceneObject["size"], sign: number) {
   return { geometry, hull: new Float32Array(positions) };
 }
 
-function Body({ object }: { object: SceneObject }) {
+function useBodyVisual(object: SceneObject) {
   const [x, y, z] = object.size;
   const [rx, ry, rz] = object.rotation.map(MathUtils.degToRad);
   const [r, g, b] = object.color;
@@ -105,37 +138,62 @@ function Body({ object }: { object: SceneObject }) {
   const shard = useMemo(() => fracture ? fractureGeometry(fracture,[x,y,z])
     : sign ? octantMesh([x, y, z], sign) : null, [fracture, sign, x, y, z]);
   useEffect(() => () => { shard?.geometry.dispose(); }, [shard]);
+  return { x,y,z, rx,ry,rz, color, mat, sphere, sign, fracture, cutColor, shard };
+}
+
+function BodyMesh({ object }: { object: SceneObject }) {
+  const v = useBodyVisual(object);
+  if (object.volume?.kind === "blocking") return null;
+  return (
+    <mesh castShadow receiveShadow name={object.name} position={object.position} rotation={[v.rx, v.ry, v.rz]}>
+      {v.shard
+        ? <primitive object={v.shard.geometry} attach="geometry" />
+        : v.sphere ? <sphereGeometry args={[v.x / 2, 48, 32]} />
+        : <boxGeometry args={object.size} />}
+      <meshStandardMaterial attach={v.fracture ? "material-0" : "material"} color={v.color} roughness={v.mat?.roughness ?? 0.46}
+        metalness={v.mat?.metallic ?? 0} emissive={v.mat ? new Color().setRGB(...v.mat.emission) : undefined} />
+      {v.cutColor && <meshStandardMaterial attach="material-1" color={v.cutColor} roughness={.85} />}
+    </mesh>
+  );
+}
+
+function PlainScene({ scene, outlined: _outlined }: { scene: Scene; outlined: number }) {
+  return <>{scene.objects.map((o, index) => <BodyMesh key={index} object={o} />)}</>;
+}
+
+function Body({ object }: { object: SceneObject }) {
+  const v = useBodyVisual(object);
   const contact = { friction: object.friction, restitution: object.restitution };
   if (object.volume) {
     if (object.volume.kind !== "blocking") return null;
-    return <RigidBody type="fixed" position={object.position} rotation={[rx,ry,rz]} colliders={false}>
-      <CuboidCollider args={[x / 2,y / 2,z / 2]} {...contact} />
+    return <RigidBody type="fixed" position={object.position} rotation={[v.rx,v.ry,v.rz]} colliders={false}>
+      <CuboidCollider args={[v.x / 2, v.y / 2, v.z / 2]} {...contact} />
     </RigidBody>;
   }
   return (
     <RigidBody
       type={object.dynamic ? "dynamic" : "fixed"}
       position={object.position}
-      rotation={[rx, ry, rz]}
+      rotation={[v.rx, v.ry, v.rz]}
       ccd={object.dynamic}
       colliders={false}
     >
-      {object.collision_shape === "box_bounds" && sign
-        ? <CuboidCollider args={[x / 4, y / 4, z / 4]} position={[sign * x / 16, y / 16, z / 16]} {...contact} />
+      {object.collision_shape === "box_bounds" && v.sign
+        ? <CuboidCollider args={[v.x / 4, v.y / 4, v.z / 4]} position={[v.sign * v.x / 16, v.y / 16, v.z / 16]} {...contact} />
         : object.collision_shape === "box_bounds"
-        ? <CuboidCollider args={[x / 2, y / 2, z / 2]} {...contact} />
-        : shard
-        ? <ConvexHullCollider args={[shard.hull]} {...contact} />
-        : sphere ? <BallCollider args={[x / 2]} {...contact} />
-        : <CuboidCollider args={[x / 2, y / 2, z / 2]} {...contact} />}
+        ? <CuboidCollider args={[v.x / 2, v.y / 2, v.z / 2]} {...contact} />
+        : v.shard
+        ? <ConvexHullCollider args={[v.shard.hull]} {...contact} />
+        : v.sphere ? <BallCollider args={[v.x / 2]} {...contact} />
+        : <CuboidCollider args={[v.x / 2, v.y / 2, v.z / 2]} {...contact} />}
       <mesh castShadow receiveShadow name={object.name}>
-        {shard
-          ? <primitive object={shard.geometry} attach="geometry" />
-          : sphere ? <sphereGeometry args={[x / 2, 48, 32]} />
+        {v.shard
+          ? <primitive object={v.shard.geometry} attach="geometry" />
+          : v.sphere ? <sphereGeometry args={[v.x / 2, 48, 32]} />
           : <boxGeometry args={object.size} />}
-        <meshStandardMaterial attach={fracture ? "material-0" : "material"} color={color} roughness={mat?.roughness ?? 0.46}
-          metalness={mat?.metallic ?? 0} emissive={mat ? new Color().setRGB(...mat.emission) : undefined} />
-        {cutColor && <meshStandardMaterial attach="material-1" color={cutColor} roughness={.85} />}
+        <meshStandardMaterial attach={v.fracture ? "material-0" : "material"} color={v.color} roughness={v.mat?.roughness ?? 0.46}
+          metalness={v.mat?.metallic ?? 0} emissive={v.mat ? new Color().setRGB(...v.mat.emission) : undefined} />
+        {v.cutColor && <meshStandardMaterial attach="material-1" color={v.cutColor} roughness={.85} />}
       </mesh>
     </RigidBody>
   );
@@ -152,12 +210,24 @@ function Preview() {
     || (environment === "scene" && scene.lighting?.cloud_cover !== undefined);
   const clouds = environment !== "sky";
   const studio = environment === "studio" && !playing;
-  const [error, showError] = useState("");
+  const { toasts, push, dismiss } = useToasts();
+  const showError = (text: string) => { if (text) push("error", text); };
+  const [theme, setTheme] = useState<"blender" | "light">(() =>
+    localStorage.getItem("r3f-studio-theme") === "light" ? "light" : "blender");
+  const [dialog, setDialog] = useState<"open" | "shortcuts" | "settings" | "drei-lab" | "postfx-lab" | "shader-lab" | "three-lab" | "fiber-lab" | "rapier-lab" | "vrm-lab" | "composer-suite-lab" | "lab-leva" | "lab-zustand" | "lab-maath" | "lab-use-gesture" | "lab-miniplex" | "lab-jotai" | "lab-valtio" | "lab-spring-three" | "lab-framer-motion" | "lab-gltfjsx" | "lab-csg" | "lab-xr" | "lab-a11y" | "lab-gpu-pathtracer" | "lab-test-renderer" | null>(null);
+  const [dragActive, setDragActive] = useState(false);
+  const dragDepth = useRef(0);
   const input = useRef<HTMLInputElement>(null);
   const modelInput = useRef<HTMLInputElement>(null);
+  const vrmInput = useRef<HTMLInputElement>(null);
+  const motionInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem("r3f-studio-theme", theme);
+  }, [theme]);
   const [model, setModel] = useState<PreviewAsset | null>(null);
   const [shadowMode, setShadowMode] = useState<"live" | "cached" | "off">("cached");
-  const [snapshot, setSnapshot] = useState<AnimationSnapshot>({clips:[],bones:[],ik:[],time:0});
+  const [snapshot, setSnapshot] = useState<AnimationSnapshot>({clips:[],bones:[],ik:[],face:[],time:0});
   const [extraClips, setExtraClips] = useState<AnimationClip[]>([]);
   const [clip, setClip] = useState(0);
   const [speed, setSpeed] = useState(1);
@@ -173,6 +243,13 @@ function Preview() {
   const [openPost, setOpenPost] = useState(false);
   const [display, setDisplay] = useState<DisplayOverrides>({});
   const [renderScale, setRenderScale] = useState(0);
+  const [engineRenderer, setEngineRenderer] = useState({ dpr: 1.5, exposure: 0, toneMapping: 'none' as 'none'|'neutral'|'aces', shadows: true });
+  const [enginePhysics, setEnginePhysics] = useState({ gravityY: scene.gravity_y ?? -9.81, debug: false, paused: false, wireframe: false, shadows: true });
+  const [viewportOpts, setViewportOpts] = useState<ViewportOptions>(defaultViewportOptions);
+  const [envOpts, setEnvOpts] = useState<EnvironmentOptions>(defaultEnvironmentOptions);
+  const [dreiExtras, setDreiExtras] = useState<DreiExtraState>(defaultDreiExtras);
+  const anyDreiExtra = useMemo(() => Object.values(dreiExtras).some((v: any) => v && typeof v === "object" && "enabled" in v && v.enabled), [dreiExtras]);
+  const [inspectorOpen, setInspectorOpen] = useState(true);
   const contactShadows = environment === "contact" && !model && !playing && !vfxLab;
   const [overrides, setOverrides] = useState<PostOverrides>({});
   const [browser, setBrowser] = useState<BrowserEffects>(defaultBrowserEffects);
@@ -190,6 +267,38 @@ function Preview() {
   const lights = useMemo(() => [hemi, beam], []);
   useEffect(() => () => { overlay?.dispose(); }, [overlay]);
   useEffect(() => () => { lut?.texture.dispose(); }, [lut]);
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (dialog) {
+        if (e.key === "Escape" && (dialog === "drei-lab" || dialog === "postfx-lab" || dialog === "shader-lab" || dialog === "three-lab" || dialog === "fiber-lab" || dialog === "rapier-lab" || dialog === "vrm-lab" || dialog === "composer-suite-lab" || dialog === "lab-leva" || dialog === "lab-zustand" || dialog === "lab-maath" || dialog === "lab-use-gesture" || dialog === "lab-miniplex" || dialog === "lab-jotai" || dialog === "lab-valtio" || dialog === "lab-spring-three" || dialog === "lab-framer-motion" || dialog === "lab-gltfjsx" || dialog === "lab-csg" || dialog === "lab-xr" || dialog === "lab-a11y" || dialog === "lab-gpu-pathtracer" || dialog === "lab-test-renderer")) setDialog(null);
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === "o") { e.preventDefault(); setDialog("open"); return; }
+      if (mod && e.key === ",") { e.preventDefault(); setDialog("settings"); return; }
+      if (mod) return;
+      if (e.key === "Escape") {
+        if (animationOpen) setAnimationOpen(false);
+        else if (openPost) setOpenPost(false);
+        return;
+      }
+      if (e.code === "Space" && tag !== "BUTTON") { e.preventDefault(); play(v => !v); return; }
+      if (e.key === "Home") { e.preventDefault(); controlsRef.current?.seek(0); return; }
+      if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        const duration = snapshot.clips[clip]?.duration ?? 0;
+        if (!duration) return;
+        const step = (e.shiftKey ? 10 : 1) / 24;
+        const time = snapshot.time + (e.key === "ArrowRight" ? step : -step);
+        e.preventDefault();
+        controlsRef.current?.seek(Math.max(0, Math.min(duration, time)));
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [dialog, animationOpen, openPost, clip, snapshot.clips, snapshot.time]);
   const post = Object.keys(overrides).length ? { ...scene.lighting?.post, ...overrides } : scene.lighting?.post;
   const hasDisplayOverride = Object.keys(display).length > 0;
   const previewLighting = useMemo(() => !hasDisplayOverride && post === scene.lighting?.post
@@ -249,7 +358,7 @@ function Preview() {
     modelGeneration.current++;
     motionGeneration.current++;
     setModel(null);
-    setSnapshot({clips:[],bones:[],ik:[],time:0});
+    setSnapshot({clips:[],bones:[],ik:[],face:[],time:0});
     setExtraClips([]);
     setAnimationOpen(false);
     setShowRig(false);
@@ -277,6 +386,48 @@ function Preview() {
     }
   }
 
+  /** Select a VRM avatar from VRoid Studio or any other VRM 0.x / 1.0 exporter, then build its
+   * face key channels and complete body rig (fingers, tails, furry ears and other extensions)
+   * in the Animation & Rig panel. VRM 1.0 is the preferred spec; 0.x loads through the same
+   * pipeline and is normalized on import. */
+  async function selectVrmAvatar(file?: File | null) {
+    if (!file) return;
+    if (!/\.vrm$/i.test(file.name)) {
+      showError("Choose a VRM avatar (.vrm) from VRoid Studio or another VRM 0.x / 1.0 exporter.");
+      return;
+    }
+    await open([file]);
+  }
+
+  const [recording, setRecording] = useState(false);
+  async function exportWebM() {
+    const canvas = document.querySelector('canvas');
+    if (!canvas) { showError('No canvas found to record.'); return; }
+    if (recording) { stopExportWebM(); return; }
+    const stream = (canvas as HTMLCanvasElement).captureStream(60);
+    const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9') ? 'video/webm;codecs=vp9'
+      : MediaRecorder.isTypeSupported('video/webm;codecs=vp8') ? 'video/webm;codecs=vp8'
+      : 'video/webm';
+    const chunks: BlobPart[] = [];
+    const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 8_000_000 });
+    rec.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data); };
+    rec.onstop = () => {
+      const blob = new Blob(chunks, { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = `r3f-preview-${Date.now()}.webm`; a.click();
+      URL.revokeObjectURL(url);
+      setRecording(false);
+      push('success', 'Video exported (WebM).');
+    };
+    rec.start(100);
+    setRecording(true);
+    push('info', 'Recording WebM... click again to stop (auto-stops in 10s).');
+    window.setTimeout(() => { if (rec.state === 'recording') rec.stop(); }, 10000);
+    (window as any).__r3fStopRecording = () => { if (rec.state === 'recording') rec.stop(); };
+  }
+  function stopExportWebM() { const fn = (window as any).__r3fStopRecording; if (fn) fn(); }
+
   async function open(files: File[]) {
     const mainAsset = files.find(f=>/\.(glb|gltf|vrm|fbx)$/i.test(f.name));
     const file = mainAsset ?? files[0];
@@ -291,7 +442,7 @@ function Preview() {
         const asset = await loadPreviewAsset(file,files.filter(f=>f!==file),request);
         if (modelGeneration.current !== request) {releaseAsset(asset.scene);return;}
         motionGeneration.current++;
-        setSnapshot({clips:[],bones:[],ik:[],time:0});setExtraClips([]);setClip(0);setVfxLab(false);
+        setSnapshot({clips:[],bones:[],ik:[],face:[],time:0});setExtraClips([]);setClip(0);setVfxLab(false);
         setModel(asset);setAnimationOpen(!!asset.clips.length||!!asset.vrm);setShowRig(false);setSpeed(1);
         stop();home(n=>n+1);showError("");
         return;
@@ -317,73 +468,163 @@ function Preview() {
     }
   }
 
+  const fileMenu: MenuItem[] = [
+    { kind: "item", label: "Open File…", icon: "folder", shortcut: "Ctrl O", onSelect: () => setDialog("open") },
+    { kind: "separator" },
+    { kind: "item", label: "Open Scene JSON", icon: "layers", onSelect: () => input.current?.click() },
+    { kind: "item", label: "Open Model…", icon: "cube", onSelect: () => modelInput.current?.click() },
+    { kind: "item", label: "Open VRM Avatar…", icon: "user", onSelect: () => vrmInput.current?.click() },
+    { kind: "item", label: "Import VRMA Motion…", icon: "film", disabled: !model?.vrm, onSelect: () => motionInput.current?.click() },
+    { kind: "separator" },
+    { kind: "item", label: "Close Model", icon: "close", disabled: !model, onSelect: closeModel },
+    { kind: "separator" },
+    { kind: "item", label: recording ? "Stop WebM Recording" : "Export WebM (10s, no ffmpeg)", icon: "film", onSelect: () => { if (recording) stopExportWebM(); else void exportWebM(); } },
+  ];
+  const viewMenu: MenuItem[] = [
+    { kind: "item", label: "Animation & Rig", icon: "sliders", disabled: !model, onSelect: () => setAnimationOpen(v => !v) },
+    { kind: "item", label: "Post Effects", icon: "sparkles", onSelect: () => setOpenPost(v => !v) },
+    { kind: "item", label: "Engine Inspector", icon: "sliders", onSelect: () => setInspectorOpen(v => !v) },
+    { kind: "item", label: "VFX Lab", icon: "bolt", disabled: !!model, onSelect: () => setVfxLab(v => !v) },
+    { kind: "separator" },
+    { kind: "item", label: "Drei Lab (100% exports)", icon: "grid", onSelect: () => setDialog("drei-lab") },
+    { kind: "item", label: "PostFX Lab (100% exports)", icon: "sparkles", onSelect: () => setDialog("postfx-lab") },
+    { kind: "item", label: "Shader Composer Lab (100% exports)", icon: "bolt", onSelect: () => setDialog("shader-lab") },
+    { kind: "item", label: "Composer Suite Lab (100% exports)", icon: "bolt", onSelect: () => setDialog("composer-suite-lab") },
+    { kind: "item", label: "Three.js Lab (100% exports)", icon: "grid", onSelect: () => setDialog("three-lab") },
+    { kind: "item", label: "Fiber Lab (100% exports)", icon: "bolt", onSelect: () => setDialog("fiber-lab") },
+    { kind: "item", label: "Rapier Lab (100% exports)", icon: "bolt", onSelect: () => setDialog("rapier-lab") },
+    { kind: "item", label: "VRM Lab (100% exports)", icon: "user", onSelect: () => setDialog("vrm-lab") },
+    { kind: "separator" },
+    { kind: "item", label: "Leva (12)", icon: "grid", onSelect: () => setDialog("lab-leva") },
+    { kind: "item", label: "Zustand (3)", icon: "grid", onSelect: () => setDialog("lab-zustand") },
+    { kind: "item", label: "Maath (10)", icon: "grid", onSelect: () => setDialog("lab-maath") },
+    { kind: "item", label: "@use-gesture/react (18)", icon: "grid", onSelect: () => setDialog("lab-use-gesture") },
+    { kind: "item", label: "Miniplex (4)", icon: "grid", onSelect: () => setDialog("lab-miniplex") },
+    { kind: "item", label: "Jotai (11)", icon: "grid", onSelect: () => setDialog("lab-jotai") },
+    { kind: "item", label: "Valtio (9)", icon: "grid", onSelect: () => setDialog("lab-valtio") },
+    { kind: "item", label: "@react-spring/three (33)", icon: "grid", onSelect: () => setDialog("lab-spring-three") },
+    { kind: "item", label: "framer-motion (439)", icon: "grid", onSelect: () => setDialog("lab-framer-motion") },
+    { kind: "item", label: "@react-three/gltfjsx (4)", icon: "grid", onSelect: () => setDialog("lab-gltfjsx") },
+    { kind: "item", label: "@react-three/csg (8)", icon: "grid", onSelect: () => setDialog("lab-csg") },
+    { kind: "item", label: "@react-three/xr (100)", icon: "grid", onSelect: () => setDialog("lab-xr") },
+    { kind: "item", label: "@react-three/a11y (8)", icon: "grid", onSelect: () => setDialog("lab-a11y") },
+    { kind: "item", label: "@react-three/gpu-pathtracer (10)", icon: "grid", onSelect: () => setDialog("lab-gpu-pathtracer") },
+    { kind: "item", label: "@react-three/test-renderer (5)", icon: "grid", onSelect: () => setDialog("lab-test-renderer") },
+    { kind: "separator" },
+    { kind: "item", label: "Reset Camera", icon: "home", onSelect: () => home(n => n + 1) },
+  ];
+  const helpMenu: MenuItem[] = [
+    { kind: "item", label: "Keyboard & Controls", icon: "keyboard", onSelect: () => setDialog("shortcuts") },
+    { kind: "item", label: "Studio Settings", icon: "settings", shortcut: "Ctrl ,", onSelect: () => setDialog("settings") },
+  ];
+
   return (
     <main
+      onDragEnter={(event) => { event.preventDefault(); dragDepth.current++; setDragActive(true); }}
       onDragOver={(event) => event.preventDefault()}
+      onDragLeave={(event) => { event.preventDefault(); dragDepth.current = Math.max(0, dragDepth.current - 1); if (!dragDepth.current) setDragActive(false); }}
       onDrop={(event) => {
         event.preventDefault();
+        dragDepth.current = 0; setDragActive(false);
         void open(Array.from(event.dataTransfer.files));
       }}
     >
+      {/* Hidden file inputs shared by the toolbar, menus and Open File dialog */}
+      <input type="file" ref={input} hidden accept=".json" onChange={(event) => {
+        const file = event.currentTarget.files?.[0];
+        if (file) void open([file]);
+        event.currentTarget.value = "";
+      }} />
+      <input type="file" ref={modelInput} aria-label="Local GLB file" hidden multiple
+        accept=".glb,.gltf,.fbx,.vrm,.bin,.png,.jpg,.jpeg,.webp,.avif,.bmp,.tga"
+        onChange={event => { void open(Array.from(event.currentTarget.files ?? [])); event.currentTarget.value = ""; }} />
+      <input type="file" ref={vrmInput} aria-label="VRM avatar file" hidden accept=".vrm"
+        title="VRM 1.0 (preferred) or VRM 0.x"
+        onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ""; void selectVrmAvatar(file); }} />
+      <input type="file" ref={motionInput} aria-label="VRMA motion file" hidden accept=".vrma"
+        onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ""; if (file) void openMotion(file); }} />
+
       <header>
-        <div className="brand">
-          <svg viewBox="0 0 28 30" width="29" height="30" aria-hidden="true">
-            <path d="M14 1 27 8 14 15 1 8Z" fill="#56e0b9"/>
-            <path d="M1 11 12.5 17V29L1 22.5Z" fill="#248f7d"/>
-            <path d="M27 11 15.5 17V29L27 22.5Z" fill="#34c0a3"/>
-          </svg>
-          R3F <span>ENGINE</span>
+        <div className="ui-appbar">
+          <div className="ui-appbar__brand">
+            <svg viewBox="0 0 28 30" width="18" height="19" aria-hidden="true">
+              <path d="M14 1 27 8 14 15 1 8Z" fill="#56e0b9"/>
+              <path d="M1 11 12.5 17V29L1 22.5Z" fill="#248f7d"/>
+              <path d="M27 11 15.5 17V29L27 22.5Z" fill="#34c0a3"/>
+            </svg>
+            R3F <span>ENGINE</span>
+          </div>
+          <MenuBar menus={[{ label: "File", items: fileMenu }, { label: "View", items: viewMenu }, { label: "Help", items: helpMenu }]} />
+          <div className="ui-appbar__doc"><b>{model?.name ?? scene.name}</b></div>
+          <div className="ui-appbar__actions">
+            <button className="icon-btn" aria-label="Toggle theme"
+              title={`Switch to ${theme === "blender" ? "Studio Light" : "Blender Dark"} theme`}
+              onClick={() => setTheme(t => t === "blender" ? "light" : "blender")}>
+              <Icon name={theme === "blender" ? "sun" : "moon"} small />
+            </button>
+            <button className="icon-btn" aria-label="Keyboard shortcuts" title="Keyboard & controls"
+              onClick={() => setDialog("shortcuts")}><Icon name="keyboard" small /></button>
+            <button className="icon-btn" aria-label="Settings" title="Studio settings"
+              onClick={() => setDialog("settings")}><Icon name="settings" small /></button>
+          </div>
         </div>
-        <strong>{model?.name ?? scene.name}</strong>
-        {(scene.blueprints || scene.objects.some((o) => o.volume && o.volume.kind !== "blocking")) && <small>Blueprints and volume effects run in the native editor only.</small>}
-        {!model && scene.objects.some(o=>o.fracture_bond) && <small>Fracture bonds are native-only. This preview simulates loose chunks.</small>}
-        <nav>
-          <input type="file" ref={input} hidden accept=".json" onChange={(event) => {
-            const file = event.currentTarget.files?.[0];
-            if (file) void open([file]);
-            event.currentTarget.value = "";
-          }} />
-          <button onClick={() => input.current?.click()}>Open scene</button>
-          <input type="file" ref={modelInput} aria-label="Local GLB file" hidden multiple
-            accept=".glb,.gltf,.fbx,.vrm,.bin,.png,.jpg,.jpeg,.webp,.avif,.bmp,.tga"
-            onChange={event=>{void open(Array.from(event.currentTarget.files ?? []));event.currentTarget.value="";}} />
-          <button onClick={() => modelInput.current?.click()}>Open Model</button>
-          {model && <>
-            <select aria-label="Shadow maps" value={shadowMode}
+
+        <nav className="ui-toolbar" aria-label="Studio toolbar">
+          <div className="ui-tool-group">
+            <button onClick={() => input.current?.click()} title="Open a saved scene JSON"><Icon name="layers" small />Open scene</button>
+            <button onClick={() => modelInput.current?.click()} title="Open GLB, glTF, FBX or VRM with local resources"><Icon name="cube" small />Open Model</button>
+            <button onClick={() => vrmInput.current?.click()}
+              title="Open a VRM avatar from VRoid Studio or another VRM 0.x / 1.0 exporter"><Icon name="user" small />Open VRM</button>
+          </div>
+          <div className="ui-tool-group">
+            {model && <select aria-label="Shadow maps" value={shadowMode}
               title="Cached maps reuse the last static shadow; animated playback switches back to live updates."
               onChange={e => setShadowMode(e.currentTarget.value as typeof shadowMode)}>
               <option value="cached">{playing && shadowMode === "cached" ? "Cached (live during playback)" : "Cached shadow maps"}</option>
               <option value="live">Live shadow maps</option>
               <option value="off">Shadows off</option>
+            </select>}
+            <select aria-label="Viewport environment" value={environment}
+              title="Viewport environment. Studio shadows accumulate while paused."
+              onChange={e => setEnvironment(e.currentTarget.value as typeof environment)}>
+              <option value="scene">Scene environment</option>
+              <option value="off">Plain background</option>
+              <option value="sky">Drei Sky</option>
+              <option value="clouds">Drei Sky + Clouds</option>
+              <option value="studio" disabled={!!model}>Drei Studio Shadows</option>
+              <option value="contact" disabled={!!model}>Drei Floor Contact Shadows</option>
             </select>
-            <button onClick={()=>setAnimationOpen(!animationOpen)} aria-expanded={animationOpen}>Animation &amp; Rig</button>
-            <button onClick={closeModel}>Close Model</button>
-          </>}
-          <button onClick={() => home((n) => n + 1)}>Home</button>
-          <button onClick={() => setOpenPost(!openPost)} aria-expanded={openPost}>Post Effects</button>
-          <button className="play" onClick={() => play(!playing)}>{playing ? "Pause" : "Play"}</button>
-          <button onClick={stop}>Stop</button>
-          {!model && <button aria-pressed={vfxLab} onClick={() => setVfxLab(on => !on)}
-            title="Experimental Composer Suite GPU particles (preview only)">VFX Lab</button>}
-          <select aria-label="Viewport environment" value={environment}
-            title="Viewport environment. Studio shadows accumulate while paused."
-            onChange={e => setEnvironment(e.currentTarget.value as typeof environment)}>
-            <option value="scene">Scene environment</option>
-            <option value="off">Plain background</option>
-            <option value="sky">Drei Sky</option>
-            <option value="clouds">Drei Sky + Clouds</option>
-            <option value="studio" disabled={!!model}>Drei Studio Shadows</option>
-            <option value="contact" disabled={!!model}>Drei Floor Contact Shadows</option>
-          </select>
-          <select aria-label="Render scale" title="Preview resolution multiplier" value={renderScale}
-            onChange={e=>setRenderScale(Number(e.currentTarget.value))}>
-            <option value={0}>Auto Scale</option><option value={0.75}>75% Scale</option>
-            <option value={1}>100% Scale</option><option value={1.5}>150% Scale</option>
-          </select>
+            <select aria-label="Render scale" title="Preview resolution multiplier" value={renderScale}
+              onChange={e => setRenderScale(Number(e.currentTarget.value))}>
+              <option value={0}>Auto Scale</option><option value={0.75}>75% Scale</option>
+              <option value={1}>100% Scale</option><option value={1.5}>150% Scale</option>
+            </select>
+          </div>
+          {model && <div className="ui-tool-group">
+            <button className="ui-toggle" onClick={() => setAnimationOpen(!animationOpen)} aria-expanded={animationOpen}>
+              <Icon name="sliders" small />Animation &amp; Rig
+            </button>
+          </div>}
+          <div className="ui-tool-group">
+            <button className="ui-toggle" onClick={() => setOpenPost(!openPost)} aria-expanded={openPost}>
+              <Icon name="sparkles" small />Post Effects
+            </button>
+            {!model && <button aria-pressed={vfxLab} onClick={() => setVfxLab(on => !on)}
+              title="Experimental Composer Suite GPU particles (preview only)"><Icon name="bolt" small />VFX Lab</button>}
+          </div>
+          <div className="ui-tool-group ui-tool-group--grow">
+            <button className="primary" onClick={() => play(!playing)}>
+              <Icon name={playing ? "pause" : "play"} small />{playing ? "Pause" : "Play"}
+            </button>
+            <button onClick={stop}><Icon name="stop" small />Stop</button>
+            {model && <button className="danger" onClick={closeModel}><Icon name="close" small />Close Model</button>}
+            <button onClick={() => home(n => n + 1)}><Icon name="home" small />Home</button>
+          </div>
         </nav>
       </header>
-      {error && <aside role="alert">{error} <button onClick={() => showError("")}>Dismiss</button></aside>}
-      <section aria-label="3D viewport">
+
+      <div className={inspectorOpen ? "studio-workspace studio-workspace--inspector" : "studio-workspace"}>
+      <section className="ui-viewport" aria-label="3D viewport">
         {model && animationOpen && <AnimationPanel snapshot={snapshot} clip={clip} playing={playing} speed={speed} loop={loop}
           showRig={showRig} setClip={setClip} setPlaying={play} setSpeed={setSpeed} setLoop={setLoop} setShowRig={setShowRig}
           seek={t=>controlsRef.current?.seek(t)} pose={(name,axis,degrees)=>controlsRef.current?.pose(name,axis,degrees)}
@@ -391,6 +632,9 @@ function Preview() {
           setIK={(name,enabled)=>controlsRef.current?.setIK(name,enabled)}
           moveIK={(name,axis,value)=>controlsRef.current?.moveIK(name,axis,value)}
           swivelIK={(name,degrees)=>controlsRef.current?.swivelIK(name,degrees)}
+          setFace={(name,weight)=>controlsRef.current?.face(name,weight)}
+          setFaceKey={name=>controlsRef.current?.setFaceKey(name)}
+          clearFaceKeys={name=>controlsRef.current?.clearFaceKeys(name)}
           onClose={()=>setAnimationOpen(false)} />}
         {openPost && <PostPanel scene={scene} post={post} setPost={patch => setOverrides(prev => ({...prev, ...patch}))}
           display={previewLighting ?? {}} setDisplay={patch => setDisplay(prev => ({...prev, ...patch}))}
@@ -398,42 +642,123 @@ function Preview() {
           lutName={lutName} openLut={file => void openLut(file)} clearLut={() => { lutRequest.current++; setLut(null); setLutName(""); }}
           actorChoices={!model} overlayName={overlayName} openOverlay={file => void openOverlay(file)} clearOverlay={clearOverlay}
           wave={() => setPulse(n => n + 1)} reset={resetPost} />}
-        <Canvas shadows={!model || shadowMode !== "off"} dpr={renderScale || [1, 1.5]} camera={{ near: 0.03, far: 3000 }}>
+        <Canvas shadows={engineRenderer.shadows && (!model || shadowMode !== "off")} dpr={renderScale || [1, engineRenderer.dpr]} camera={{ near: 0.03, far: 3000 }}>
           {model && !playing && shadowMode === "cached" &&
             <BakeShadows key={model.id + ":" + revision + ":" + clip} />}
           <StageLight settings={previewLighting} skyActive={outdoor} hemi={hemi} beam={beam}
             rays={browser.godRays && post?.enabled !== false} setSun={setSun} />
           {outdoor && <OutdoorSky settings={scene.lighting} withClouds={clouds} />}
-          <DreiViewport reset={camera} shot={model ? undefined : scene.shot_camera} model={!!model} />
-          <Selection enabled={!model && (browser.outline || browser.selectiveBloom) && post?.enabled !== false}>
-          <Suspense fallback={null}>
-            {model ? <ModelBoundary key={model.id} report={showError}>
-              <AnimatedModel asset={model} extraClips={extraClips} clip={clip} playing={playing} speed={speed} loop={loop}
-                showRig={showRig} revision={revision} publish={setSnapshot} setPlaying={play} controlsRef={controlsRef} />
-            </ModelBoundary> : <Physics key={revision} paused={!playing} timeStep={1 / 60} gravity={[0, scene.gravity_y ?? -9.81, 0]}>
-              {scene.objects.map((o, index) => <Select key={index} enabled={index === outlined}>
-                <Body object={o} />
-              </Select>)}
-              {contactShadows && <GroundContactShadows key={revision} scene={scene} />}
-            </Physics>}
-          </Suspense>
-          <Suspense fallback={null}>
-            <ScenePostEffects lighting={previewLighting} displayTone={!!scene.lighting || hasDisplayOverride}
-              browser={model ? {...browser, outline:false, selectiveBloom:false} : browser} lut={lut} overlay={overlay} sun={sun} lights={lights}
-              hasSelection={!model && outlined >= 0} pulse={pulse} />
-          </Suspense>
-          </Selection>
+          <DreiViewport reset={camera} shot={model ? undefined : scene.shot_camera} model={!!model} options={viewportOpts} />
+          {anyDreiExtra && <Suspense fallback={null}><DreiSceneExtras state={dreiExtras} /></Suspense>}
+          {(() => {
+            const needsSelection = !model && (browser.outline || browser.selectiveBloom) && post?.enabled !== false;
+            const sceneContent = (
+              <>
+                <Suspense fallback={model ? null : <PlainScene scene={scene} outlined={outlined} />}>
+                  {model ? <ModelBoundary key={model.id} report={showError}>
+                    <AnimatedModel asset={model} extraClips={extraClips} clip={clip} playing={playing} speed={speed} loop={loop}
+                      showRig={showRig} revision={revision} publish={setSnapshot} setPlaying={play} controlsRef={controlsRef} />
+                  </ModelBoundary> : <Physics key={revision} paused={!playing || enginePhysics.paused} debug={enginePhysics.debug} timeStep={1 / 60} gravity={[0, enginePhysics.gravityY, 0]}>
+                    {scene.objects.map((o, index) => needsSelection
+                      ? <Select key={index} enabled={index === outlined}><Body object={o} /></Select>
+                      : <Body key={index} object={o} />)}
+                    {contactShadows && <GroundContactShadows key={revision} scene={scene} />}
+                  </Physics>}
+                </Suspense>
+                <Suspense fallback={<DirectSceneRender />}>
+                  <ScenePostEffects lighting={previewLighting} displayTone={!!scene.lighting || hasDisplayOverride}
+                    browser={model ? {...browser, outline:false, selectiveBloom:false} : browser} lut={lut} overlay={overlay} sun={sun} lights={lights}
+                    hasSelection={!model && outlined >= 0} pulse={pulse} />
+                </Suspense>
+              </>
+            );
+            return needsSelection ? <Selection enabled>{sceneContent}</Selection> : sceneContent;
+          })()}
           {vfxLab && !model && <Suspense fallback={null}><ComposerVfxLab /></Suspense>}
           {studio && !model && <StudioShadows key={revision} scene={scene} />}
         </Canvas>
-      </section>
-      <footer>
-        <b>{playing ? "Playing" : "Preview"} · {model ? "Imported model" : scene.objects.length + " objects"}</b>
-        <span>Drag to orbit · Right drag to pan · Scroll to zoom</span>
-        {model
-          ? <span>{snapshot.clips.length} clips · {snapshot.bones.length} bones</span>
-          : <span>Drop a scene JSON or GLB, glTF, FBX, or VRM here</span>}
+        {dragActive && <div className="ui-drag-overlay" aria-hidden="true">
+          <div className="ui-drag-overlay__frame">
+            <Icon name="upload" />
+            <strong>Drop to import</strong>
+            <small>Scene JSON · GLB / glTF / FBX / VRM · VRMA motion</small>
+          </div>
+        </div>}
+            </section>
+      {inspectorOpen && <aside className="studio-inspector" aria-label="Engine inspector">
+        <div className="studio-inspector__head"><span>Engine Inspector</span><button className="icon-btn" onClick={() => setInspectorOpen(false)} title="Close inspector"><Icon name="close" small /></button></div>
+        <div className="studio-inspector__body">
+          <EngineInspector
+            theme={theme}
+            display={display}
+            setDisplay={(v) => setDisplay(d => ({ ...d, ...v }))}
+            browser={browser}
+            setBrowser={setBrowser}
+            post={overrides}
+            setPost={(v) => setOverrides(o => ({ ...o, ...v }))}
+            physics={enginePhysics}
+            setPhysics={(v) => setEnginePhysics(p => ({ ...p, ...v }))}
+            renderer={engineRenderer}
+            setRenderer={(v) => { setEngineRenderer(p => ({ ...p, ...v })); if (v.toneMapping !== undefined) setDisplay(d => ({ ...d, tone_mapping: v.toneMapping })); if (v.exposure !== undefined) setDisplay(d => ({ ...d, exposure_ev: v.exposure })); }}
+            viewport={viewportOpts}
+            setViewport={setViewportOpts}
+            env={envOpts}
+            setEnv={setEnvOpts}
+          />
+        </div>
+      </aside>}
+      </div>
+
+<footer className="ui-status">
+        <span className="ui-status__live"><i className={`ui-status__dot${playing ? " is-playing" : ""}`} />
+          {playing ? "Playing" : "Ready"} · {model ? "Imported model" : scene.objects.length + " objects"}</span>
+        <span className="ui-status__hint">Drag to orbit · Right drag to pan · Scroll to zoom</span>
+        <span className="ui-status__stats">
+          {model
+            ? <>{snapshot.clips.length} clips · {snapshot.bones.length} bones{model.vrmRig
+              ? ` · ${vrmSpecLabel(model.vrmRig)} · ${snapshot.face.length} face channels` : ""}</>
+            : <span className="ui-status__pill">Drop a scene JSON or GLB, glTF, FBX, or VRM here</span>}
+        </span>
       </footer>
+
+      <OpenFileModal open={dialog === "open"} onClose={() => setDialog(null)}
+        vrmActive={!!model?.vrm} onDropFiles={files => void open(files)}
+        onBrowse={kind => { setDialog(null);
+          if (kind === "scene") input.current?.click();
+          else if (kind === "model") modelInput.current?.click();
+          else if (kind === "vrm") vrmInput.current?.click();
+          else motionInput.current?.click();
+        }} />
+      <ShortcutsModal open={dialog === "shortcuts"} onClose={() => setDialog(null)} />
+      <SettingsModal open={dialog === "settings"} onClose={() => setDialog(null)}
+        theme={theme} setTheme={setTheme} renderScale={renderScale} setRenderScale={setRenderScale}
+        shadowMode={shadowMode} setShadowMode={setShadowMode} environment={environment}
+        setEnvironment={v => setEnvironment(v as typeof environment)} />
+      {dialog === "drei-lab" && <DreiLab onClose={() => setDialog(null)} />}
+      {dialog === "postfx-lab" && <PostFxLab onClose={() => setDialog(null)} />}
+      {dialog === "shader-lab" && <ShaderLab onClose={() => setDialog(null)} />}
+      {dialog === "three-lab" && <ThreeLab onClose={() => setDialog(null)} />}
+      {dialog === "fiber-lab" && <FiberLab onClose={() => setDialog(null)} />}
+      {dialog === "rapier-lab" && <RapierLab onClose={() => setDialog(null)} />}
+      {dialog === "vrm-lab" && <VrmLab onClose={() => setDialog(null)} />}
+        {dialog === "composer-suite-lab" && <ComposerSuiteLab onClose={() => setDialog(null)} />}
+      {dialog === "lab-leva" && <Lab_leva onClose={() => setDialog(null)} />}
+      {dialog === "lab-zustand" && <Lab_zustand onClose={() => setDialog(null)} />}
+      {dialog === "lab-maath" && <Lab_maath onClose={() => setDialog(null)} />}
+      {dialog === "lab-use-gesture" && <Lab_use_gesture onClose={() => setDialog(null)} />}
+      {dialog === "lab-miniplex" && <Lab_miniplex onClose={() => setDialog(null)} />}
+      {dialog === "lab-jotai" && <Lab_jotai onClose={() => setDialog(null)} />}
+      {dialog === "lab-valtio" && <Lab_valtio onClose={() => setDialog(null)} />}
+      {dialog === "lab-spring-three" && <Lab_spring_three onClose={() => setDialog(null)} />}
+      {dialog === "lab-framer-motion" && <Lab_framer_motion onClose={() => setDialog(null)} />}
+      {dialog === "lab-gltfjsx" && <Lab_gltfjsx onClose={() => setDialog(null)} />}
+      {dialog === "lab-csg" && <Lab_csg onClose={() => setDialog(null)} />}
+      {dialog === "lab-xr" && <Lab_xr onClose={() => setDialog(null)} />}
+      {dialog === "lab-a11y" && <Lab_a11y onClose={() => setDialog(null)} />}
+      {dialog === "lab-gpu-pathtracer" && <Lab_gpu_pathtracer onClose={() => setDialog(null)} />}
+      {dialog === "lab-test-renderer" && <Lab_test_renderer onClose={() => setDialog(null)} />}
+      <DreiExtrasInspector state={dreiExtras} setState={setDreiExtras} />
+      <ToastStack toasts={toasts} onDismiss={dismiss} />
     </main>
   );
 }

@@ -3,8 +3,9 @@ import "./animation-panel.css";
 
 export type AnimationSnapshot = {
   clips: { name: string; duration: number }[];
-  bones: { name: string; x: number; y: number; z: number }[];
+  bones: { name: string; group?: string; x: number; y: number; z: number }[];
   ik: { name: string; active: boolean; blocked: boolean; offset: Record<Axis, number>; swivel: number; status: string }[];
+  face: { name: string; label: string; preset: boolean; binary: boolean; value: number; keys: number }[];
   time: number;
 };
 
@@ -28,6 +29,9 @@ export type AnimationPanelProps = {
   setIK: (name:string, enabled:boolean) => void;
   moveIK: (name:string, axis:Axis, percent:number) => void;
   swivelIK: (name:string, degrees:number) => void;
+  setFace: (name:string, weight:number) => void;
+  setFaceKey: (name:string) => void;
+  clearFaceKeys: (name?:string) => void;
   onMotion?: (file: File) => void;
   onClose: () => void;
 };
@@ -35,6 +39,9 @@ export type AnimationPanelProps = {
 const fps = 24; // Timeline reference only: imported clips are sampled in seconds.
 const axes: readonly Axis[] = ["x", "y", "z"];
 const speeds = [0.25, 0.5, 1, 1.5, 2];
+const boneGroupLabels: Record<string, string> = {
+  body: "Body", face: "Face", fingers: "Fingers", extras: "Tail, ears & extras",
+};
 
 function clamp(value: number, min: number, max: number) {
   return Math.max(min, Math.min(max, Number.isFinite(value) ? value : min));
@@ -49,7 +56,8 @@ function formatTime(value: number) {
 
 export function AnimationPanel({
   snapshot, clip, playing, speed, loop, showRig, setClip, setPlaying, setSpeed,
-  setLoop, setShowRig, seek, pose, resetPose, setIK, moveIK, swivelIK, onMotion, onClose,
+  setLoop, setShowRig, seek, pose, resetPose, setIK, moveIK, swivelIK, setFace,
+  setFaceKey, clearFaceKeys, onMotion, onClose,
 }: AnimationPanelProps) {
   const titleId = useId();
   const [boneName, setBoneName] = useState("");
@@ -60,6 +68,14 @@ export function AnimationPanel({
   const time = clamp(snapshot.time, 0, duration);
   const canPlay = Boolean(active && duration > 0);
   const bone = snapshot.bones.find(entry => entry.name === boneName) ?? snapshot.bones[0];
+  const groupedBones = snapshot.bones.some(entry => entry.group);
+  const boneGroups = new Map<string, typeof snapshot.bones>();
+  for (const entry of snapshot.bones) {
+    const key = entry.group ?? "";
+    const list = boneGroups.get(key);
+    if (list) list.push(entry); else boneGroups.set(key, [entry]);
+  }
+  const faceKeyed = snapshot.face.reduce((count, entry) => count + (entry.keys ? 1 : 0), 0);
 
   return (
     <section className="anim-panel" aria-labelledby={titleId}>
@@ -150,7 +166,13 @@ export function AnimationPanel({
             <label className="anim-panel__field">
               <span>Bone</span>
               <select aria-label="Rig bone" value={bone.name} onChange={e => setBoneName(e.currentTarget.value)}>
-                {snapshot.bones.map(entry => <option key={entry.name}>{entry.name}</option>)}
+                {groupedBones
+                  ? [...boneGroups].map(([group, entries]) => (
+                    <optgroup key={group || "all"} label={boneGroupLabels[group] ?? group}>
+                      {entries.map(entry => <option key={entry.name}>{entry.name}</option>)}
+                    </optgroup>
+                  ))
+                  : snapshot.bones.map(entry => <option key={entry.name}>{entry.name}</option>)}
               </select>
             </label>
             <div className="anim-panel__axes">
@@ -169,6 +191,37 @@ export function AnimationPanel({
           </>
         ) : <p className="anim-panel__hint">No controllable bones in this asset.</p>}
       </div>
+      {snapshot.face.length > 0 && (
+        <div className="anim-panel__group" role="group" aria-label="Face keys">
+          <div className="anim-panel__rig-heading">
+            <strong>Face keys</strong>
+            <span className="anim-panel__hint">{faceKeyed} keyed · {formatTime(time)}</span>
+          </div>
+          <div className="anim-panel__face-list">
+            {snapshot.face.map(entry => (
+              <div className="anim-panel__face" key={entry.name}>
+                <span className="anim-panel__face-name" data-preset={String(entry.preset)}
+                  title={entry.name + (entry.binary ? " · binary expression" : "")}>{entry.label}</span>
+                <input type="range" min={0} max={1} step={0.01} value={entry.value}
+                  aria-label={"Expression " + entry.label}
+                  onChange={e => setFace(entry.name, Number(e.currentTarget.value))} />
+                <span className="anim-panel__face-value">{entry.value.toFixed(2)}</span>
+                <button type="button" className="anim-panel__face-key" aria-pressed={entry.keys > 0}
+                  title={"Key " + entry.label + " at frame " + Math.floor(time * fps)}
+                  onClick={() => setFaceKey(entry.name)}>●</button>
+                <button type="button" className="anim-panel__face-clear" disabled={!entry.keys}
+                  title={"Clear keys for " + entry.label}
+                  onClick={() => clearFaceKeys(entry.name)}>×</button>
+              </div>
+            ))}
+          </div>
+          <div className="anim-panel__rig-heading">
+            <button type="button" disabled={!faceKeyed} onClick={() => clearFaceKeys()}>Clear face keys</button>
+            <span className="anim-panel__hint">24 fps key grid</span>
+          </div>
+          <p className="anim-panel__hint">Drag a slider to preview a shape. Once an expression is keyed the slider edits the key at the playhead; scrub or play to review.</p>
+        </div>
+      )}
       {chain && <details className="anim-panel__group anim-panel__ik">
         <summary>Limb placement (IK){snapshot.ik.some(t=>t.active) ? " • pinned" : ""}</summary>
         <div className="anim-panel__ik-body">

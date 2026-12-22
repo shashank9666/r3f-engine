@@ -1,8 +1,9 @@
 import { LoadingManager, Mesh, SkinnedMesh, Texture, type Material, type BufferGeometry, type Skeleton, type Object3D, type AnimationClip } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import type { VRM } from "@pixiv/three-vrm";
+import { describeVrmAvatar, type VrmAvatarRig, type VrmSpec } from "./VrmAvatar";
 
-export type PreviewAsset = { id:number; name:string; scene:Object3D; clips:AnimationClip[]; vrm?:VRM };
+export type PreviewAsset = { id:number; name:string; scene:Object3D; clips:AnimationClip[]; vrm?:VRM; vrmRig?:VrmAvatarRig };
 export const previewModelFile = /\.(glb|gltf|vrm|fbx)$/i;
 const embedded = /^data:(?:application\/(?:octet-stream|gltf-buffer)|image\/(?:png|jpeg|webp|avif|bmp|x-tga|tga));base64,/i;
 const maxBytes = 192 * 1024 * 1024;
@@ -127,14 +128,17 @@ export async function loadPreviewAsset(file:File, sidecars:File[], id:number):Pr
       const {MeshoptDecoder}=await import("three/addons/libs/meshopt_decoder.module.js");
       loader.setMeshoptDecoder(MeshoptDecoder);
     }
-    const isVrm=/\.vrm$/i.test(file.name)||!!(metadata.extensions?.VRMC_vrm||metadata.extensions?.VRM);
+    const declared: VrmSpec | null = metadata.extensions?.VRMC_vrm ? "1.0"
+      : metadata.extensions?.VRM ? "0.x" : null;
+    const isVrm=/\.vrm$/i.test(file.name)||declared!==null;
     const sdk=isVrm?await import("@pixiv/three-vrm"):null;
     if(sdk)loader.register(parser=>new sdk.VRMLoaderPlugin(parser));
     const gltf=await loader.parseAsync(data,"");
     const vrm=gltf.userData.vrm as VRM|undefined;
     if(isVrm&&!vrm){releaseAsset(gltf.scene);throw Error("This avatar is missing valid VRM metadata.");}
     if(vrm)sdk?.VRMUtils.rotateVRM0(vrm);
-    return {id,name:file.name,scene:gltf.scene,clips:gltf.animations,vrm};
+    const vrmRig=vrm?describeVrmAvatar(vrm,declared):undefined;
+    return {id,name:file.name,scene:gltf.scene,clips:gltf.animations,vrm,vrmRig};
   }finally{resources.close();}
 }
 

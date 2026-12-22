@@ -1,22 +1,16 @@
 import { useFrame, useThree } from "@react-three/fiber";
 import { Component, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
-import { AnimationMixer, Bone, Box3, Euler, LoopOnce, LoopRepeat, MathUtils, Mesh, Quaternion, SkeletonHelper, Vector3,
-  type AnimationAction, type AnimationClip, type Object3D } from "three";
-import type { VRMHumanBoneName } from "@pixiv/three-vrm";
+import { AnimationClip, AnimationMixer, Bone, Box3, Euler, LoopOnce, LoopRepeat, MathUtils, Mesh, Quaternion, SkeletonHelper, Vector3,
+  type AnimationAction, type Object3D } from "three";
 import type { AnimationSnapshot } from "./AnimationPanel";
 import type { PreviewAsset } from "./AnimationAsset";
 import { TwoBoneIK, type RigAxis, type RigChain } from "./TwoBoneIK";
+import { faceKeyFrame, sampleFaceTrack, writeFaceKey, type FaceKey } from "./VrmAvatar";
 
 type Target = {
   anchor: Vector3; pole: Vector3; reach: number; goal: Vector3;
   offset: Record<RigAxis, number>; swivel: number; error: number|null;
 };
-const vrmLimbs = {
-  leftHand: ["leftUpperArm","leftLowerArm","leftHand"],
-  rightHand: ["rightUpperArm","rightLowerArm","rightHand"],
-  leftFoot: ["leftUpperLeg","leftLowerLeg","leftFoot"],
-  rightFoot: ["rightUpperLeg","rightLowerLeg","rightFoot"],
-} as const;
 const coordinates = ["x", "y", "z"] as const;
 
 function overlaps(a:RigChain,b:RigChain) {
@@ -35,6 +29,9 @@ export interface PreviewRigActions {
   setIK: (name:string, active:boolean)=>void;
   moveIK: (name:string, axis:RigAxis, percent:number)=>void;
   swivelIK: (name:string, degrees:number)=>void;
+  face: (name:string, weight:number)=>void;
+  setFaceKey: (name:string)=>void;
+  clearFaceKeys: (name?:string)=>void;
 }
 
 export class ModelBoundary extends Component<{ report: (message: string) => void; children: ReactNode }, { failed: boolean }> {
@@ -51,9 +48,44 @@ export function AnimatedModel({ asset, extraClips, clip, playing, speed, loop, s
 }) {
   const gl = useThree(state=>state.gl);
   const {scene,vrm} = asset;
+  const rig = asset.vrmRig;
   const mixer = useMemo(()=>new AnimationMixer(scene), [scene]);
   const action = useRef<AnimationAction|null>(null);
-  const clips = useMemo(()=>[...asset.clips, ...extraClips], [asset.clips,extraClips]);
+  const faceChannels = useMemo(()=>rig?.expressions ?? [], [rig]);
+  // A track-free clip that only exists to give the face keys a transport and a duration.
+  const faceClip = useMemo(()=>{
+    if(!faceChannels.length) return null;
+    const longest = Math.max(0, ...[...asset.clips, ...extraClips].map(clip=>clip.duration));
+    const clip = new AnimationClip("Face keys", Math.max(1, longest), []);
+    clip.userData.faceKeys = true;
+    return clip;
+  },[faceChannels,asset.clips,extraClips]);
+  const clips = useMemo(()=>[...asset.clips, ...extraClips, ...(faceClip?[faceClip]:[])],
+    [asset.clips,extraClips,faceClip]);
+  const faceValues = useRef(new Map<string,number>());
+  const faceTracks = useRef(new Map<string,FaceKey[]>());
+  const facePreview = useRef(new Set<string>());
+  // Expression channels animated by the current clip must not be reset by the face-key layer.
+  const drivenCache = useRef<{clip:AnimationClip|null;names:Set<string>}>({clip:null,names:new Set()});
+  function drivenFaces() {
+    const clip = action.current?.getClip() ?? null;
+    if(drivenCache.current.clip===clip) return drivenCache.current.names;
+    const names = new Set<string>();
+    const manager = vrm?.expressionManager;
+    if(clip && manager) for(const channel of faceChannels) {
+      const trackName = manager.getExpressionTrackName(channel.name);
+      if(trackName && clip.tracks.some(track=>track.name===trackName)) names.add(channel.name);
+    }
+    drivenCache.current = {clip,names};
+    return names;
+  }
+  function faceValue(name:string,time:number) {
+    const track = faceTracks.current.get(name);
+    if(track?.length) return sampleFaceTrack(track,time);
+    if(drivenFaces().has(name) && !facePreview.current.has(name))
+      return vrm?.expressionManager?.getExpression(name)?.weight ?? 0;
+    return faceValues.current.get(name) ?? 0;
+  }
   const original = useRef(new Map<Object3D,Quaternion>());
   const offsets = useRef(new Map<string,{x:number;y:number;z:number}>());
   const scratch = useMemo(()=>({ q:new Quaternion(), e:new Euler() }),[]);
@@ -64,12 +96,8 @@ export function AnimatedModel({ asset, extraClips, clip, playing, speed, loop, s
   const [markers,setMarkers] = useState<{name:string;position:Vector3}[]>([]);
   const bones = useMemo(()=>{
     const names = new Map<string,Object3D>();
-    if (vrm) {
-      for (const key of Object.keys(vrm.humanoid.humanBones) as VRMHumanBoneName[]) {
-        const bone = vrm.humanoid.getNormalizedBoneNode(key);
-        if (bone) names.set(key,bone);
-      }
-    } else scene.traverse(object=>{
+    if (rig) for (const bone of rig.bones) names.set(bone.name,bone.node);
+    else scene.traverse(object=>{
       if (!(object instanceof Bone) || names.size>=256) return;
       const base = object.name || "Unnamed Bone";
       let label=base;
@@ -77,14 +105,12 @@ export function AnimatedModel({ asset, extraClips, clip, playing, speed, loop, s
       names.set(label,object);
     });
     return names;
-  },[scene,vrm]);
+  },[scene,rig]);
+  const boneGroups = useMemo(()=>new Map((rig?.bones ?? []).map(bone=>[bone.name,bone.group])),[rig]);
   const chains = useMemo(()=>{
     const result = new Map<string,RigChain>();
-    if(vrm) {
-      for(const [name, names] of Object.entries(vrmLimbs)) {
-        const [root,middle,end]=names.map(key=>bones.get(key));
-        if(root && middle?.parent===root && end?.parent===middle) result.set(name,{root,middle,end});
-      }
+    if (rig) {
+      for (const chain of rig.chains) result.set(chain.name,{root:chain.root,middle:chain.middle,end:chain.end});
     } else {
       const listed=new Set(bones.values());
       for(const [name,end] of bones) {
@@ -93,7 +119,7 @@ export function AnimatedModel({ asset, extraClips, clip, playing, speed, loop, s
       }
     }
     return result;
-  },[vrm,bones]);
+  },[rig,bones]);
   const helper = useMemo(()=>{
     if (!showRig || !bones.size) return null;
     const helper=new SkeletonHelper(scene);
@@ -134,15 +160,36 @@ export function AnimatedModel({ asset, extraClips, clip, playing, speed, loop, s
       t.error=chain ? solver.solve(chain,t.goal,t.pole,t.swivel,remember) : null;
     }
   }
+  function faceTime() { return action.current?.time ?? 0; }
+  function applyFace(time:number) {
+    const manager = vrm?.expressionManager;
+    if(!manager || !faceChannels.length) return;
+    const driven = drivenFaces();
+    for(const channel of faceChannels) {
+      if(driven.has(channel.name) && !facePreview.current.has(channel.name)
+        && !faceTracks.current.get(channel.name)?.length) continue;
+      manager.setValue(channel.name, faceValue(channel.name,time));
+    }
+  }
+  function extendFaceClip(time:number) {
+    if(faceClip && time+faceKeyFrame > faceClip.duration) faceClip.duration = time+faceKeyFrame;
+  }
   function editRig(updateMarkers=false) {
-    clearApplied(); applyPose(); vrm?.update(0);
+    clearApplied(); applyPose(); applyFace(faceTime()); vrm?.update(0);
     if(updateMarkers) setMarkers([...targets.current].map(([name,t])=>({name,position:t.goal.clone()})));
     gl.shadowMap.needsUpdate=true;
     sync();
   }
   function sync() {
+    const time = action.current?.time ?? 0;
     publish({ clips:clips.map((c,i)=>({name:c.name||"Clip "+(i+1),duration:c.duration})),
-      bones:[...bones.keys()].map(name=>({name,...(offsets.current.get(name)||{x:0,y:0,z:0})})),
+      bones:[...bones.keys()].map(name=>({name,
+        ...(boneGroups.get(name)?{group:boneGroups.get(name)!}:{}),
+        ...(offsets.current.get(name)||{x:0,y:0,z:0})})),
+      face:faceChannels.map(channel=>{
+        const track=faceTracks.current.get(channel.name);
+        return {...channel, keys:track?.length ?? 0, value:faceValue(channel.name,time)};
+      }),
       ik:[...chains].map(([name,chain])=>{
         const t=targets.current.get(name);
         const blocked=[...targets.current.keys()].some(key=>key!==name && overlaps(chain,chains.get(key)!));
@@ -151,16 +198,18 @@ export function AnimatedModel({ asset, extraClips, clip, playing, speed, loop, s
             : blocked ? "Overlapping chain" : targets.current.size>=16 ? "Pin limit reached"
               : solver.measure(chain) ? "Ready" : "Unsupported pose" };
       }),
-      time: action.current?.time ?? 0 });
+      time: time });
   }
   useLayoutEffect(()=>{
     clearApplied();
+    facePreview.current.clear();
     const selected = clips[clip];
     const current = selected ? mixer.clipAction(selected) : null;
     action.current = current;
     current?.reset().play();
     mixer.update(0);
     applyPose();
+    applyFace(faceTime());
     vrm?.update(0);
     gl.shadowMap.needsUpdate=true;
     sync();
@@ -198,6 +247,7 @@ export function AnimatedModel({ asset, extraClips, clip, playing, speed, loop, s
       current.time=MathUtils.clamp(seconds,0,current.getClip().duration);
       mixer.update(0);
       applyPose();
+      applyFace(faceTime());
       vrm?.update(0);
       gl.shadowMap.needsUpdate=true;
       sync();
@@ -237,6 +287,34 @@ export function AnimatedModel({ asset, extraClips, clip, playing, speed, loop, s
       if(!t || !Number.isFinite(degrees)) return;
       t.swivel=MathUtils.clamp(degrees,-180,180);editRig();
     },
+    face(name,weight) {
+      if(!faceChannels.some(channel=>channel.name===name) || !Number.isFinite(weight)) return;
+      const value=MathUtils.clamp(weight,0,1);
+      faceValues.current.set(name,value);
+      facePreview.current.add(name);
+      const track=faceTracks.current.get(name);
+      // With keys present the slider edits the channel at the playhead; without them it previews.
+      if(track?.length) {
+        const time=faceTime();
+        faceTracks.current.set(name,writeFaceKey(track,time,value));
+        extendFaceClip(time);
+      }
+      editRig();
+    },
+    setFaceKey(name) {
+      if(!faceChannels.some(channel=>channel.name===name)) return;
+      const time=faceTime();
+      const track=faceTracks.current.get(name) ?? [];
+      const value=track.length ? sampleFaceTrack(track,time) : faceValues.current.get(name) ?? 0;
+      faceTracks.current.set(name,writeFaceKey(track,time,value));
+      extendFaceClip(time);
+      editRig();
+    },
+    clearFaceKeys(name) {
+      if(name) { faceTracks.current.delete(name); faceValues.current.delete(name); facePreview.current.delete(name); }
+      else { faceTracks.current.clear(); faceValues.current.clear(); facePreview.current.clear(); }
+      editRig();
+    },
   }));
 
   useFrame((state,delta)=>{
@@ -245,6 +323,7 @@ export function AnimatedModel({ asset, extraClips, clip, playing, speed, loop, s
     const dt=Math.min(.1,delta);
     mixer.update(dt*speed);
     applyPose();
+    applyFace(faceTime());
     vrm?.update(dt);
     if(justFinished.current || state.clock.elapsedTime-lastReport.current>.1) {
       justFinished.current=false;

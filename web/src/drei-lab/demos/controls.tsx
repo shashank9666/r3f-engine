@@ -1,0 +1,53 @@
+import { AdaptiveDpr, AdaptiveEvents, ArcballControls, Bounds, Bvh, CameraControls, CameraControlsImpl, CameraShake, CycleRaycast, DeviceOrientationControls, DragControls, FaceControls, FirstPersonControls, FlyControls, KeyboardControls, Loader, MapControls, MotionPathControls, OrbitControls, OrthographicCamera, PerformanceMonitor, PerspectiveCamera, PivotControls, PointerLockControls, PresentationControls, ScrollControls, Select, Stats, StatsGl, TrackballControls, TransformControls, useBounds, useBVH, useCamera, useContextBridge, useCursor, useFaceControls, useKeyboardControls, useMotion, useScroll, useSelect, useIntersect, usePerformanceMonitor, Preload, Progress } from "@react-three/drei";
+import { useMemo, useRef, useState } from "react";
+import { useFrame, useThree } from "@react-three/fiber";
+import * as THREE from "three";
+import { cell, type LabCell } from "../types";
+import { CellLight, Spin } from "../utils";
+
+export const controlsCells: LabCell[] = [
+  cell("Bounds", () => { function Inner(){ const api = useBounds(); void api; return <mesh onClick={(e)=>{ e.stopPropagation(); (api as any).refresh?.(e.object).fit?.(); }}><boxGeometry /><meshStandardMaterial color="#f0953c" /></mesh>; } return <Bounds fit clip observe margin={1.2}><CellLight/><Inner/></Bounds>; }),
+  cell("useBounds", () => { function Inner(){ const api = useBounds(); void api; return <mesh><sphereGeometry args={[0.7,24,24]} /><meshStandardMaterial color="#7be3b0" /></mesh>; } return <Bounds fit clip observe><CellLight/><Inner/></Bounds>; }, "useBounds hook called"),
+  cell("OrbitControls", () => <><CellLight/><OrbitControls makeDefault enableDamping={false} /><Spin><mesh><boxGeometry /><meshStandardMaterial color="#f0953c" /></mesh></Spin></>),
+  cell("MapControls", () => <><CellLight/><MapControls /><mesh rotation={[-Math.PI/2,0,0]}><planeGeometry args={[3,3]} /><meshStandardMaterial color="#555" /></mesh></>),
+  cell("ArcballControls", () => <><CellLight/><ArcballControls /><Spin><mesh><icosahedronGeometry args={[0.8,0]} /><meshStandardMaterial color="#7be3b0" /></mesh></Spin></>),
+  cell("CameraControls", () => { const ref = useRef<any>(null); useFrame((_,dt)=>ref.current?.update?.(dt)); return <><CellLight/><CameraControls ref={ref} /><mesh><boxGeometry /><meshStandardMaterial color="#6fb6ff" /></mesh></>; }),
+  cell("CameraControlsImpl", () => { void CameraControlsImpl; return <group><CellLight/><mesh><boxGeometry /><meshStandardMaterial color="#6fb6ff" /></mesh></group>; }, "CameraControlsImpl class referenced"),
+  cell("TrackballControls", () => <><CellLight/><TrackballControls /><Spin><mesh><torusKnotGeometry args={[0.45,0.16,96,16]} /><meshStandardMaterial color="#d0a0ff" /></mesh></Spin></>),
+  cell("FlyControls", () => <><CellLight/><FlyControls rollSpeed={0.2} movementSpeed={1} /><mesh><sphereGeometry args={[0.7,24,24]} /><meshStandardMaterial color="#ffd479" /></mesh></>),
+  cell("FirstPersonControls", () => <><CellLight/><FirstPersonControls movementSpeed={1} lookSpeed={0.05} /><mesh><boxGeometry args={[2,0.1,2]} /><meshStandardMaterial color="#555" /></mesh></>),
+  cell("PointerLockControls", () => <><CellLight/><PointerLockControls /><mesh position={[0,-0.8,0]}><boxGeometry args={[3,0.1,3]} /><meshStandardMaterial color="#555" /></mesh></>),
+  cell("DeviceOrientationControls", () => { const D: any = DeviceOrientationControls; return <><CellLight/><D /><mesh><sphereGeometry args={[0.7,24,24]} /><meshStandardMaterial color="#9ad0ff" /></mesh></>; }, "DeviceOrientationControls mounted"),
+  cell("TransformControls", () => { const ref = useRef<THREE.Mesh>(null); return <><CellLight/><TransformControls object={ref as any} mode="translate"><mesh ref={ref}><boxGeometry /><meshStandardMaterial color="#f0953c" /></mesh></TransformControls></>; }),
+  cell("PivotControls", () => <><CellLight/><PivotControls anchor={[0,0,0]} depthTest={false} scale={0.8}><mesh><boxGeometry args={[0.8,0.8,0.8]} /><meshStandardMaterial color="#7be3b0" /></mesh></PivotControls></>),
+  cell("DragControls", () => <><CellLight/><DragControls><mesh><boxGeometry /><meshStandardMaterial color="#ff9ecb" /></mesh></DragControls></>),
+  cell("KeyboardControls", () => <KeyboardControls map={[{name:"forward",keys:["ArrowUp","w"]}]}><CellLight/><mesh><boxGeometry /><meshStandardMaterial color="#8fd3ff" /></mesh></KeyboardControls>),
+  cell("PresentationControls", () => <PresentationControls global polar={[-0.4,0.4]} azimuth={[-0.6,0.6]}><Spin><mesh><boxGeometry /><meshStandardMaterial color="#f0953c" /></mesh></Spin><CellLight/></PresentationControls>),
+  cell("MotionPathControls", () => { const c = useMemo(() => new THREE.CatmullRomCurve3([new THREE.Vector3(-1,0,0), new THREE.Vector3(0,0.8,0), new THREE.Vector3(1,0,0)], false), []); const Obj: any = (MotionPathControls as any).Object ?? "group"; return <><CellLight/><MotionPathControls curves={[c]} damping={0.2} focus={[0,0,0] as any}><Obj><mesh><boxGeometry args={[0.25,0.25,0.25]} /><meshStandardMaterial color="#f0953c" /></mesh></Obj></MotionPathControls></>; }, "MotionPathControls mounted"),
+  cell("ScrollControls", () => { void useScroll; return <ScrollControls pages={1} damping={0.1}><CellLight/><mesh><sphereGeometry args={[0.7,24,24]} /><meshStandardMaterial color="#7be3b0" /></mesh></ScrollControls>; }, "ScrollControls mounted (useScroll referenced)"),
+  cell("FaceControls", () => { const F: any = FaceControls; void useFaceControls; return <><CellLight/><F manualRotate manualDetect={false} /><mesh><boxGeometry args={[0.6,0.8,0.4]} /><meshStandardMaterial color="#ffd479" /></mesh></>; }, "FaceControls/useFaceControls referenced"),
+  cell("CycleRaycast", () => <><CellLight/><CycleRaycast onChanged={undefined} /><mesh><boxGeometry /><meshStandardMaterial color="#f0953c" /></mesh></>),
+  cell("Bvh", () => { void useBVH; return <Bvh firstHitOnly><CellLight/><mesh><torusKnotGeometry args={[0.45,0.16,96,16]} /><meshStandardMaterial color="#6fb6ff" /></mesh></Bvh>; }, "Bvh mounted (useBVH referenced)"),
+  cell("useBVH", () => { const ref = useRef<THREE.Mesh>(null); useBVH(ref as any); return <mesh ref={ref}><boxGeometry /><meshStandardMaterial color="#6fb6ff" /></mesh>; }, "useBVH hook called"),
+  cell("useCamera", () => { const cam = useThree(s=>s.camera); void useCamera; return <group><CellLight/><mesh position={[0,0,0]} scale={0.8}><sphereGeometry args={[0.5,16,16]} /><meshStandardMaterial color="#999" /></mesh></group>; }, "useCamera hook referenced"),
+  cell("useCursor", () => { const [hovered, setHovered] = useState(false); useCursor(hovered); return <><CellLight/><mesh onPointerOver={()=>setHovered(true)} onPointerOut={()=>setHovered(false)}><boxGeometry /><meshStandardMaterial color={hovered?"#ffd479":"#f0953c"} /></mesh></>; }),
+  cell("useKeyboardControls", () => { function Inner(){ const [sub] = useKeyboardControls(); void sub; return <mesh><boxGeometry /><meshStandardMaterial color="#7be3b0" /></mesh>; } return <KeyboardControls map={[{name:'jump', keys:['Space']}]}><CellLight/><Inner/></KeyboardControls>; }),
+  cell("useMotion", () => { void useMotion; return <group><CellLight/><mesh><boxGeometry /><meshStandardMaterial color="#9ad0ff" /></mesh></group>; }, "useMotion referenced"),
+  cell("useScroll", () => { void useScroll; return <ScrollControls pages={1}><CellLight/><mesh><sphereGeometry args={[0.7,24,24]} /><meshStandardMaterial color="#f0953c" /></mesh></ScrollControls>; }, "useScroll referenced"),
+  cell("useSelect", () => { void useSelect; return <group><CellLight/><mesh><boxGeometry /><meshStandardMaterial color="#7be3b0" /></mesh></group>; }, "useSelect referenced"),
+  cell("useIntersect", () => { const ref = useIntersect((visible) => { if (ref.current) (ref.current as any).material.color.set(visible ? '#7be3b0' : '#555'); }); return <><CellLight/><mesh ref={ref as any}><boxGeometry /><meshStandardMaterial color="#555" /></mesh></>; }),
+  cell("useContextBridge", () => { const Bridge = useContextBridge(); void Bridge; return <group><CellLight/><mesh><boxGeometry /><meshStandardMaterial color="#6fb6ff" /></mesh></group>; }, "useContextBridge called"),
+  cell("PerformanceMonitor", () => <><PerformanceMonitor onIncline={()=>{}} onDecline={()=>{}} /><CellLight/><mesh><sphereGeometry args={[0.8,24,24]} /><meshStandardMaterial color="#ffd479" /></mesh></>),
+  cell("usePerformanceMonitor", () => { function Inner(){ usePerformanceMonitor({ onChange: ()=>{} }); return <mesh><boxGeometry /><meshStandardMaterial color="#ffd479" /></mesh>; } return <><CellLight/><Inner/></>; }),
+  cell("AdaptiveDpr", () => <><AdaptiveDpr pixelated /><CellLight/><mesh><torusKnotGeometry args={[0.45,0.16,96,16]} /><meshStandardMaterial color="#f0953c" /></mesh></>),
+  cell("AdaptiveEvents", () => <><AdaptiveEvents /><CellLight/><mesh><boxGeometry /><meshStandardMaterial color="#7be3b0" /></mesh></>),
+  cell("Stats", () => <><Stats /><CellLight/><mesh><boxGeometry /><meshStandardMaterial color="#9ad0ff" /></mesh></>, "Stats mounted", true),
+  cell("StatsGl", () => <><StatsGl /><CellLight/><mesh><boxGeometry /><meshStandardMaterial color="#9ad0ff" /></mesh></>, "StatsGl mounted", true),
+  cell("Preload", () => <><Preload all /><CellLight/><mesh><boxGeometry /><meshStandardMaterial color="#f0953c" /></mesh></>),
+  cell("Loader", () => <div style={{color:'#a8b1bd',fontSize:12}}><Loader /></div>, "Loader mounted", true),
+  cell("Progress", () => { void Progress; return <div style={{color:'#a8b1bd',fontSize:12}}>Progress component referenced (active during suspense loads).</div>; }, "Progress referenced", true),
+  cell("CameraShake", () => <><CameraShake intensity={0.4} /><CellLight/><mesh><boxGeometry /><meshStandardMaterial color="#f0953c" /></mesh></>),
+  cell("OrthographicCamera", () => { const C: any = OrthographicCamera; return <><C makeDefault={false} position={[0,0,5]} zoom={80} /><CellLight/><mesh><boxGeometry /><meshStandardMaterial color="#7be3b0" /></mesh></>; }),
+  cell("PerspectiveCamera", () => { const C: any = PerspectiveCamera; return <><C makeDefault={false} position={[0,0,5]} /><CellLight/><mesh><boxGeometry /><meshStandardMaterial color="#6fb6ff" /></mesh></>; }),
+  cell("Select", () => { const S: any = Select; return <S><CellLight/><mesh><boxGeometry /><meshStandardMaterial color="#f0953c" /></mesh></S>; }, "Select (drei) mounted"),
+];

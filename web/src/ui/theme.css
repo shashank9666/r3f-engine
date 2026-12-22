@@ -1,0 +1,230 @@
+/* R3F Studio — Blender-inspired design tokens and base controls */
+
+:root,
+[data-theme="blender"] {
+  color-scheme: dark;
+  --ui-bg: #1a1c1f;
+  --ui-chrome: #212428;
+  --ui-surface: #272b30;
+  --ui-surface-2: #2f343b;
+  --ui-surface-3: #383e46;
+  --ui-hover: #3a414a;
+  --ui-active: #454d57;
+  --ui-border: #383e46;
+  --ui-border-soft: #30353c;
+  --ui-border-strong: #505964;
+
+  --ui-text: #e3e7ed;
+  --ui-text-soft: #a8b1bd;
+  --ui-text-dim: #76808c;
+
+  --ui-accent: #f0953c;          /* Blender orange — selection, active tab, focus */
+  --ui-accent-hover: #ffa950;
+  --ui-accent-soft: rgba(240, 149, 60, .16);
+  --ui-brand: #56e0b9;           /* Studio mint — primary CTA, live state */
+  --ui-brand-hover: #6eebc7;
+  --ui-brand-soft: rgba(86, 224, 185, .15);
+  --ui-danger: #e57373;
+  --ui-danger-soft: rgba(229, 115, 115, .15);
+  --ui-info: #6fb6ff;
+  --ui-info-soft: rgba(111, 182, 255, .15);
+
+  --ui-radius: 5px;
+  --ui-radius-sm: 3px;
+  --ui-shadow: 0 14px 40px rgba(0, 0, 0, .48), 0 2px 8px rgba(0, 0, 0, .28);
+  --ui-shadow-soft: 0 4px 16px rgba(0, 0, 0, .28);
+  --ui-ease: cubic-bezier(.2, .8, .2, 1);
+  --ui-fast: 120ms;
+  --ui-normal: 180ms;
+
+  --ui-font: "Inter", "Segoe UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --ui-mono: "JetBrains Mono", "Cascadia Code", "Consolas", monospace;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --ui-bg: #e7e9ec;
+  --ui-chrome: #f2f3f5;
+  --ui-surface: #fafbfc;
+  --ui-surface-2: #eef0f3;
+  --ui-surface-3: #e3e6ea;
+  --ui-hover: #e4e7eb;
+  --ui-active: #d9dde3;
+  --ui-border: #ccd2da;
+  --ui-border-soft: #dce0e6;
+  --ui-border-strong: #aeb7c2;
+
+  --ui-text: #20252c;
+  --ui-text-soft: #535d69;
+  --ui-text-dim: #7c8692;
+
+  --ui-accent: #d97216;
+  --ui-accent-hover: #c2610e;
+  --ui-accent-soft: rgba(217, 114, 22, .13);
+  --ui-brand: #0e9e7c;
+  --ui-brand-hover: #0b8769;
+  --ui-brand-soft: rgba(14, 158, 124, .13);
+  --ui-danger: #cc4444;
+  --ui-danger-soft: rgba(204, 68, 68, .12);
+  --ui-info: #2c7fd6;
+  --ui-info-soft: rgba(44, 127, 214, .12);
+
+  --ui-shadow: 0 14px 40px rgba(32, 37, 44, .18), 0 2px 8px rgba(32, 37, 44, .08);
+  --ui-shadow-soft: 0 4px 16px rgba(32, 37, 44, .1);
+}
+
+* { box-sizing: border-box; }
+
+html, body, #root { height: 100%; }
+
+body {
+  margin: 0;
+  background: var(--ui-bg);
+  color: var(--ui-text);
+  font: 12px/1.45 var(--ui-font);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+main {
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  background: var(--ui-bg);
+}
+
+/* Scrollbars — thin, Blender-style */
+* { scrollbar-width: thin; scrollbar-color: var(--ui-border-strong) transparent; }
+*::-webkit-scrollbar { width: 7px; height: 7px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb { background: var(--ui-border-strong); border-radius: 4px; }
+*::-webkit-scrollbar-thumb:hover { background: var(--ui-text-dim); }
+
+/* Shared controls */
+button, select, input[type="text"] {
+  font: inherit;
+  color: var(--ui-text);
+}
+
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+  cursor: pointer;
+  padding: 5px 10px;
+  min-height: 26px;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-sm);
+  background: var(--ui-surface-2);
+  transition: background-color var(--ui-fast) var(--ui-ease),
+    border-color var(--ui-fast) var(--ui-ease),
+    color var(--ui-fast) var(--ui-ease),
+    transform var(--ui-fast) var(--ui-ease),
+    box-shadow var(--ui-fast) var(--ui-ease);
+}
+
+button:hover:not(:disabled) {
+  background: var(--ui-hover);
+  border-color: var(--ui-border-strong);
+}
+
+button:active:not(:disabled) { transform: translateY(1px); }
+
+button:disabled, select:disabled { opacity: .48; cursor: default; }
+
+button[aria-pressed="true"], button[aria-expanded="true"].ui-toggle {
+  background: var(--ui-accent-soft);
+  border-color: var(--ui-accent);
+  color: var(--ui-accent);
+}
+
+button:focus-visible, select:focus-visible, input:focus-visible, summary:focus-visible, [tabindex]:focus-visible {
+  outline: 2px solid var(--ui-accent);
+  outline-offset: 1px;
+}
+
+button.icon-btn {
+  width: 28px;
+  min-height: 26px;
+  padding: 0;
+  background: transparent;
+  border-color: transparent;
+  color: var(--ui-text-soft);
+}
+
+button.icon-btn:hover:not(:disabled) {
+  background: var(--ui-hover);
+  border-color: var(--ui-border);
+  color: var(--ui-text);
+}
+
+button.primary {
+  background: var(--ui-brand);
+  border-color: transparent;
+  color: #0f1b18;
+  font-weight: 650;
+  min-width: 76px;
+}
+
+button.primary:hover:not(:disabled) {
+  background: var(--ui-brand-hover);
+  border-color: transparent;
+  box-shadow: 0 0 0 2px var(--ui-brand-soft);
+}
+
+button.danger { color: var(--ui-danger); border-color: transparent; background: transparent; }
+button.danger:hover:not(:disabled) { background: var(--ui-danger-soft); border-color: var(--ui-danger); }
+
+select {
+  min-height: 26px;
+  padding: 4px 24px 4px 8px;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-sm);
+  background: var(--ui-surface-2);
+  cursor: pointer;
+  appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, var(--ui-text-dim) 50%),
+    linear-gradient(135deg, var(--ui-text-dim) 50%, transparent 50%);
+  background-position: calc(100% - 12px) 11px, calc(100% - 8px) 11px;
+  background-size: 4px 4px, 4px 4px;
+  background-repeat: no-repeat;
+  transition: background-color var(--ui-fast) var(--ui-ease), border-color var(--ui-fast) var(--ui-ease);
+}
+
+select:hover:not(:disabled) { background-color: var(--ui-hover); border-color: var(--ui-border-strong); }
+
+input[type="range"] {
+  accent-color: var(--ui-accent);
+  cursor: pointer;
+}
+
+input[type="checkbox"] { accent-color: var(--ui-accent); cursor: pointer; }
+
+.ui-icon { width: 14px; height: 14px; flex: none; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.ui-icon--sm { width: 12px; height: 12px; }
+
+.ui-key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 19px;
+  padding: 0 5px;
+  border: 1px solid var(--ui-border-strong);
+  border-bottom-width: 2px;
+  border-radius: 3px;
+  background: var(--ui-surface);
+  color: var(--ui-text-soft);
+  font: 10px/1 var(--ui-mono);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
