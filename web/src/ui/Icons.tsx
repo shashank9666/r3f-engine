@@ -6,9 +6,16 @@ export type IconName =
   | "cube" | "folder" | "user" | "film" | "play" | "pause" | "stop" | "close" | "check"
   | "sliders" | "sparkles" | "sun" | "moon" | "help" | "settings" | "home" | "menu"
   | "chevron" | "upload" | "trash" | "eye" | "layers" | "bolt" | "info" | "alert"
-  | "keyboard" | "grid" | "download" | "about";
+  | "keyboard" | "grid" | "download" | "about" | "cursor" | "move" | "rotate" | "scale" | "camera" | "globe" | "search";
 
 const paths: Record<IconName, ReactNode> = {
+  cursor: <><path d="M8 5l11 8-6 1-3 6Z"/><path strokeDasharray="2 2" d="M4 11V4h7M20 17v3h-5"/></>,
+  move: <path d="M12 2v20M2 12h20M9 5l3-3 3 3M9 19l3 3 3-3M5 9l-3 3 3 3M19 9l3 3-3 3"/>,
+  rotate: <path d="M20 9a8 8 0 0 0-14-3L3 9m0-5v5h5m-4 6a8 8 0 0 0 14 3l3-3m0 5v-5h-5"/>,
+  scale: <><path d="M4 4h16v16H4z" strokeDasharray="2 2"/><path d="M4 20l13-13m-5 0h5v5"/></>,
+  globe: <><circle cx="12" cy="12" r="9"/><path d="M3 12h18m-9-9c4 4 4 14 0 18m0-18c-4 4-4 14 0 18"/></>,
+  camera: <><rect x="3" y="7" width="13" height="11" rx="2"/><path d="M16 11l5-3v9l-5-3"/></>,
+  search: <><circle cx="10" cy="10" r="6"/><path d="m14.5 14.5 5 5"/></>,
   cube: <><path d="M12 2 21 7v10l-9 5-9-5V7Z"/><path d="M3 7l9 5 9-5M12 12v10"/></>,
   folder: <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>,
   user: <><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></>,

@@ -47,8 +47,8 @@ function VideoSurface({ texture, visible }: {texture:VideoTexture; visible:boole
   }, [texture,visible]);
   return <meshBasicMaterial map={texture} toneMapped={false} side={DoubleSide} />;
 }
-function VideoPlane({ source, visible = true }: {source:string | MediaStream; visible?:boolean}) {
-  return <mesh><planeGeometry args={[2.8,1.575]} /><D.VideoTexture src={source} start={false} muted loop>{texture =>
+function VideoPlane({ source, visible = true, width=2.8, height=1.575 }: {source:string | MediaStream; visible?:boolean;width?:number;height?:number}) {
+  return <mesh><planeGeometry args={[width,height]} /><D.VideoTexture src={source} start={false} muted loop>{texture =>
     <VideoSurface texture={texture} visible={visible} />
   }</D.VideoTexture></mesh>;
 }
@@ -89,16 +89,18 @@ function SpatialSound({ item }: { item: SceneImport }) {
     }).catch(() => {});
     return () => { if (s.isPlaying) s.stop(); };
   }, [item.playMedia,item.visible,item.strength]);
-  return <><D.PositionalAudio ref={sound} url={item.source!} distance={5} />
+  return <><D.PositionalAudio ref={sound} url={item.source!} distance={item.settings?.distance??5} />
     <mesh><octahedronGeometry args={[0.35]} /><meshBasicMaterial color="#ffa366" wireframe /></mesh></>;
 }
 
 function EditorCamera({ item, active }: { item: SceneImport; active: boolean }) {
   const ref = useRef<Camera>(null!);
-  D.useHelper(active ? false : ref, CameraHelper);
+  const data=item.cameraData??{};
+  D.useHelper(active || data.helper===false ? false : ref, CameraHelper);
+  const clips={near:data.near??.1,far:data.far??250};
   return item.kind === "orthographic"
-    ? <D.OrthographicCamera ref={v => { if (v) ref.current = v; }} makeDefault={active} near={0.1} far={250} zoom={item.strength ?? 46} />
-    : <D.PerspectiveCamera ref={v => { if (v) ref.current = v; }} makeDefault={active} near={0.1} far={250} fov={item.strength ?? 50} />;
+    ? <D.OrthographicCamera ref={v => { if (v) ref.current = v; }} makeDefault={active} {...clips} zoom={item.strength ?? 46} />
+    : <D.PerspectiveCamera ref={v => { if (v) ref.current = v; }} makeDefault={active} {...clips} fov={item.strength ?? 50} zoom={data.zoom??1} filmGauge={data.filmGauge??35} filmOffset={data.filmOffset??0} {...(data.lockAspect ? {manual:true,aspect:data.aspect??16/9} : {})} />;
 }
 
 function SceneShadow({ color, strength }: { color: string; strength: number }) {
@@ -152,28 +154,31 @@ export function DreiObjectContent({ item, cameraActive = false }: { item: SceneI
   const color = item.color ?? "#73c9bb";
   const strength = item.strength ?? 1;
   const text = item.text ?? "Text";
-  const material = <meshStandardMaterial color={color} roughness={0.45} side={DoubleSide} />;
+  const v=(key:string,fallback:number)=>item.settings?.[key]??fallback;
+  const screenSize={width:v("width",2.8),height:v("height",1.575)};
+  const sunPhi=Math.PI * v("elevation",39)/180, sunTheta=Math.PI * v("azimuth",77)/180;
+  const material = <meshStandardMaterial color={color} roughness={v("roughness",.45)} metalness={v("metalness",0)} side={DoubleSide} />;
   const shapeProps = {castShadow:true, receiveShadow:true, children:material};
   const stroke = {color, lineWidth: Math.max(1, strength * 2)};
   switch (item.kind) {
-    case "box": return <D.Box args={[1.35,1.35,1.35]} {...shapeProps} />;
-    case "sphere": return <D.Sphere args={[0.75,40,24]} {...shapeProps} />;
-    case "plane": return <D.Plane args={[2,2]} rotation-x={-Math.PI/2} {...shapeProps} />;
-    case "circle": return <D.Circle args={[0.85,48]} {...shapeProps} />;
-    case "cone": return <D.Cone args={[0.75,1.6,36]} {...shapeProps} />;
-    case "cylinder": return <D.Cylinder args={[0.62,0.62,1.6,36]} {...shapeProps} />;
-    case "capsule": return <D.Capsule args={[0.48,0.8,12,24]} {...shapeProps} />;
-    case "torus": return <D.Torus args={[0.65,0.21,18,60]} {...shapeProps} />;
-    case "torusKnot": return <D.TorusKnot args={[0.65,0.18,100,16]} {...shapeProps} />;
-    case "ring": return <D.Ring args={[0.47,0.82,48]} {...shapeProps} />;
+    case "box": return <D.Box args={[v("width",1.35),v("height",1.35),v("depth",1.35)]} {...shapeProps} />;
+    case "sphere": return <D.Sphere args={[v("radius",.75),v("segments",40),24]} {...shapeProps} />;
+    case "plane": return <D.Plane args={[v("width",2),v("height",2)]} rotation-x={-Math.PI/2} {...shapeProps} />;
+    case "circle": return <D.Circle args={[v("radius",.85),v("segments",48)]} {...shapeProps} />;
+    case "cone": return <D.Cone args={[v("radius",.75),v("height",1.6),v("segments",36)]} {...shapeProps} />;
+    case "cylinder": return <D.Cylinder args={[v("radius",.62),v("bottom",.62),v("height",1.6),v("segments",36)]} {...shapeProps} />;
+    case "capsule": return <D.Capsule args={[v("radius",.48),v("height",.8),12,24]} {...shapeProps} />;
+    case "torus": return <D.Torus args={[v("radius",.65),v("tube",.21),18,60]} {...shapeProps} />;
+    case "torusKnot": return <D.TorusKnot args={[v("radius",.65),v("tube",.18),100,16]} {...shapeProps} />;
+    case "ring": return <D.Ring args={[Math.min(v("inner",.47),v("radius",.82)-.01),v("radius",.82),48]} {...shapeProps} />;
     case "tetrahedron": return <D.Tetrahedron args={[0.9]} {...shapeProps} />;
     case "octahedron": return <D.Octahedron args={[0.93]} {...shapeProps} />;
     case "icosahedron": return <D.Icosahedron args={[0.85,1]} {...shapeProps} />;
     case "dodecahedron": return <D.Dodecahedron args={[0.85]} {...shapeProps} />;
     case "polyhedron": return <D.Polyhedron args={[polyVerts,polyFaces,0.85,0]} {...shapeProps} />;
     case "shape": return <D.Shape args={[outline]} {...shapeProps} />;
-    case "extrude": return <D.Extrude args={[outline,{depth:0.32,bevelEnabled:true,bevelSize:0.06,bevelThickness:0.03}]} {...shapeProps} />;
-    case "lathe": return <D.Lathe args={[profile,48]} {...shapeProps} />;
+    case "extrude": return <D.Extrude args={[outline,{depth:v("depth",.32),bevelEnabled:v("bevel",.06)>0,bevelSize:v("bevel",.06),bevelThickness:0.03}]} {...shapeProps} />;
+    case "lathe": return <D.Lathe args={[profile,v("segments",48)]} {...shapeProps} />;
     case "metaballs": return <D.MarchingCubes resolution={28} maxPolyCount={14000} scale={1.25}>
       <D.MarchingCube position={[-0.27,0,0]} strength={0.65 * strength} /><D.MarchingCube position={[0.27,0,0]} strength={0.65 * strength} />
       <D.MarchingCube position={[0.1,0.43,0]} strength={0.5 * strength} />{material}
@@ -182,10 +187,10 @@ export function DreiObjectContent({ item, cameraActive = false }: { item: SceneI
     case "quadratic": return <D.QuadraticBezierLine start={path[0]} mid={p(0,2.4)} end={path[4]} {...stroke} />;
     case "cubic": return <D.CubicBezierLine start={path[0]} midA={p(-0.9,2.3)} midB={p(0.8,-1.2)} end={path[4]} {...stroke} />;
     case "spline": return <D.CatmullRomLine points={path} {...stroke} />;
-    case "tube": return <D.Tube args={[tubePath,48,0.11,10,false]} {...shapeProps} />;
+    case "tube": return <D.Tube args={[tubePath,v("segments",48),v("radius",.11),10,false]} {...shapeProps} />;
     case "segments": return <D.Segments limit={4} lineWidth={stroke.lineWidth}>{path.slice(1).map((end,i) => <D.Segment key={i} start={path[i]} end={end} color={color} />)}</D.Segments>;
-    case "text": return <D.Text font={localFont} fontSize={0.48 * strength} color={color} maxWidth={6} anchorY="middle">{text}</D.Text>;
-    case "text3d": return <D.Center><D.Text3D font={font} size={0.48 * strength} height={0.12} bevelEnabled bevelSize={0.017} bevelThickness={0.017}>{text}{material}</D.Text3D></D.Center>;
+    case "text": return <D.Text font={localFont} fontSize={0.48 * strength} color={color} maxWidth={v("maxWidth",6)} outlineWidth={v("outline",0)} anchorY="middle">{text}</D.Text>;
+    case "text3d": return <D.Center><D.Text3D font={font} size={0.48 * strength} height={v("depth",.12)} bevelEnabled={v("bevel",.017)>0} bevelSize={v("bevel",.017)} bevelThickness={0.017}>{text}{material}</D.Text3D></D.Center>;
     case "label": return <D.Html center distanceFactor={10} style={{color,background:"#15191ee8",padding:"5px 10px",borderRadius:4,whiteSpace:"nowrap",pointerEvents:"none"}}>{text}</D.Html>;
     case "billboard": return <D.Billboard><D.Text font={localFont} fontSize={0.48 * strength} color={color} maxWidth={6}>{text}</D.Text></D.Billboard>;
     case "screenLabel": return <D.ScreenSpace depth={2}><D.Text font={localFont} position={[0,0.58,0]} fontSize={strength * 0.13} color={color}>{text}</D.Text></D.ScreenSpace>;
@@ -193,28 +198,28 @@ export function DreiObjectContent({ item, cameraActive = false }: { item: SceneI
     case "sprite": return <D.SpriteAnimator key={item.strength} textureImageURL={item.source} numberOfFrames={Math.round(item.strength ?? 4)}
       fps={10} loop autoPlay play={item.visible} asSprite />;
     case "ktx2": return <KtxPlane source={item.source!} />;
-    case "image": return <D.Image url={item.source!} scale={[2.6,1.65]} transparent side={DoubleSide} />;
+    case "image": return <D.Image url={item.source!} scale={[v("width",2.6),v("height",1.65)]} opacity={v("opacity",1)} transparent side={DoubleSide} />;
     case "svg": return <D.Center><D.Resize scale={2}><D.Svg src={item.source!} /></D.Resize></D.Center>;
-    case "video": return <VideoPlane source={item.source!} visible={item.visible} />;
-    case "screenFeed": case "webcamFeed": return item.visible && item.stream ? <VideoPlane source={item.stream} /> :
+    case "video": return <VideoPlane source={item.source!} visible={item.visible} {...screenSize} />;
+    case "screenFeed": case "webcamFeed": return item.visible && item.stream ? <VideoPlane source={item.stream} {...screenSize} /> :
       <D.Plane args={[2.8,1.575]}><meshBasicMaterial color="#18242c" side={DoubleSide} /></D.Plane>;
     case "audio": return <SpatialSound item={item} />;
     case "splat": return <D.Splat src={item.source!} />;
-    case "sky": return <D.Sky distance={650} sunPosition={[0.65,0.55,0.15]} turbidity={strength * 2} rayleigh={2} />;
-    case "stars": return <D.Stars radius={110} depth={60} count={2000} factor={strength * 5} saturation={0.22} fade />;
+    case "sky": return <D.Sky distance={650} sunPosition={[Math.sin(sunTheta)*Math.cos(sunPhi),Math.sin(sunPhi),Math.cos(sunTheta)*Math.cos(sunPhi)]} turbidity={strength * 2} rayleigh={v("rayleigh",2)} />;
+    case "stars": return <D.Stars radius={v("radius",110)} depth={60} count={v("count",2000)} factor={strength * 5} saturation={0.22} fade />;
     case "backdrop": return <D.Backdrop floor={0.35} segments={24} scale={[12,5,8]} receiveShadow>{material}</D.Backdrop>;
-    case "spot": return <D.SpotLight position={[0,2,0]} color={color} distance={18} angle={0.36} penumbra={0.65} opacity={0.35} intensity={strength * 25} attenuation={9} />;
+    case "spot": return <D.SpotLight position={[0,2,0]} color={color} distance={v("distance",18)} angle={v("angle",20)*Math.PI/180} penumbra={v("penumbra",.65)} opacity={0.35} intensity={strength * 25} attenuation={9} />;
     case "lightformer": return <D.Lightformer color={color} intensity={strength * 3} form="rect" scale={[1.8,1,1]} light={{intensity:strength * 16,distance:12,color}} />;
     case "hdri": return item.visible ? <D.Environment files={item.source!} environmentIntensity={strength} /> : null;
     case "environment": return item.visible ? <StudioEnvironment strength={strength} /> : null;
     case "accumulative": return item.visible ? <BakedShadow item={item} color={color} strength={strength} /> : null;
     case "contact": return item.visible ? <SceneShadow color={color} strength={strength} /> : null;
     case "shadow": return <D.Shadow color={color} scale={2} opacity={Math.min(1,strength * 0.65)} />;
-    case "grid": return <D.Grid args={[12,12]} sectionColor={color} cellColor={color} cellSize={0.5} sectionSize={2} fadeDistance={35} />;
+    case "grid": return <D.Grid args={[12,12]} sectionColor={color} cellColor={color} cellSize={v("cell",.5)} sectionSize={v("section",2)} fadeDistance={35} />;
     case "perspective": case "orthographic": return <EditorCamera item={item} active={cameraActive && item.visible} />;
     case "monitor": return item.visible ? <CameraMonitor target={item.feedCamera} /> : null;
-    case "reflection": return <D.CubeCamera frames={1} resolution={128}>{env => <D.Sphere args={[0.65,32,24]}><meshStandardMaterial envMap={env} color={color} metalness={1} roughness={0.1} /></D.Sphere>}</D.CubeCamera>;
-    case "sparkle": return <D.Sparkles count={90} scale={[2.8,2.8,2.8]} size={strength * 4} speed={0.6} color={color} />;
+    case "reflection": return <D.CubeCamera key={JSON.stringify(item.cameraData)} frames={1} resolution={item.cameraData?.resolution??128} near={item.cameraData?.near??.1} far={item.cameraData?.far??250}>{env => <D.Sphere args={[0.65,32,24]}><meshStandardMaterial envMap={env} color={color} metalness={1} roughness={0.1} /></D.Sphere>}</D.CubeCamera>;
+    case "sparkle": return <D.Sparkles key={v("count",90)} count={v("count",90)} scale={[2.8,2.8,2.8]} size={strength * 4} speed={v("speed",.6)} color={color} />;
     case "points": return <D.Points positions={vertices} stride={3}><D.PointMaterial size={strength * 0.095} color={color} depthWrite={false} transparent /></D.Points>;
     case "instances": return <D.Instances limit={36}><boxGeometry args={[0.17,0.17,0.17]} />{material}
       {Array.from({length:36}, (_,i) => <D.Instance key={i} position={[(i%6-2.5)*0.35,Math.sin(i*0.7)*0.27,(Math.floor(i/6)-2.5)*0.35]} />)}</D.Instances>;
@@ -224,11 +229,11 @@ export function DreiObjectContent({ item, cameraActive = false }: { item: SceneI
     </D.Sampler>;
     case "wobble": return <D.Sphere args={[0.77,48,32]}><D.MeshWobbleMaterial color={color} speed={1.2} factor={strength * 0.55} /></D.Sphere>;
     case "distort": return <D.Sphere args={[0.78,48,32]}><D.MeshDistortMaterial color={color} distort={strength * 0.36} speed={1.5} /></D.Sphere>;
-    case "glass": return <D.Sphere args={[0.73,32,24]}><D.MeshTransmissionMaterial color={color} samples={4} resolution={256} transmission={1} thickness={strength * 0.55} roughness={0.05} /></D.Sphere>;
+    case "glass": return <D.Sphere args={[0.73,32,24]}><D.MeshTransmissionMaterial color={color} samples={4} resolution={256} transmission={1} thickness={strength * 0.55} roughness={v("roughness",.05)} /></D.Sphere>;
     case "crystal": return <D.CubeCamera frames={1} resolution={128}>{env =>
       <D.Octahedron args={[0.78]}><D.MeshRefractionMaterial envMap={env} color={color} ior={1.45 + strength * 0.4} bounces={2} /></D.Octahedron>
     }</D.CubeCamera>;
-    case "mirror": return <D.Plane args={[3,2]}><D.MeshReflectorMaterial color={color} resolution={256} mirror={0.8} mixStrength={strength} roughness={0.22} /></D.Plane>;
+    case "mirror": return <D.Plane args={[3,2]}><D.MeshReflectorMaterial color={color} resolution={256} mirror={0.8} mixStrength={strength} roughness={v("roughness",.22)} /></D.Plane>;
     case "gradient": return <D.Plane args={[2.2,1.4]}><meshBasicMaterial side={DoubleSide}><D.GradientTexture stops={[0,0.55,1]} colors={["#172334",color,"#fff1b0"]} /></meshBasicMaterial></D.Plane>;
     case "edges": return <D.Box args={[1.35,1.35,1.35]}>{material}<D.Edges color="#f6e5d0" threshold={15} /></D.Box>;
     case "outline": return <D.Sphere args={[0.72,32,20]}>{material}<D.Outlines thickness={0.042 * strength} color="#101921" /></D.Sphere>;

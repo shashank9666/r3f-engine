@@ -27,7 +27,7 @@ export type ViewportOptions = { navigation?: Navigation; diagnostics?: "fps" | "
 export const defaultViewportOptions: ViewportOptions = {
   orbit: { enableDamping: false, dampingFactor: 0.05, minDistance: 0.4, maxDistance: 750, enablePan: true, enableZoom: true, enableRotate: true, minPolarAngle: 0, maxPolarAngle: Math.PI, minAzimuthAngle: -Infinity, maxAzimuthAngle: Infinity, panSpeed: 1, rotateSpeed: 1, zoomSpeed: 1, autoRotate: false, autoRotateSpeed: 2 },
   grid: { cellSize: 1, cellThickness: 0.7, cellColor: "#647e98", sectionSize: 10, sectionThickness: 1.15, sectionColor: "#7590a6", fadeDistance: 80, fadeStrength: 1.4, infiniteGrid: false },
-  gizmo: { alignment: "bottom-right", marginX: 66, marginY: 66, axisColors: ["#ed6757", "#9ac962", "#6196eb"], labelColor: "white" },
+  gizmo: { alignment: "top-right", marginX: 62, marginY: 58, axisColors: ["#ed6757", "#9ac962", "#6196eb"], labelColor: "white" },
   showGrid: true, showGizmo: true,
 };
 

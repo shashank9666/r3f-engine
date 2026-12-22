@@ -1,8 +1,8 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { createRoot } from "react-dom/client";
-import { Canvas, useThree } from "@react-three/fiber";
+import { Canvas, createPortal, useThree } from "@react-three/fiber";
 import { AsciiRenderer, BakeShadows } from "@react-three/drei";
-import { Physics, RigidBody, BallCollider, CuboidCollider, ConvexHullCollider } from "@react-three/rapier";
+import { Physics, RigidBody, BallCollider, CuboidCollider, ConvexHullCollider, useAfterPhysicsStep } from "@react-three/rapier";
 import { BufferGeometry, Float32BufferAttribute, Color, MathUtils, Vector3, SRGBColorSpace, TextureLoader, type Texture, type Mesh, type HemisphereLight, type DirectionalLight, type AnimationClip } from "three";
 import { OutdoorSky, StudioShadows, GroundContactShadows, previewSun } from "./DreiEnvironment";
 import { AnimatedModel, ModelBoundary, type PreviewRigActions } from "./LocalGlbModel";
@@ -12,13 +12,16 @@ import { vrmSpecLabel } from "./VrmAvatar";
 import { DreiViewport, defaultViewportOptions, type Navigation, type ViewportOptions } from "./DreiViewport";
 
 import { defaultEnvironmentOptions, type EnvironmentOptions } from "./DreiEnvironment";
-import { DreiScenePanel, PlaceSceneDecal, SceneImportObject, type DecalPlacement, type SceneImport, type SceneTool } from "./drei-editor/SceneImports";
+import { DreiScenePanel, PlaceSceneDecal, SceneImportObject, TransformFields, type SceneTransform, type DecalPlacement, type SceneImport, type SceneTool } from "./drei-editor/SceneImports";
 import { dreiAddCatalog, dreiLabel, mediaAccept, type DreiKind } from "./drei-editor/AddCatalog";
 import { fractureGeometry } from "./FractureMesh";
 import { DirectSceneRender, ScenePostEffects, defaultBrowserEffects, type BrowserEffects } from "./PostEffects";
 import { Select, Selection } from "@react-three/postprocessing";
 import { parsePreviewLut, type PreviewLut } from "./PreviewLut";
 import { PostPanel, type DisplayOverrides, type PostOverrides } from "./PostPanel";
+import { ObjectGizmo, eulerTuple, isEditingField } from "./ObjectGizmo";
+import { CommandSearch } from "./ui/CommandSearch";
+import { EditorTimeline } from "./ui/EditorTimeline";
 import { Icon } from "./ui/Icons";
 import { MenuBar, type MenuItem } from "./ui/Modal";
 import { OpenFileModal, SettingsModal, ShortcutsModal } from "./ui/Dialogs";
@@ -27,8 +30,6 @@ import { EngineInspector } from "./ui/EngineInspector";
 import example from "../../scenes/drop-yard.json";
 import { materialSurface, schema, type SceneObject, type Scene } from "./scene";
 import "./style.css";
-
-const ComposerVfxLab = lazy(() => import("./ComposerVfxLab"));
 
 function StageLight({ settings, skyActive, hemi, beam, rays, setSun }: {
   settings: Scene["lighting"]; skyActive: boolean; hemi: RefObject<HemisphereLight | null>;
@@ -138,7 +139,12 @@ function PlainScene({ scene, outlined: _outlined }: { scene: Scene; outlined: nu
   return <>{scene.objects.map((o, index) => <BodyMesh key={index} object={o} actorKey={index} />)}</>;
 }
 
-function Body({ object, actorKey }: { object: SceneObject; actorKey: number }) {
+function Body({ object, actorKey, pick, tool, edit, showGizmo }: {
+  object: SceneObject; actorKey: number; pick?: () => void; tool?: SceneTool; edit?: (transform: SceneTransform) => void; showGizmo?:boolean;
+}) {
+  const editorScene = useThree(s => s.scene);
+  const [mesh,setMesh] = useState<Mesh | null>(null);
+
   const v = useBodyVisual(object);
   const contact = { friction: object.friction, restitution: object.restitution };
   if (object.volume) {
@@ -163,7 +169,8 @@ function Body({ object, actorKey }: { object: SceneObject; actorKey: number }) {
         ? <ConvexHullCollider args={[v.shard.hull]} {...contact} />
         : v.sphere ? <BallCollider args={[v.x / 2]} {...contact} />
         : <CuboidCollider args={[v.x / 2, v.y / 2, v.z / 2]} {...contact} />}
-      <mesh castShadow receiveShadow name={object.name} userData={{sceneActorKey:actorKey}}>
+      <mesh ref={setMesh} castShadow receiveShadow name={object.name} userData={{sceneActorKey:actorKey}}
+        onClick={event => { if (!pick || event.delta > 4) return; event.stopPropagation(); pick(); }}>
         {v.shard
           ? <primitive object={v.shard.geometry} attach="geometry" />
           : v.sphere ? <sphereGeometry args={[v.x / 2, 48, 32]} />
@@ -172,16 +179,25 @@ function Body({ object, actorKey }: { object: SceneObject; actorKey: number }) {
           metalness={v.mat?.metallic ?? 0} emissive={v.mat ? new Color().setRGB(...v.mat.emission) : undefined} />
         {v.cutColor && <meshStandardMaterial attach="material-1" color={v.cutColor} roughness={.85} />}
       </mesh>
+      {mesh && tool && edit && createPortal(<ObjectGizmo target={mesh} mode={tool} show={showGizmo}
+        uniform={object.shape === "sphere"} commit={() => {
+          edit({position:mesh.getWorldPosition(new Vector3()).toArray(), rotation:eulerTuple(mesh),
+            scale:object.size.map((n,i) => n * mesh.scale.getComponent(i)) as SceneTransform["scale"]});
+        }} />,editorScene)}
     </RigidBody>
   );
 }
 
+function TrackSimulation({ clock }:{clock:RefObject<number>}) {
+  useAfterPhysicsStep(()=>{clock.current++;});
+  return null;
+}
 function Preview() {
   const [scene, setScene] = useState<Scene>(() => schema.parse(example));
   const [revision, reload] = useState(0);
   const [camera, home] = useState(0);
   const [playing, play] = useState(false);
-  const [vfxLab, setVfxLab] = useState(false);
+
   const [environment, setEnvironment] = useState<"scene" | "off" | "sky" | "clouds" | "studio" | "contact">("scene");
   const outdoor = environment === "sky" || environment === "clouds"
     || (environment === "scene" && scene.lighting?.cloud_cover !== undefined);
@@ -191,7 +207,8 @@ function Preview() {
   const showError = (text: string) => { if (text) push("error", text); };
   const [theme, setTheme] = useState<"blender" | "light">(() =>
     localStorage.getItem("r3f-studio-theme") === "light" ? "light" : "blender");
-  const [dialog, setDialog] = useState<"open" | "shortcuts" | "settings" | null>(null);
+  const [dialog, setDialog] = useState<"open" | "shortcuts" | "settings" | "commands" | null>(null);
+  const [workspace,setWorkspace] = useState<"Layout"|"Modeling"|"Animation"|"Rendering">("Layout");
   const [dragActive, setDragActive] = useState(false);
   const dragDepth = useRef(0);
   const input = useRef<HTMLInputElement>(null);
@@ -208,7 +225,20 @@ function Preview() {
   const [dreiCamera, setDreiCamera] = useState<number | null>(null);
   const [dreiItems, setDreiItems] = useState<SceneImport[]>([]);
   const [dreiSelected, setDreiSelected] = useState<number | null>(null);
+  const [actorSelected, setActorSelected] = useState<number | null>(null);
+  const [propertiesTab,setPropertiesTab] = useState<"object"|"world">("object");
+  const pickedActor = actorSelected === null ? undefined : scene.objects[actorSelected];
+  const actorEditable = !!pickedActor && !pickedActor.volume && !playing && dreiCamera === null;
   const [dreiMode, setDreiMode] = useState<SceneTool>("translate");
+  const [showObjectGizmo,setShowObjectGizmo] = useState(true);
+  const [showTools,setShowTools] = useState(true);
+  const [maxViewport,setMaxViewport] = useState(false);
+  const [outlinerSearch,setOutlinerSearch] = useState("");
+  const simulationClock = useRef(0);
+  type TransformChange = {type:"actor"|"added";id:number; before:SceneTransform;after:SceneTransform};
+  const undoTransforms=useRef<TransformChange[]>([]);
+  const redoTransforms=useRef<TransformChange[]>([]);
+  const [,refreshHistory] = useState(0);
   const [placingDecal, setPlacingDecal] = useState(false);
   const lastDecalPlacement = useRef(-Infinity);
   const nextSceneItem = useRef(0);
@@ -254,7 +284,7 @@ function Preview() {
   const [viewportOpts, setViewportOpts] = useState<ViewportOptions>(defaultViewportOptions);
   const [envOpts, setEnvOpts] = useState<EnvironmentOptions>(defaultEnvironmentOptions);
   const [inspectorOpen, setInspectorOpen] = useState(true);
-  const contactShadows = environment === "contact" && !model && !playing && !vfxLab;
+  const contactShadows = environment === "contact" && !model && !playing && !dreiItems.some(item=>item.kind === "emitter" && item.visible);
   const [overrides, setOverrides] = useState<PostOverrides>({});
   const [browser, setBrowser] = useState<BrowserEffects>(defaultBrowserEffects);
   const [outlined, setOutlined] = useState(-1);
@@ -273,9 +303,7 @@ function Preview() {
   useEffect(() => () => { lut?.texture.dispose(); }, [lut]);
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if (dialog) {
-        return;
-      }
+      if (dialog || e.defaultPrevented || e.repeat || isEditingField(e.target)) return;
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName;
       if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
@@ -284,13 +312,14 @@ function Preview() {
       if (mod && e.key === ",") { e.preventDefault(); setDialog("settings"); return; }
       if (mod) return;
       if (e.key === "Escape") {
+        if (document.querySelector(".is-hot-transform")) return;
         if (placingDecal) setPlacingDecal(false);
         else if (animationOpen) setAnimationOpen(false);
         else if (openPost) setOpenPost(false);
         return;
       }
       if (e.code === "Space" && tag !== "BUTTON") { e.preventDefault(); play(v => !v); return; }
-      if (e.key === "Home") { e.preventDefault(); controlsRef.current?.seek(0); return; }
+      if (e.key === "Home" && model) { e.preventDefault(); controlsRef.current?.seek(0); return; }
       if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
         const duration = snapshot.clips[clip]?.duration ?? 0;
         if (!duration) return;
@@ -302,7 +331,7 @@ function Preview() {
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [dialog, animationOpen, openPost, clip, snapshot.clips, snapshot.time, placingDecal]);
+  }, [dialog, animationOpen, openPost, clip, snapshot.clips, snapshot.time, placingDecal, model]);
   const post = Object.keys(overrides).length ? { ...scene.lighting?.post, ...overrides } : scene.lighting?.post;
   const previewLighting = useMemo(() => ({
     ...scene.lighting, ...display, post,
@@ -354,7 +383,63 @@ function Preview() {
     }
   }
 
+  function selectDreiObject(id: number) {
+    setActorSelected(null);
+    setOutlined(-1);
+    setDreiSelected(id);
+    setPropertiesTab("object");
+    setInspectorOpen(true);
+  }
+
+  function selectActor(index:number) {
+    if (placingDecal || performance.now() - lastDecalPlacement.current < 160) return;
+    setDreiSelected(null);
+    setActorSelected(index);
+    setOutlined(index);
+    setPropertiesTab("object");
+    setInspectorOpen(true);
+  }
+
+  function actorTransform(actor:SceneObject):SceneTransform {
+    return {position:[...actor.position],rotation:actor.rotation.map(MathUtils.degToRad) as SceneTransform["rotation"],scale:[...actor.size]};
+  }
+  function recordTransform(entry:TransformChange) {
+    if (JSON.stringify(entry.before)===JSON.stringify(entry.after)) return;
+    undoTransforms.current.push(entry);
+    if (undoTransforms.current.length>80) undoTransforms.current.shift();
+    redoTransforms.current=[];
+    refreshHistory(n=>n+1);
+  }
+  function transformHistory(redo:boolean) {
+    if(playing)return;
+    const from=redo?redoTransforms.current:undoTransforms.current;
+    const to=redo?undoTransforms.current:redoTransforms.current;
+    const change=from.pop();if(!change)return;
+    const value=redo?change.after:change.before;
+    if(change.type==="actor")changeActor(change.id,value,false);else patchDreiItem(change.id,value,false);
+    to.push(change);refreshHistory(n=>n+1);
+  }
+  function changeActor(index:number, transform:SceneTransform, record=true) {
+    if (playing || !scene.objects[index]) return;
+    if (record) recordTransform({type:"actor",id:index,before:actorTransform(scene.objects[index]),after:transform});
+    const clamp = (n:number,min:number,max:number) => Math.min(max,Math.max(min,n));
+    const tuple = (values:number[],min:number,max:number) => values.map(n=>clamp(n,min,max)) as [number,number,number];
+    setScene(current => ({...current, objects:current.objects.map((actor,i) => {
+      if (i !== index) return actor;
+      const size = tuple(transform.scale,.05,100);
+      if (actor.shape === "sphere") {
+        const deviations = size.map(n => Math.abs(n - actor.size[0]));
+        size.fill(size[deviations.indexOf(Math.max(...deviations))]);
+      }
+      return {...actor, position:tuple(transform.position,-1000,1000),
+        rotation:tuple(transform.rotation.map(MathUtils.radToDeg),-360,360), size};
+    })}));
+    // The live drag previews the mesh; rebuilding commits the matching collider.
+    reload(n=>n+1);
+  }
+
   function stop() {
+    simulationClock.current=0;
     play(false);
     reload((n) => n + 1);
   }
@@ -440,8 +525,7 @@ function Preview() {
       rotation: [0, 0, 0], scale: [1, 1, 1], ...extra,
       ...(extra?.cloud ? { position: [0, 6.8 + items.length * 0.45, -2.5] as [number, number, number] } : {}),
     }]);
-    setDreiSelected(id);
-    setInspectorOpen(true);
+    selectDreiObject(id);
   }
 
   function addDreiKind(kind: DreiKind, file?: File) {
@@ -523,7 +607,13 @@ function Preview() {
     } finally { if (pendingCaptures.current.get(item.id) === request) pendingCaptures.current.delete(item.id); }
   }
 
-  function patchDreiItem(id: number, patch: Partial<SceneImport>) {
+  function patchDreiItem(id:number, patch:Partial<SceneImport>, record=true) {
+    const item=dreiItems.find(o=>o.id===id);
+    if (record && item && (patch.position||patch.rotation||patch.scale)) {
+      const before={position:item.position,rotation:item.rotation,scale:item.scale};
+      const after={position:patch.position??item.position,rotation:patch.rotation??item.rotation,scale:patch.scale??item.scale};
+      recordTransform({type:"added",id,before,after});
+    }
     if (patch.visible === false) {
       setDreiCamera(cameraId => cameraId === id ? null : cameraId);
       stopCapture(id);
@@ -533,6 +623,8 @@ function Preview() {
   }
 
   function removeDreiItem(id: number) {
+    undoTransforms.current=undoTransforms.current.filter(change=>change.type!=="added" || change.id!==id);
+    redoTransforms.current=redoTransforms.current.filter(change=>change.type!=="added" || change.id!==id);
     stopCapture(id);
     setDreiItems(items => items.filter(item => item.id !== id).map(item => item.feedCamera === id ? {...item,feedCamera:undefined} : item));
     setDreiCamera(cameraId => cameraId === id ? null : cameraId);
@@ -546,6 +638,7 @@ function Preview() {
   }
 
   function clearDreiItems() {
+    undoTransforms.current=[];redoTransforms.current=[];
     setPlacingDecal(false);
     setDreiCamera(null);
     for (const id of [...streams.current.keys(),...pendingCaptures.current.keys()]) stopCapture(id);
@@ -556,6 +649,7 @@ function Preview() {
     sceneItemAssets.current.clear();
     setDreiItems([]);
     setDreiSelected(null);
+    setActorSelected(null);
     if (assets.length) void import("./AnimationAsset").then(({ releaseAsset }) => {
       for (const asset of assets) releaseAsset(asset.scene);
     });
@@ -593,7 +687,7 @@ function Preview() {
         const asset = await loadPreviewAsset(file,files.filter(f=>f!==file),request);
         if (modelGeneration.current !== request) {releaseAsset(asset.scene);return;}
         motionGeneration.current++;
-        setSnapshot({clips:[],bones:[],ik:[],face:[],time:0});setExtraClips([]);setClip(0);setVfxLab(false);
+        setSnapshot({clips:[],bones:[],ik:[],face:[],time:0});setExtraClips([]);setClip(0);
         setModel(asset);setAnimationOpen(!!asset.clips.length||!!asset.vrm);setShowRig(false);setSpeed(1);
         stop();home(n=>n+1);showError("");
         return;
@@ -609,7 +703,7 @@ function Preview() {
       clearDreiItems();
       closeModel();
       setScene(parsed.data);
-      setVfxLab(false);
+
       setEnvironment("scene");
       resetPost();
       stop();
@@ -633,6 +727,9 @@ function Preview() {
     { kind: "item", label: recording ? "Stop WebM Recording" : "Export WebM (10s, no ffmpeg)", icon: "film", onSelect: () => { if (recording) stopExportWebM(); else void exportWebM(); } },
   ];
   const editMenu: MenuItem[] = [
+    {kind:"item",label:"Undo Transform",shortcut:"Ctrl Z",disabled:playing || !undoTransforms.current.length,onSelect:()=>transformHistory(false)},
+    {kind:"item",label:"Redo Transform",shortcut:"Ctrl Shift Z",disabled:playing || !redoTransforms.current.length,onSelect:()=>transformHistory(true)},
+    {kind:"separator"},
     { kind: "item", label: "Preferences", icon: "settings", shortcut: "Ctrl ,", onSelect: () => setDialog("settings") },
   ];
   const renderMenu: MenuItem[] = [
@@ -645,6 +742,10 @@ function Preview() {
     { kind: "item", label: "Animation and Rig", icon: "film", disabled: !model, onSelect: () => setAnimationOpen(v => !v) },
   ];
   const viewportMenu: MenuItem[] = [
+    { kind:"item",label:"Toolbar",shortcut:"T",onSelect:()=>setShowTools(v=>!v) },
+    { kind:"item",label:"Properties",shortcut:"N",onSelect:()=>setInspectorOpen(v=>!v) },
+    { kind:"item",label:"Toggle Maximize Area",shortcut:"Ctrl Space",onSelect:()=>setMaxViewport(v=>!v) },
+    { kind:"item",label:"Camera View",shortcut:"Numpad 0",onSelect:cameraShortcut },
     { kind: "item", label: "Reset view", icon: "home", onSelect: () => { setDreiCamera(null); home(n => n + 1); } },
     { kind: "item", label: viewportOpts.showGrid ? "Hide grid" : "Show grid", icon: "grid",
       onSelect: () => setViewportOpts(v => ({...v,showGrid:!v.showGrid})) },
@@ -672,8 +773,7 @@ function Preview() {
     { kind: "item", label: "Cloud", icon: "layers", onSelect: () => addDreiItem(++nextSceneItem.current, "Cloud", undefined, {cloud:{color:"#fff6e9",opacity:0.82,density:1.35}}) },
     { kind: "item", label: placingDecal ? "Cancel Decal Placement" : "Decal on Surface", icon: "grid",
       disabled: !!model, onSelect: () => setPlacingDecal(v => !v) },
-    { kind: "item", label: vfxLab ? "Remove Particle Emitter" : "Particle Emitter", icon: "bolt",
-      disabled: !!model, onSelect: () => setVfxLab(v => !v) },
+    { kind: "item", label: "Particle Emitter", icon: "bolt", onSelect: () => addDreiItem(++nextSceneItem.current, "Particle Emitter", undefined, {kind:"emitter",position:[0,0,-1],color:"#ff8a3c"}) },
     ...Object.entries(dreiAddCatalog).flatMap(([group,items]): MenuItem[] => [
       {kind:"heading",label:group},
       ...Object.entries(items).map(([kind,label]): MenuItem => ({
@@ -681,12 +781,54 @@ function Preview() {
       })),
     ]),
   ];
+  function deselectAll() {setActorSelected(null);setDreiSelected(null);setOutlined(-1);}
+  function chooseTransform(mode:SceneTool) {setDreiMode(mode);setShowObjectGizmo(true);}
+  function cycleSelection(backwards:boolean) {
+    const list:{type:"actor"|"added";id:number}[] = [
+      ...(!model ? scene.objects.flatMap((o,index)=>o.volume?[]:[{type:"actor" as const,id:index}]) : []),
+      ...dreiItems.map(o=>({type:"added" as const,id:o.id})),
+    ];
+    if (!list.length) return;
+    const cursor=list.findIndex(o=>o.type==="actor"?o.id===actorSelected:o.id===dreiSelected);
+    const next=list[(cursor+(backwards?-1:1)+list.length)%list.length];
+    if(next.type==="actor")selectActor(next.id);else selectDreiObject(next.id);
+  }
+  const selectMenu:MenuItem[] = [
+    {kind:"item",label:"None",shortcut:"Alt A",onSelect:deselectAll},
+    {kind:"item",label:"Next Object",onSelect:()=>cycleSelection(false)},
+    {kind:"item",label:"Previous Object",onSelect:()=>cycleSelection(true)},
+  ];
+  function cameraShortcut() {
+    if (dreiCamera !== null) {setDreiCamera(null);return;}
+    const cameraItem=dreiItems.find(item=>item.visible&&item.id===dreiSelected&&(item.kind==="perspective"||item.kind==="orthographic"))
+      ?? dreiItems.find(item=>item.visible&&(item.kind==="perspective"||item.kind==="orthographic"));
+    if(cameraItem)setDreiCamera(cameraItem.id);
+  }
+  useEffect(()=>{
+    const onKey=(e:KeyboardEvent)=>{
+      if(e.defaultPrevented||isEditingField(e.target)||dialog||e.repeat)return;
+      if((e.ctrlKey||e.metaKey)&&!e.altKey&&e.code==="KeyZ"){e.preventDefault();transformHistory(e.shiftKey);return;}
+      if(e.ctrlKey && !e.altKey && e.code==="Space") {e.preventDefault();setMaxViewport(v=>!v);return;}
+      if(e.altKey && !e.ctrlKey && e.code==="KeyA") {e.preventDefault();deselectAll();return;}
+      if(e.ctrlKey||e.altKey||e.metaKey||e.shiftKey)return;
+      if(e.code==="F3"){e.preventDefault();setDialog("commands");}
+      else if(e.code==="KeyT"){e.preventDefault();setShowTools(v=>!v);}
+      else if(e.code==="KeyN"){e.preventDefault();setInspectorOpen(v=>!v);}
+      else if(e.code==="Numpad0"){e.preventDefault();cameraShortcut();}
+      else if(e.code==="Space" && !(e.target instanceof HTMLButtonElement)){e.preventDefault();play(v=>!v);}
+      else if(e.code==="Home"){e.preventDefault();setDreiCamera(null);home(v=>v+1);}
+      else if(e.code==="Delete" && dreiSelected!==null){e.preventDefault();removeDreiItem(dreiSelected);}
+    };
+    window.addEventListener("keydown",onKey);
+    return ()=>window.removeEventListener("keydown",onKey);
+  });
   const objectMenu: MenuItem[] = [
     ...(["translate","rotate","scale"] as const).map((mode): MenuItem => ({
       kind: "item", label: mode === "translate" ? "Move" : mode === "rotate" ? "Rotate" : "Scale", icon: "cube",
-      disabled: !dreiItems.some(item => item.id === dreiSelected && !item.decal), onSelect: () => setDreiMode(mode),
+      shortcut:mode === "translate" ? "G" : mode === "rotate" ? "R" : "S",
+      disabled: !actorEditable && !dreiItems.some(item => item.id === dreiSelected && item.visible && !item.decal), onSelect: () => chooseTransform(mode),
     })),
-    { kind: "item", label: "Delete selected added object", icon: "trash", disabled: dreiSelected === null,
+    { kind: "item", label: "Delete Added Object", icon: "trash", shortcut:"Delete", disabled: dreiSelected === null,
       onSelect: () => { if (dreiSelected !== null) removeDreiItem(dreiSelected); } },
   ];
   const helpMenu: MenuItem[] = [
@@ -694,8 +836,22 @@ function Preview() {
     { kind: "item", label: "Studio Settings", icon: "settings", shortcut: "Ctrl ,", onSelect: () => setDialog("settings") },
   ];
 
+  const appMenus = [{ label:"File",items:fileMenu },{ label:"Edit",items:editMenu },{ label:"Render",items:renderMenu },
+    { label:"Window",items:windowMenu },{ label:"Help",items:helpMenu }];
+  const viewMenus = [{label:"View",items:viewportMenu},{label:"Select",items:selectMenu},{label:"Add",items:addMenu},{label:"Object",items:objectMenu}];
+  function switchWorkspace(next:typeof workspace) {
+    setWorkspace(next);
+    setMaxViewport(false);
+    setOpenPost(next==="Rendering");
+    setAnimationOpen(next==="Animation" && !!model);
+    setInspectorOpen(true);
+    setPropertiesTab(next==="Rendering"?"world":"object");
+    setShowTools(next==="Layout"||next==="Modeling");
+    if(next==="Modeling")setShowObjectGizmo(true);
+  }
+
   return (
-    <main
+    <main className={maxViewport ? "blender-layout blender-layout--max" : "blender-layout"}
       onDragEnter={(event) => { event.preventDefault(); dragDepth.current++; setDragActive(true); }}
       onDragOver={(event) => event.preventDefault()}
       onDragLeave={(event) => { event.preventDefault(); dragDepth.current = Math.max(0, dragDepth.current - 1); if (!dragDepth.current) setDragActive(false); }}
@@ -738,8 +894,11 @@ function Preview() {
             </svg>
             R3F <span>ENGINE</span>
           </div>
-          <MenuBar menus={[{ label: "File", items: fileMenu }, { label: "Edit", items: editMenu }, { label: "Render", items: renderMenu }, { label: "Window", items: windowMenu }, { label: "Help", items: helpMenu }]} />
-          <span className="blender-workspace-tab">Layout</span>
+          <MenuBar menus={appMenus} />
+          <div className="blender-workspaces" aria-label="Workspaces">
+            {(["Layout","Modeling","Animation","Rendering"] as const).map(name=>
+              <button key={name} className="blender-workspace-tab" aria-pressed={workspace===name} onClick={()=>switchWorkspace(name)}>{name}</button>)}
+          </div>
           <div className="ui-appbar__doc"><b>{model?.name ?? scene.name}</b></div>
           <div className="ui-appbar__actions">
             <button className="icon-btn" aria-label="Toggle theme"
@@ -755,7 +914,9 @@ function Preview() {
         </div>
 
         <nav className="ui-toolbar blender-viewport-header" aria-label="3D viewport header">
-          <MenuBar menus={[{label:"View",items:viewportMenu},{label:"Add",items:addMenu},{label:"Object",items:objectMenu}]} />
+          <span className="viewport-mode"><Icon name="cube" small /> Object Mode</span>
+          <MenuBar menus={viewMenus} />
+          <div className="viewport-spacer" />
           <div className="ui-tool-group">
             <button onClick={() => input.current?.click()} title="Open a saved scene JSON"><Icon name="layers" small />Open scene</button>
             <button onClick={() => modelInput.current?.click()} title="Open GLB, glTF, FBX or VRM with local resources"><Icon name="cube" small />Open Model</button>
@@ -801,6 +962,21 @@ function Preview() {
 
       <div className={inspectorOpen ? "studio-workspace studio-workspace--inspector" : "studio-workspace"}>
       <section className={placingDecal ? "ui-viewport blender-decal-mode" : "ui-viewport"} aria-label="3D viewport">
+        {showTools && <div className="viewport-tools" aria-label="Viewport tools">
+          <button aria-label="Select tool" title="Select" aria-pressed={!showObjectGizmo} onClick={()=>setShowObjectGizmo(false)}><Icon name="cursor" /></button>
+          {(["translate","rotate","scale"] as const).map(mode=>{
+            const label=mode==="translate"?"Move":mode==="rotate"?"Rotate":"Scale";
+            return <button key={mode} aria-label={label+" tool"} title={label+" ("+({translate:"G",rotate:"R",scale:"S"}[mode])+")"}
+              aria-pressed={showObjectGizmo && dreiMode===mode} onClick={()=>chooseTransform(mode)}>
+              <Icon name={mode==="translate"?"move":mode} /></button>;
+          })}
+          <button aria-label="Toggle camera view" title="Camera View (Numpad 0)" onClick={cameraShortcut}><Icon name="camera" /></button>
+          <button aria-label="Toggle viewport grid" title="Toggle viewport grid" aria-pressed={viewportOpts.showGrid}
+            onClick={()=>setViewportOpts(v=>({...v,showGrid:!v.showGrid}))}><Icon name="grid" /></button>
+        </div>}
+        <div className="viewport-label">{dreiCamera !== null ? "Camera View" : "User Perspective"}
+          {(pickedActor?.name ?? dreiItems.find(x=>x.id===dreiSelected)?.name) && <><br />{pickedActor?.name ?? dreiItems.find(x=>x.id===dreiSelected)?.name}</>}
+        </div>
         {placingDecal && <div className="blender-tool-hint" role="status">Click a scene mesh to place the decal. Esc to cancel.</div>}
         {model && animationOpen && <AnimationPanel snapshot={snapshot} clip={clip} playing={playing} speed={speed} loop={loop}
           showRig={showRig} setClip={setClip} setPlaying={play} setSpeed={setSpeed} setLoop={setLoop} setShowRig={setShowRig}
@@ -825,7 +1001,7 @@ function Preview() {
           <StageLight settings={previewLighting} skyActive={outdoor} hemi={hemi} beam={beam}
             rays={browser.godRays && post?.enabled !== false} setSun={setSun} />
           {outdoor && <OutdoorSky settings={scene.lighting} withClouds={clouds} />}
-          <DreiViewport reset={camera} shot={model ? undefined : scene.shot_camera} model={!!model} options={asciiView ? {...viewportOpts,showGizmo:false} : viewportOpts} cameraLocked={dreiCamera !== null} />
+          <DreiViewport reset={camera} shot={model ? undefined : scene.shot_camera} model={!!model} options={{...viewportOpts,showGizmo:!asciiView && viewportOpts.showGizmo}} cameraLocked={dreiCamera !== null} />
           {(() => {
             const needsSelection = !model && (browser.outline || browser.selectiveBloom) && post?.enabled !== false;
             const sceneContent = (
@@ -835,9 +1011,13 @@ function Preview() {
                     <AnimatedModel asset={model} extraClips={extraClips} clip={clip} playing={playing} speed={speed} loop={loop}
                       showRig={showRig} revision={revision} publish={setSnapshot} setPlaying={play} controlsRef={controlsRef} />
                   </ModelBoundary> : <Physics key={revision} paused={!playing || enginePhysics.paused} debug={enginePhysics.debug} timeStep={1 / 60} gravity={[0, enginePhysics.gravityY, 0]}>
-                    {scene.objects.map((o, index) => needsSelection
-                      ? <Select key={index} enabled={index === outlined}><Body object={o} actorKey={index} /></Select>
-                      : <Body key={index} object={o} actorKey={index} />)}
+                    <TrackSimulation clock={simulationClock} />
+                    {scene.objects.map((o,index) => {
+                      const editable = actorEditable && actorSelected === index && !placingDecal;
+                      const body = <Body key={index} object={o} actorKey={index} pick={() => selectActor(index)}
+                        showGizmo={showObjectGizmo} tool={editable ? dreiMode : undefined} edit={editable ? value => changeActor(index,value) : undefined} />;
+                      return needsSelection ? <Select key={index} enabled={index === outlined}>{body}</Select> : body;
+                    })}
                     {contactShadows && <GroundContactShadows key={revision} scene={scene} />}
                   </Physics>}
                 </Suspense>
@@ -855,9 +1035,8 @@ function Preview() {
             setDreiCamera(id => id === item.id ? null : id);
             showError("Could not render " + item.name + ". Other scene objects are unchanged.");
           }}><SceneImportObject item={item} cameraActive={dreiCamera === item.id} selected={dreiCamera === null && dreiSelected === item.id}
-            mode={dreiMode} select={() => { if (placingDecal || performance.now() - lastDecalPlacement.current < 160) return; setDreiSelected(item.id); setInspectorOpen(true); }}
+            mode={dreiMode} showGizmo={showObjectGizmo} select={() => { if (placingDecal || performance.now() - lastDecalPlacement.current < 160) return; selectDreiObject(item.id); }}
             update={patch => patchDreiItem(item.id, patch)} /></ModelBoundary>)}
-          {vfxLab && !model && <Suspense fallback={null}><ComposerVfxLab /></Suspense>}
           {studio && !model && <StudioShadows key={revision} scene={scene} />}
         </Canvas>
         {dragActive && <div className="ui-drag-overlay" aria-hidden="true">
@@ -870,27 +1049,44 @@ function Preview() {
             </section>
       {inspectorOpen && <aside className="blender-right" aria-label="Outliner and Properties">
         <section className="blender-outliner" aria-label="Outliner">
-          <div className="studio-inspector__head"><Icon name="layers" small /><b>Outliner</b></div>
+          <div className="studio-inspector__head"><Icon name="layers" small /><b>Outliner</b>
+            <label className="outliner-search"><Icon name="search" small /><input aria-label="Search Outliner" placeholder="Search" value={outlinerSearch} onChange={e=>setOutlinerSearch(e.currentTarget.value)} /></label>
+          </div>
           <div className="blender-outliner__tree">
             <details open><summary>{model?.name ?? scene.name}</summary>
-              {dreiItems.map(item => <button key={item.id} className="blender-outliner__row"
-                aria-pressed={dreiSelected === item.id} onClick={() => setDreiSelected(item.id)}>
-                <Icon name={item.cloud ? "layers" : item.decal ? "grid" : "cube"} small />{item.name}{!item.visible && " (hidden)"}
+              {dreiItems.filter(o=>o.name.toLowerCase().includes(outlinerSearch.trim().toLowerCase())).map(item => <button key={item.id} className="blender-outliner__row"
+                aria-pressed={dreiSelected === item.id} onClick={() => selectDreiObject(item.id)}>
+                <Icon name={item.kind === "emitter" ? "bolt" : item.cloud ? "layers" : item.decal ? "grid" : "cube"} small />{item.name}{!item.visible && " (hidden)"}
               </button>)}
-              {!model && scene.objects.map((actor,index) => <button key={index} className="blender-outliner__row"
-                aria-pressed={outlined === index && dreiSelected === null}
-                onClick={() => { setDreiSelected(null); setOutlined(index); }}><Icon name="cube" small />{actor.name}</button>)}
-              {vfxLab && !model && <button className="blender-outliner__row" onClick={() => setVfxLab(false)}
-                title="Remove particle emitter"><Icon name="bolt" small />Particle Emitter</button>}
+              {!model && scene.objects.map((actor,index) => !actor.name.toLowerCase().includes(outlinerSearch.trim().toLowerCase()) ? null : <button key={index} className="blender-outliner__row"
+                aria-pressed={actorSelected === index}
+                onClick={() => selectActor(index)}><Icon name="cube" small />{actor.name}</button>)}
             </details>
           </div>
         </section>
         <section className="studio-inspector" aria-label="Properties">
-        <div className="studio-inspector__head"><span>Properties</span><button className="icon-btn" onClick={() => setInspectorOpen(false)} title="Close inspector"><Icon name="close" small /></button></div>
-        <div className="studio-inspector__body">
-          {dreiItems.length > 0 && <DreiScenePanel items={dreiItems} selected={dreiSelected}
-            mode={dreiMode} onMode={setDreiMode} onSelect={setDreiSelected} onPatch={patchDreiItem} onRemove={removeDreiItem} activeCamera={dreiCamera} viewCamera={setDreiCamera} capture={item => void captureDreiMedia(item)} />}
-          <EngineInspector
+        <div className="studio-inspector__head"><span>{propertiesTab === "object" ? "Object Properties" : "World Settings"}</span>
+          <button className="icon-btn" onClick={() => setInspectorOpen(false)} title="Close inspector"><Icon name="close" small /></button></div>
+        <div className="properties-editor">
+          <div className="property-tabs" aria-label="Property category">
+            <button aria-label="Object Properties" title="Object Properties" aria-pressed={propertiesTab === "object"} onClick={() => setPropertiesTab("object")}><Icon name="cube" small /></button>
+            <button aria-label="World Settings" title="World Settings" aria-pressed={propertiesTab === "world"} onClick={() => setPropertiesTab("world")}><Icon name="globe" small /></button>
+          </div>
+          <div className="studio-inspector__body">
+          {propertiesTab === "object" && pickedActor && actorSelected !== null && <section className="drei-scene-panel" aria-label="Scene object">
+            <b>{pickedActor.name}</b>
+            <small>{playing ? "Stop playback to edit this object's transform." : pickedActor.volume ? "Scene volume" : "Drag a viewport handle, or enter exact values."}</small>
+            <select aria-label="Object transform tool" value={dreiMode} onChange={e=>chooseTransform(e.currentTarget.value as SceneTool)} disabled={!actorEditable}>
+              <option value="translate">Move</option><option value="rotate">Rotate</option><option value="scale">Scale</option>
+            </select>
+            <TransformFields dimensions disabled={!actorEditable} transform={actorTransform(pickedActor)}
+              onCommit={value=>changeActor(actorSelected,value)} />
+          </section>}
+          {propertiesTab === "object" && !pickedActor && dreiSelected === null &&
+            <section className="drei-scene-panel"><small>Select an object in the Outliner or viewport.</small></section>}
+          {propertiesTab === "object" && dreiSelected !== null && dreiItems.length > 0 && <DreiScenePanel items={dreiItems} selected={dreiSelected}
+            mode={dreiMode} onMode={chooseTransform} onSelect={selectDreiObject} onPatch={patchDreiItem} onRemove={removeDreiItem} activeCamera={dreiCamera} viewCamera={setDreiCamera} capture={item => void captureDreiMedia(item)} />}
+          {propertiesTab === "world" && <EngineInspector
             theme={theme}
             display={display}
             setDisplay={(v) => setDisplay(d => ({ ...d, ...v }))}
@@ -914,7 +1110,8 @@ function Preview() {
             setViewport={setViewportOpts}
             env={envOpts}
             setEnv={setEnvOpts}
-          />
+          />}
+          </div>
         </div>
         </section>
       </aside>}
@@ -930,15 +1127,14 @@ function Preview() {
             {model && <button className="danger" onClick={closeModel}><Icon name="close" small />Close Model</button>}
             <button onClick={() => home(n => n + 1)}><Icon name="home" small />Home</button>
           </div>
-        {model && (snapshot.clips[clip]?.duration ?? 0) > 0
-          ? <input aria-label="Timeline time" type="range" min="0" max={snapshot.clips[clip].duration}
-              step={1/24} value={snapshot.time} onChange={e => controlsRef.current?.seek(Number(e.currentTarget.value))} />
-          : <span className="blender-transport__hint">Play or reset the scene simulation</span>}
+        <EditorTimeline playing={playing} clock={simulationClock} revision={revision}
+          animation={!!model} duration={snapshot.clips[clip]?.duration ?? 0} time={snapshot.time}
+          seek={t=>controlsRef.current?.seek(t)} />
       </div>
 
 <footer className="ui-status">
         <span className="ui-status__live"><i className={`ui-status__dot${playing ? " is-playing" : ""}`} />
-          {playing ? "Playing" : "Ready"} · {model ? "Imported model" : (scene.objects.length + dreiItems.length + (vfxLab ? 1 : 0)) + " objects"}</span>
+          {playing ? "Playing" : "Ready"} · {model ? "Imported model" : (scene.objects.length + dreiItems.length) + " objects"}</span>
         <span className="ui-status__hint">Drag to orbit · Right drag to pan · Scroll to zoom</span>
         <span className="ui-status__stats">
           {model
@@ -956,6 +1152,7 @@ function Preview() {
           else if (kind === "vrm") vrmInput.current?.click();
           else motionInput.current?.click();
         }} />
+      {dialog==="commands" && <CommandSearch onClose={()=>setDialog(null)} menus={[...appMenus,...viewMenus]} />}
       <ShortcutsModal open={dialog === "shortcuts"} onClose={() => setDialog(null)} />
       <SettingsModal open={dialog === "settings"} onClose={() => setDialog(null)}
         theme={theme} setTheme={setTheme} renderScale={renderScale} setRenderScale={setRenderScale}

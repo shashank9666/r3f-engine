@@ -33,3 +33,11 @@ Scope: the web Layout editor and the locked `@react-three/drei` 10.7.7 version. 
 ## Verification expectations
 
 A new integration must have a real creation/import/selection path or a real internal caller, appropriate cleanup, and a runtime check. Check that Add creates an independently selectable object; that camera, shadow and render tools do not hijack the normal viewport when turned off; and that media capture stops on cleanup. Do not use the old labs to satisfy an editor requirement.
+
+## Blender-style Layout and transforms
+
+- File, Edit, Render, Window and Help stay in the application bar. View, Select, Add and Object are viewport menus. F3 searches the commands that can actually run. Layout, Modeling, Animation and Rendering are working views of this editor, not implementations of Blender's full editors or plugin menus.
+- Outliner clicks only select. Adding a Particle Emitter creates an independent object. Use its explicit Remove button or Delete to remove it. The selected emitter has its own count, speed, tint, visibility and transform.
+- Drag the viewport gizmo or enter X/Y/Z values in Object Properties. G/R/S begins a modal transform on the selected object while the pointer is in the viewport. X/Y/Z constrains the transform; click or Enter confirms and Esc cancels. Ctrl+Z and Ctrl+Shift+Z undo or redo transforms only. Rapier geometry changes commit matching colliders and can be edited while simulation is stopped; native spheres resize uniformly.
+- The camera inspector exposes lens field of view or orthographic zoom, near/far clipping, frustum visibility, and perspective zoom, sensor width, shift, and manual aspect. Camera properties belong to that object. World Settings holds the existing scene-wide render, physics, environment and viewport controls.
+- The timeline tracks real 60 Hz simulation steps and supports scrubbing loaded animation clips at 24 FPS. It does not rewind arbitrary physics steps.

@@ -54,10 +54,21 @@ export function OpenFileModal({ open, onClose, onBrowse, onDropFiles, vrmActive 
 
 export function ShortcutsModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const rows: { keys: string[]; label: string }[] = [
-    { keys: ["Space"], label: "Play / pause animation" },
+    { keys: ["F3"], label: "Search available editor commands" },
+    { keys: ["Shift","A"], label: "Open Add menu" },
+    { keys: ["G","R","S"], label: "Move, rotate, or scale selected object" },
+    { keys: ["X","Y","Z"], label: "Constrain a transform to one axis" },
+    { keys: ["Enter","Esc"], label: "Confirm or cancel a transform" },
+    { keys: ["Ctrl","Z"], label: "Undo last transform (add Shift to redo)" },
+    { keys: ["Alt","A"], label: "Deselect all" },
+    { keys: ["Delete"], label: "Remove selected added object" },
+    { keys: ["T","N"], label: "Toggle tools or Properties" },
+    { keys: ["Ctrl","Space"], label: "Maximize or restore the viewport" },
+    { keys: ["Numpad 0"], label: "Switch between scene camera and viewport" },
+    { keys: ["Space"], label: "Play / pause simulation or animation" },
     { keys: ["←", "→"], label: "Step one frame (24 fps display grid)" },
     { keys: ["Shift", "← / →"], label: "Step ten frames" },
-    { keys: ["Home"], label: "Jump to start" },
+    { keys: ["Home"], label: "Reset viewport view, or jump to start in model preview" },
     { keys: ["Ctrl", "O"], label: "Open file dialog" },
     { keys: ["Ctrl", ","], label: "Settings" },
     { keys: ["Esc"], label: "Close active dialog or panel" },

@@ -40,10 +40,10 @@ function makeOldRangeCompatible(mesh: InstancedParticles) {
   return flush;
 }
 
-function createLab() {
+function createLab(count: number, tintColor?: string) {
   // Full vfx-composer API coverage:
   const lifetime: ParticleLifetime = createParticleLifetime();
-  const tint = ParticleAttribute(new Color("#ff8a3c"));
+  const tint = ParticleAttribute(new Color(tintColor ?? "#ff8a3c"));
   // createParticleLifetimeAPI is the lower-level helper; referenced with a vec2 attribute.
   const lifeVec2 = ParticleAttribute(new Vector2(0, 1));
   const lifetimeApi = createParticleLifetimeAPI(lifeVec2);
@@ -73,7 +73,7 @@ function createLab() {
     toneMapped: false,
   });
   const geometry = new IcosahedronGeometry(1, 0);
-  const mesh = new InstancedParticles(geometry, material, PARTICLES, 0);
+  const mesh = new InstancedParticles(geometry, material, count, 0);
   mesh.frustumCulled = false;
   mesh.name = "Composer VFX Lab � Firefly field";
   const flush = makeOldRangeCompatible(mesh);
@@ -89,11 +89,12 @@ function createLab() {
     rotation.identity();
     scale.setScalar(.035 + .045 * random());
     lifetime.write(mesh, 1.5 + random() * 2.5);
-    tint.write(mesh, (v: Color) => v.setHSL(0.04 + random() * 0.08, 0.85, 0.58));
+    tint.write(mesh, (v: Color) => tintColor ? v.set(tintColor) : v.setHSL(0.04 + random() * 0.08, 0.85, 0.58));
     lifeVec2.write(mesh, (v: Vector2) => v.set(0, 1.5 + random() * 2.5));
   };
   // Two batches exercise both the initial upload and partial-update path.
-  mesh.emit(PARTICLES / 2, spawn);
+  const half=Math.floor(count/2);
+  mesh.emit(half, spawn);
   flush();
   let elapsed = 0;
   let appended = false;
@@ -103,7 +104,7 @@ function createLab() {
       const dt = Math.min(delta, .06);
       elapsed += dt;
       if (!appended && elapsed >= .15) {
-        mesh.emit(PARTICLES / 2, spawn);
+        mesh.emit(count-half, spawn);
         flush();
         appended = true;
       }
@@ -120,9 +121,12 @@ function createLab() {
   };
 }
 
-export default function ComposerVfxLab() {
-  const [lab] = useState(createLab);
+export default function ComposerVfxLab({count=PARTICLES,speed=1,tint}: {count?:number;speed?:number;tint?:string}) {
+  return <Emitter key={count + ":" + (tint??"")} count={count} speed={speed} tint={tint} />;
+}
+function Emitter({count,speed,tint}:{count:number;speed:number;tint?:string}) {
+  const [lab] = useState(() => createLab(count,tint));
   useEffect(() => () => lab.dispose(), [lab]);
-  useFrame((state, delta) => lab.update(delta, state), -1);
+  useFrame((state, delta) => lab.update(delta*speed, state), -1);
   return <primitive object={lab.mesh} />;
 }

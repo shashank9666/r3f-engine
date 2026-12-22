@@ -1,11 +1,14 @@
-import { Center, Cloud, Clouds, Decal, Edges, Outlines, Resize, RoundedBox, Trail, TransformControls, Wireframe } from "@react-three/drei";
+import { Center, Cloud, Clouds, Decal, Edges, Outlines, Resize, RoundedBox, Trail, Wireframe } from "@react-three/drei";
 import { createPortal, useFrame, useThree } from "@react-three/fiber";
-import { Fragment, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { CanvasTexture, Mesh, MeshBasicMaterial, Object3D, Raycaster, SRGBColorSpace, Vector2, Vector3, type Group } from "three";
+import { ObjectGizmo } from "../ObjectGizmo";
 import { localCloudSprite } from "../DreiEnvironment";
 import { DreiObjectContent } from "./DreiObjectContent";
 import type { DreiKind } from "./AddCatalog";
 import type { PreviewAsset } from "../AnimationAsset";
+
+const ParticleEmitter = lazy(() => import("../ComposerVfxLab"));
 
 export type SceneImport = {
   id: number;
@@ -15,12 +18,15 @@ export type SceneImport = {
   scale: [number, number, number];
   visible: boolean;
   asset?: PreviewAsset;
-  kind?: DreiKind;
+  kind?: DreiKind | "emitter";
   source?: string;
   color?: string;
   strength?: number;
   text?: string;
   playMedia?: boolean;
+  cameraData?: {near?:number; far?:number; zoom?:number; aspect?:number; lockAspect?:boolean;
+    filmGauge?:number; filmOffset?:number; helper?:boolean; resolution?:number};
+  settings?: Record<string,number>;
   stream?: MediaStream;
   feedCamera?: number;
   surfaceGuide?: "edges" | "outline" | "wireframe" | "none";
@@ -34,10 +40,10 @@ export type SceneImport = {
 export type SceneTool = "translate" | "rotate" | "scale";
 export type SceneTransform = Pick<SceneImport, "position" | "rotation" | "scale">;
 
-export function SceneImportObject({ item, selected, mode, select, update, cameraActive }: {
+export function SceneImportObject({ item, selected, mode, select, update, cameraActive, showGizmo }: {
   item: SceneImport; selected: boolean; mode: SceneTool; select: () => void;
   update: (patch: SceneTransform) => void;
-  cameraActive?: boolean;
+  cameraActive?: boolean; showGizmo?: boolean;
 }) {
   const [group, setGroup] = useState<Group | null>(null);
   function commitTransform() {
@@ -47,11 +53,12 @@ export function SceneImportObject({ item, selected, mode, select, update, camera
       rotation: [object.rotation.x, object.rotation.y, object.rotation.z], scale: object.scale.toArray() });
   }
   if (item.decal) return <SceneDecal item={item} placement={item.decal} />;
-  let node = item.asset ? <primitive object={item.asset.scene} dispose={null} />
+  let node = item.kind === "emitter" ? <Suspense fallback={null}><ParticleEmitter count={item.settings?.count} speed={item.settings?.speed} tint={item.color} /></Suspense> : item.asset ? <primitive object={item.asset.scene} dispose={null} />
     : item.kind ? <Suspense fallback={null}><DreiObjectContent item={item} cameraActive={cameraActive} /></Suspense>
     : item.cloud ? <Suspense fallback={null}>
-      <Clouds texture={localCloudSprite()} material={MeshBasicMaterial} limit={16} frustumCulled={false}>
-        <Cloud seed={item.id + 38} segments={14} bounds={[1.45, 0.6, 0.85]} volume={item.cloud.density}
+      <Clouds texture={localCloudSprite()} material={MeshBasicMaterial} limit={64} frustumCulled={false}>
+        <Cloud seed={item.id + 38} segments={item.settings?.segments ?? 14} speed={item.settings?.speed ?? 0}
+          bounds={[item.settings?.width ?? 1.45,item.settings?.height ?? .6,item.settings?.depth ?? .85]} volume={item.cloud.density}
           smallestVolume={0.45} opacity={item.cloud.opacity} color={item.cloud.color} fade={5} />
       </Clouds>
     </Suspense>
@@ -71,7 +78,7 @@ export function SceneImportObject({ item, selected, mode, select, update, camera
   // Keep the object mounted when selection changes to preserve resources and pose.
   return <>
     {content}
-    {selected && item.visible && group && <TransformControls object={group} mode={mode} size={0.85} onMouseUp={commitTransform} />}
+    {selected && item.visible && group && <ObjectGizmo target={group} mode={mode} show={showGizmo} commit={commitTransform} />}
   </>;
 }
 
@@ -83,8 +90,8 @@ export function DreiScenePanel({ items, selected, mode, onMode, onSelect, onPatc
 }) {
   const item = items.find(x => x.id === selected);
   return <section className="drei-scene-panel" aria-label="Drei scene objects">
-    <b>Drei scene objects</b>
-    <small>Session only. Imports do not modify the saved scene JSON.</small>
+    <b>{item?.name ?? "Scene object"}</b>
+    <small>Changes are local to this session.</small>
     <select aria-label="Drei scene object" value={item?.id ?? ""} onChange={e => onSelect(Number(e.currentTarget.value))}>
       {!item && <option value="" disabled>Select a scene object</option>}
       {items.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
@@ -93,6 +100,7 @@ export function DreiScenePanel({ items, selected, mode, onMode, onSelect, onPatc
       {!item.decal && <select aria-label="Drei transform tool" value={mode} onChange={e => onMode(e.currentTarget.value as SceneTool)}>
         <option value="translate">Move</option><option value="rotate">Rotate</option><option value="scale">Scale</option>
       </select>}
+      {!item.decal && <TransformFields transform={item} onCommit={patch => onPatch(item.id,patch)} />}
       <label><input type="checkbox" checked={item.visible} onChange={e => onPatch(item.id,{visible:e.currentTarget.checked})} /> Visible</label>
       <button onClick={() => onRemove(item.id)}>Remove</button>
       {item.kind && <>
@@ -101,10 +109,10 @@ export function DreiScenePanel({ items, selected, mode, onMode, onSelect, onPatc
           onChange={e => onPatch(item.id,{color:e.currentTarget.value})} /></label>}
         {item.text !== undefined && <label>Text <input aria-label="Object text" value={item.text}
           onChange={e => onPatch(item.id,{text:e.currentTarget.value})} /></label>}
-        {item.strength !== undefined && <label>{item.kind === "sprite" ? "Frames across strip" : item.kind === "perspective" ? "Field of view" : item.kind === "orthographic" ? "Zoom" : item.kind === "audio" ? "Volume" : "Strength"}
-          <input aria-label="Object strength" type="range" min={item.kind === "sprite" ? "1" : item.kind === "perspective" || item.kind === "orthographic" ? "12" : "0.05"}
-            max={item.kind === "sprite" ? "64" : item.kind === "perspective" || item.kind === "orthographic" ? "95" : item.kind === "audio" || item.kind === "contact" || item.kind === "accumulative" ? "1" : "2.5"}
-            step={item.kind === "sprite" || item.kind === "perspective" || item.kind === "orthographic" ? "1" : "0.05"}
+        {item.strength !== undefined && item.kind !== "perspective" && item.kind !== "orthographic" && <label>{item.kind === "sprite" ? "Frames across strip" : item.kind === "audio" ? "Volume" : "Strength"}
+          <input aria-label="Object strength" type="range" min={item.kind === "sprite" ? "1" : "0.05"}
+            max={item.kind === "sprite" ? "64" : item.kind === "audio" || item.kind === "contact" || item.kind === "accumulative" ? "1" : "2.5"}
+            step={item.kind === "sprite" ? "1" : "0.05"}
             value={item.strength} onChange={e => onPatch(item.id,{strength:Number(e.currentTarget.value)})} /></label>}
         {(item.kind === "screenFeed" || item.kind === "webcamFeed") &&
           <button disabled={!item.visible} onClick={() => capture(item)}>{item.stream ? "Stop capture" : item.kind === "screenFeed" ? "Share screen…" : "Start webcam…"}</button>}
@@ -113,12 +121,15 @@ export function DreiScenePanel({ items, selected, mode, onMode, onSelect, onPatc
           <option value="">Select a camera</option>
           {items.filter(i => i.kind === "perspective" || i.kind === "orthographic").map(i => <option key={i.id} value={i.id}>{i.name}</option>)}
         </select></label>}
+        {(item.kind === "perspective" || item.kind === "orthographic" || item.kind === "reflection") &&
+          <CameraDataPanel item={item} onLens={strength=>onPatch(item.id,{strength})} onChange={cameraData => onPatch(item.id,{cameraData})} />}
         {item.kind === "audio" && <button onClick={() => onPatch(item.id,{playMedia:!item.playMedia})}>{item.playMedia ? "Stop audio" : "Play audio"}</button>}
         {(item.kind === "perspective" || item.kind === "orthographic") &&
           <button onClick={() => viewCamera(activeCamera === item.id ? null : item.id)} disabled={!item.visible}>
             {activeCamera === item.id ? "Return to viewport" : "View through camera"}
           </button>}
       </>}
+      <TypeSpecificFields item={item} onChange={settings => onPatch(item.id,{settings})} />
       {canModifyDreiObject(item) && <details className="drei-object-mods">
         <summary>Geometry &amp; overlays</summary>
         <label>Surface overlay <select aria-label="Surface overlay" value={item.surfaceGuide ?? "none"}
@@ -143,8 +154,115 @@ export function DreiScenePanel({ items, selected, mode, onMode, onSelect, onPatc
   </section>;
 }
 
+type NumericOption = [key:string, label:string, value:number, min:number, max:number, step:number];
+const commonMesh: NumericOption[] = [
+  ["roughness","Roughness",.45,0,1,.01],["metalness","Metalness",0,0,1,.01],
+];
+const kindSettings: Partial<Record<NonNullable<SceneImport["kind"]>, NumericOption[]>> = {
+  box:[["width","Width",1.35,.02,50,.05],["height","Height",1.35,.02,50,.05],["depth","Depth",1.35,.02,50,.05]],
+  sphere:[["radius","Radius",.75,.01,50,.05],["segments","Segments",40,8,96,1]],
+  circle:[["radius","Radius",.85,.01,50,.05],["segments","Segments",48,8,96,1]],
+  plane:[["width","Width",2,.02,50,.05],["height","Height",2,.02,50,.05]],
+  cone:[["radius","Radius",.75,.01,50,.05],["height","Height",1.6,.02,50,.05],["segments","Segments",36,8,96,1]],
+  cylinder:[["radius","Top radius",.62,.01,50,.05],["bottom","Bottom radius",.62,.01,50,.05],["height","Height",1.6,.02,50,.05],["segments","Segments",36,8,96,1]],
+  capsule:[["radius","Radius",.48,.01,50,.05],["height","Length",.8,.02,50,.05]],
+  torus:[["radius","Major radius",.65,.02,25,.05],["tube","Tube radius",.21,.01,10,.01]],
+  torusKnot:[["radius","Radius",.65,.02,25,.05],["tube","Tube radius",.18,.01,10,.01]],
+  ring:[["radius","Outer radius",.82,.03,25,.05],["inner","Inner radius",.47,.01,24,.05]],
+  tube:[["radius","Tube radius",.11,.01,3,.01],["segments","Segments",48,8,96,1]],
+  extrude:[["depth","Extrusion depth",.32,.01,20,.05],["bevel","Bevel size",.06,0,.5,.01]],
+  lathe:[["segments","Segments",48,8,96,1]],
+  sky:[["elevation","Sun elevation",39,-5,90,1],["azimuth","Sun azimuth",77,0,360,1],["rayleigh","Rayleigh scattering",2,0,6,.1]],
+  spot:[["angle","Beam angle",20,1,80,1],["distance","Distance",18,1,100,1],["penumbra","Penumbra",.65,0,1,.05]],
+  sparkle:[["count","Particle count",90,1,300,1],["speed","Particle speed",.6,0,5,.05]],
+  stars:[["count","Star count",2000,100,6000,50],["radius","Radius",110,15,300,5]],
+  emitter:[["count","Particle count",256,16,512,2],["speed","Animation speed",1,0,4,.05]],
+  audio:[["distance","Reference distance",5,.1,60,.1]],
+  text:[["maxWidth","Wrap width",6,.25,50,.25],["outline","Outline width",0,0,.2,.01]],
+  text3d:[["depth","Extrusion depth",.12,.01,2,.01],["bevel","Bevel size",.017,0,.25,.005]],
+  image:[["width","Width",2.6,.1,20,.1],["height","Height",1.65,.1,20,.1],["opacity","Opacity",1,0,1,.05]],
+  video:[["width","Width",2.8,.1,20,.1],["height","Height",1.575,.1,20,.1]],
+  screenFeed:[["width","Width",2.8,.1,20,.1],["height","Height",1.575,.1,20,.1]],
+  webcamFeed:[["width","Width",2.8,.1,20,.1],["height","Height",1.575,.1,20,.1]],
+  grid:[["cell","Cell size",.5,.1,6,.1],["section","Section size",2,.25,12,.25]],
+  glass:[["roughness","Roughness",.05,0,1,.01]],
+  mirror:[["roughness","Roughness",.22,0,1,.01]],
+};
+const cloudSettings:NumericOption[] = [
+  ["width","Cloud width",1.45,.1,12,.05],["height","Cloud height",.6,.1,8,.05],["depth","Cloud depth",.85,.1,12,.05],
+  ["segments","Cloud puffs",14,1,64,1],["speed","Cloud animation speed",0,0,2,.05],
+];
+export function NumberProperty({ label, value, min, max, step, onChange }: { label:string; value:number; min:number; max:number; step:number; onChange:(n:number)=>void }) {
+  return <label className="object-number"><span>{label}</span><input aria-label={label} type="number" key={value} defaultValue={value} min={min} max={max} step={step}
+    onBlur={e => {
+      const n=e.currentTarget.valueAsNumber;
+      if (!Number.isFinite(n)) { e.currentTarget.value=String(value);return; }
+      const clamped=Math.min(max,Math.max(min,n));e.currentTarget.value=String(clamped);if(clamped!==value)onChange(clamped);
+    }} onKeyDown={e=>{if(e.key==="Enter")e.currentTarget.blur();}} /></label>;
+}
+function TypeSpecificFields({ item,onChange }: {item:SceneImport;onChange:(settings:SceneImport["settings"])=>void}) {
+  const k=item.kind;
+  const standard = k && ["box","sphere","plane","circle","cone","cylinder","capsule","torus","torusKnot","ring","tetrahedron","octahedron","icosahedron","dodecahedron","polyhedron","shape","extrude","lathe","tube","metaballs","backdrop","text3d","edges","outline","wireframe","floating","instances","sampled","reflection"].includes(k);
+  const fields = item.cloud ? cloudSettings : [...(k ? kindSettings[k] ?? [] : []),...(standard ? commonMesh : [])];
+  if (!fields.length) return null;
+  return <details className="property-box" open><summary>{item.cloud ? "Cloud Shape" : item.kind === "emitter" ? "Particles" : "Object Data"}</summary>
+    <div className="property-box__fields">{fields.map(([key,label,value,min,max,step]) => <NumberProperty key={key} label={label}
+      value={item.settings?.[key] ?? value} min={min} max={max} step={step} onChange={n=>onChange({...item.settings,[key]:step===1 ? Math.round(n) : n})} />)}</div>
+  </details>;
+}
+function CameraDataPanel({item,onChange,onLens}:{item:SceneImport;onChange:(settings:SceneImport["cameraData"])=>void;onLens:(n:number)=>void}) {
+  const data=item.cameraData ?? {};
+  const update=(patch:SceneImport["cameraData"])=>onChange({...data,...patch});
+  const perspective=item.kind==="perspective";
+  const probe=item.kind==="reflection";
+  const near=data.near??.1, far=data.far??250;
+  return <details className="property-box" open><summary>{probe ? "Probe Data" : "Camera Data"}</summary><div className="property-box__fields">
+    <NumberProperty label="Clip Start" value={near} min={.01} max={Math.max(.01,far-.01)} step={.01} onChange={near=>update({near})} />
+    <NumberProperty label="Clip End" value={far} min={near+.01} max={10000} step={1} onChange={far=>update({far})} />
+    {probe ? <label>Capture resolution <select aria-label="Capture resolution" value={data.resolution??128}
+      onChange={e=>update({resolution:Number(e.currentTarget.value)})}><option>64</option><option>128</option><option>256</option><option>512</option></select></label> :
+      <label><input type="checkbox" checked={data.helper??true} onChange={e=>update({helper:e.currentTarget.checked})} /> Show camera frustum</label>}
+    {!probe && <NumberProperty label={perspective ? "Field of view (°)" : "Orthographic zoom"} value={item.strength??(perspective?50:46)} min={perspective?2:1} max={perspective?155:300} step={1} onChange={onLens} />}
+    {perspective && <>
+      <NumberProperty label="Lens zoom" value={data.zoom??1} min={.1} max={10} step={.05} onChange={zoom=>update({zoom})} />
+      <NumberProperty label="Sensor width (mm)" value={data.filmGauge??35} min={1} max={120} step={.5} onChange={filmGauge=>update({filmGauge})} />
+      <NumberProperty label="Horizontal shift (mm)" value={data.filmOffset??0} min={-35} max={35} step={.1} onChange={filmOffset=>update({filmOffset})} />
+      <label><input type="checkbox" checked={!!data.lockAspect} onChange={e=>update({lockAspect:e.currentTarget.checked})} /> Lock aspect ratio</label>
+      {data.lockAspect && <NumberProperty label="Aspect ratio" value={data.aspect??16/9} min={.2} max={5} step={.01} onChange={aspect=>update({aspect})} />}
+    </>}
+  </div></details>;
+}
+
+export function TransformFields({ transform, onCommit, dimensions = false, disabled = false }: {
+  transform: SceneTransform; onCommit: (value: SceneTransform) => void; dimensions?: boolean; disabled?: boolean;
+}) {
+  const rows = [
+    ["position","Location",1,-1000,1000,0.1],
+    ["rotation","Rotation",180/Math.PI,-360,360,1],
+    ["scale",dimensions ? "Dimensions" : "Scale",1,dimensions ? 0.05 : 0.01,100,0.05],
+  ] as const;
+  return <div className="object-transforms">
+    {rows.map(([key,label,factor,min,max,step]) => <fieldset key={key} disabled={disabled}>
+      <legend>{label}</legend>
+      {(["X","Y","Z"] as const).map((axis,i) => {
+        const value = Number((transform[key][i] * factor).toFixed(4));
+        return <label key={axis}><span>{axis}</span><input key={value} aria-label={label + " " + axis} type="number"
+          defaultValue={value} min={min} max={max} step={step}
+          onBlur={e => {
+            const n = e.currentTarget.valueAsNumber;
+            if (!Number.isFinite(n)) { e.currentTarget.value = String(value); return; }
+            const clamped = Math.min(max,Math.max(min,n));
+            if (clamped === value) { e.currentTarget.value = String(value); return; }
+            const next: SceneTransform[typeof key] = [...transform[key]]; next[i] = clamped / factor;
+            onCommit({...transform,[key]:next});
+          }} onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }} /></label>;
+      })}
+    </fieldset>)}
+  </div>;
+}
+
 function canModifyDreiObject(item: SceneImport) {
-  return !item.cloud && !item.decal && !item.source && !["perspective","orthographic","sky","stars","environment","contact","accumulative","shadow","grid","spot","lightformer","reflection","crystal","mirror","monitor","screenFeed","webcamFeed","label","screenLabel","sizedLabel","sprite","points","sparkle","instances","sampled","line","segments","quadratic","cubic","spline","text","text3d","billboard","metaballs"].includes(item.kind ?? "");
+  return !item.cloud && !item.decal && !item.source && !["emitter","perspective","orthographic","sky","stars","environment","contact","accumulative","shadow","grid","spot","lightformer","reflection","crystal","mirror","monitor","screenFeed","webcamFeed","label","screenLabel","sizedLabel","sprite","points","sparkle","instances","sampled","line","segments","quadratic","cubic","spline","text","text3d","billboard","metaballs"].includes(item.kind ?? "");
 }
 
 function SurfaceGuide({ root, mode }: { root: Group; mode: "edges" | "outline" | "wireframe" }) {
