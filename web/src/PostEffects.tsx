@@ -52,6 +52,7 @@ import type { Scene } from "./scene";
 import type { PreviewLut } from "./PreviewLut";
 import type { DepthPickingApi } from "@react-three/postprocessing";
 import { CameraShutter } from "./CameraShutter";
+import { previewMsaa } from "./PreviewAntiAliasing";
 import { ScreenReflection } from "./ScreenReflection";
 import type { ReflectionTarget } from "./LocalReflection";
 import { previewSun } from "./DreiEnvironment";
@@ -364,6 +365,8 @@ export function ScenePostEffects({ lighting, browser = defaultBrowserEffects, lu
   const sharpen = settings?.sharpen ?? 0;
   const distortion = (settings?.lens_distortion ?? 0) * 0.12;
   const fxaa = (settings?.fxaa ?? false) && !browser.smaa;
+  const msaa = previewMsaa({ hdr:hdrAvailable, bypass, fxaa, smaa:browser.smaa,
+    maxSamples:gl.capabilities.maxSamples, samples:detail.msaa, explicit:browser.detail?.msaa !== undefined });
   const grayscale = settings?.grayscale ?? 0;
   const sepia = settings?.sepia ?? 0;
   const gamma = settings?.gamma ?? 1;
@@ -403,7 +406,7 @@ export function ScenePostEffects({ lighting, browser = defaultBrowserEffects, lu
     height: detail.dofHeight || undefined,
   };
 
-  const anyFx = !!screenReflection || cameraBlur > 0 || ao > 0 || (depthAvailable && browser.bokeh !== "off")
+  const anyFx = msaa.activateComposer || !!screenReflection || cameraBlur > 0 || ao > 0 || (depthAvailable && browser.bokeh !== "off")
     || dof > 0 || bloom > 0 || (browser.godRays && sun && hdrAvailable)
     || (browser.lensFlare && flare && depthAvailable)
     || (browser.selectiveBloom && hasSelection && hdrAvailable) || browser.outline
@@ -421,7 +424,7 @@ export function ScenePostEffects({ lighting, browser = defaultBrowserEffects, lu
     <EffectComposer
       key={standardAO ? "with-normal-pass" : "without-normal-pass"}
       frameBufferType={framebuffer} mergeMode={mergeMode} depthBuffer={!!detail.composerDepth} stencilBuffer={!!detail.composerStencil}
-      multisampling={hdrAvailable && !fxaa && !browser.smaa ? Math.min(gl.capabilities.maxSamples, bypass ? 2 : detail.msaa) : 0}
+      multisampling={msaa.sampleCount}
       enableNormalPass={standardAO}
       resolutionScale={standardAO ? detail.ssaoResolutionScale : undefined}
       renderPriority={1}

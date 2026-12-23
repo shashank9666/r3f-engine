@@ -112,8 +112,14 @@ export function PostPanel({scene, post, setPost, display, setDisplay, browser, s
           onChange={e=>{const mode=e.currentTarget.value;setPost({fxaa:mode==="fxaa"});setBrowser({...browser,smaa:mode==="smaa"});}}>
           <option value="msaa">MSAA / None</option><option value="fxaa">FXAA</option><option value="smaa">SMAA (High)</option>
         </select></label>
-        {!browser.smaa && !post?.fxaa && <label>MSAA Samples <select value={detail.msaa}
-          onChange={e=>setDetail("msaa", Number(e.currentTarget.value))}>
+        {!browser.smaa && !post?.fxaa && <label>MSAA Samples <select value={browser.detail?.msaa ?? "auto"}
+          onChange={e=>{
+            if (e.currentTarget.value !== "auto") return setDetail("msaa", Number(e.currentTarget.value));
+            const next = {...browser.detail};
+            delete next.msaa;
+            setBrowser({...browser,detail:next});
+          }}>
+          <option value="auto">Auto (2x with post effects)</option>
           <option value={0}>Off</option><option value={2}>2x</option><option value={4}>4x (when supported)</option>
         </select></label>}
         <label>AO Method <select value={browser.aoMode ?? "ssao"}
