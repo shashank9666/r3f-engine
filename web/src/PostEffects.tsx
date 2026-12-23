@@ -42,12 +42,15 @@ import {
   SSAO,
   ToneMapping,
   DepthPicking,
+  useDepthPicking,
+  Vignette,
 } from "@react-three/postprocessing";
-import { useEffect, useMemo, useState, type RefObject } from "react";
-import { BokehEffect, BlendFunction, Effect, EffectAttribute, GlitchMode, LUT1DEffect, RealisticBokehEffect, SMAAPreset, ShockWaveEffect, ToneMappingMode, EdgeDetectionMode, PredicationMode, KernelSize } from "postprocessing";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { BokehEffect, BlendFunction, Effect, EffectAttribute, GlitchMode, LUT1DEffect, RealisticBokehEffect, SMAAPreset, ShockWaveEffect, ToneMappingMode, EdgeDetectionMode, PredicationMode, VignetteTechnique } from "postprocessing";
 import { ACESFilmicToneMapping, NeutralToneMapping, NoToneMapping, HalfFloatType, type Texture, type Mesh, type Object3D, SRGBColorSpace, TextureLoader, Uniform, UnsignedByteType, Vector3 } from "three";
 import type { Scene } from "./scene";
 import type { PreviewLut } from "./PreviewLut";
+import type { DepthPickingApi } from "@react-three/postprocessing";
 import { CameraShutter } from "./CameraShutter";
 import { previewSun } from "./DreiEnvironment";
 
@@ -61,16 +64,16 @@ const vignetteShader =
   "  result = vec4(color.rgb * (1.0 - edge * intensity), color.a);\n" +
   "}";
 
-function SceneVignette({ intensity, radius, softness }: { intensity: number; radius: number; softness: number }) {
+function SceneVignette({ intensity, radius, softness, blendMode }: { intensity: number; radius: number; softness: number; blendMode: BlendFunction }) {
   // The library's Vignette has two parameters; this composer effect maps all three native settings.
   const effect = useMemo(() => new Effect("SceneVignette", vignetteShader, {
-    blendFunction: BlendFunction.NORMAL,
+    blendFunction: blendMode,
     uniforms: new Map([
       ["intensity", new Uniform(0)],
       ["radius", new Uniform(0.55)],
       ["softness", new Uniform(0.45)],
     ]),
-  }), []);
+  }), [blendMode]);
   useEffect(() => {
     effect.uniforms.get("intensity")!.value = intensity;
     effect.uniforms.get("radius")!.value = radius;
@@ -136,6 +139,24 @@ export const defaultsDetail = {
   outlinePatternUrl: "", outlinePatternScale: 60,
   depthPickingEnabled: 0, depthPickingX: 0.5, depthPickingY: 0.5,
   lutTetrahedral: 0,
+  toneMapOperator: 0, toneMappingMinLuminance: 0.01, toneMappingOpacity: 1,
+  composerMerge: 0, composerBuffer: 0, composerDepth: 1, composerStencil: 0,
+  vignetteTechnique: 0,
+  depthOpacity: 1, depthInverted: 0, depthBlend: 25,
+  sharpnessBlend: 25, chromaRadial: 1, noiseOpacity: 1, asciiOpacity: 1, gridOpacity: 0.4,
+  colorDepthOpacity: 1, colorAverageOpacity: 1, sepiaOpacity: 1,
+  bloomKernelSize: 2, selectiveBloomRadius: 0.85, selectiveBloomMipmap: 1, selectiveBloomLevels: 6,
+  selectiveBloomOpacity: 1, selectiveBloomBlend: 30, selectiveBloomResolution: 0.5,
+  ssaoOpacity: 1, ssaoWidth: 0, ssaoHeight: 0, ssaoTint: "#000000", ssaoColor: 0,
+  n8aoRenderMode: 0, n8aoColor: "#000000", n8aoIntensity: 2,
+  dofOpacity: 1, autoFocusTargetX: 0, autoFocusTargetY: 1.1, autoFocusTargetZ: 0,
+  outlineBlur: 1, outlineOpacity: 1, outlineWidth: 0, outlineHeight: 0,
+  tiltShiftOffset: 0, tiltShiftRotation: 0, tiltShiftKernel: 2, tiltShiftResolution: 0.5, tiltShiftWidth: 0, tiltShiftHeight: 0,
+  shockX: 0, shockY: 1.1, shockZ: 0, shockBlend: 25,
+  halftoneBlend: 25, linocutBlend: 25, kuwaharaBlend: 25, rampBlend: 25, waterBlend: 25,
+  rampStartX: 0.5, rampEndX: 0.501,
+  overlayScaleX: 1, overlayScaleY: 1, overlayOffsetX: 0, overlayOffsetY: 0, overlayRotation: 0,
+  glitchOpacity: 1, glitchMapUrl: "",
 };
 export type EffectDetail = typeof defaultsDetail;
 export const blendModes = [
@@ -153,18 +174,72 @@ export type BrowserEffects = {
   bokeh: "off" | "simple" | "realistic"; outline: boolean;
   godRays: boolean; selectiveBloom: boolean; overlayOpacity: number;
   style?: ArtStyle; detail?: Partial<EffectDetail>;
-  aoMode?: "ssao" | "n8ao"; autofocus?: boolean; lensFlare?: boolean;
+  aoMode?: "ssao" | "n8ao"; autofocus?: boolean; lensFlare?: boolean; probeRequest?:number;
 };
 export const defaultBrowserEffects: BrowserEffects = {
   ascii: false, grid: false, glitch: false, smaa: false, bokeh: "off", style: "off", outline: false,
   godRays: false, selectiveBloom: false, overlayOpacity: 0.45,
 };
 
-function CurveLut({ texture, opacity }: { texture: Texture; opacity: number }) {
-  const effect = useMemo(() => new LUT1DEffect(texture), [texture]);
+function CurveLut({ texture, opacity, blendMode }: { texture: Texture; opacity: number; blendMode: BlendFunction }) {
+  const effect = useMemo(() => new LUT1DEffect(texture, {blendFunction:blendMode}), [texture,blendMode]);
   useEffect(() => { effect.blendMode.opacity.value = opacity; }, [effect, opacity]);
   useEffect(() => () => effect.dispose(), [effect]);
   return <primitive object={effect} />;
+}
+
+export const toneOperators = [
+  ["Scene default", null], ["Linear", ToneMappingMode.LINEAR], ["Reinhard", ToneMappingMode.REINHARD],
+  ["Reinhard 2", ToneMappingMode.REINHARD2], ["Reinhard 2 Adaptive", ToneMappingMode.REINHARD2_ADAPTIVE],
+  ["Uncharted 2", ToneMappingMode.UNCHARTED2], ["Cineon", ToneMappingMode.CINEON],
+  ["ACES Filmic", ToneMappingMode.ACES_FILMIC], ["AgX", ToneMappingMode.AGX], ["Neutral", ToneMappingMode.NEUTRAL],
+] as const;
+
+/** The compositor disables Three's material tone mapper, including its EV
+ * multiplier. Apply exposure to the linear scene before the tone effect. */
+function ComposerExposure({ev}:{ev:number}) {
+  const effect=useMemo(()=>new Effect("SceneExposure", `
+    uniform float exposureGain;
+    void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor) {
+      outputColor = vec4(inputColor.rgb * exposureGain, inputColor.a);
+    }`, {blendFunction:BlendFunction.SET,uniforms:new Map([["exposureGain",new Uniform(1)]])}),[]);
+  useEffect(()=>{effect.uniforms.get("exposureGain")!.value=2**ev;},[effect,ev]);
+  useEffect(()=>()=>effect.dispose(),[effect]);
+  return <primitive object={effect} />;
+}
+
+/** A depth probe is a diagnostic, not a color effect. Keep its result out
+ * of the GL canvas so it does not appear in exported video. */
+function SceneDepthProbe({x,y,request}:{x:number;y:number;request:number}) {
+  const pass=useRef<DepthPickingApi>(null);
+  const pick=useDepthPicking(pass);
+  useEffect(()=>{
+    if(!request)return;
+    let active=true;
+    const timer=requestAnimationFrame(()=>{
+      void pick(2*x-1,1-2*y).then(point=>{
+        if(active) window.dispatchEvent(new CustomEvent("studio-depth-probe", {
+          detail:point ? {point:point.toArray()} : {point:null}
+        }));
+      }).catch(()=>{
+        if(active) window.dispatchEvent(new CustomEvent("studio-depth-probe",{detail:{point:null}}));
+      });
+    });
+    return ()=>{active=false;cancelAnimationFrame(timer);};
+  },[x,y,request,pick]);
+  return <DepthPicking ref={pass} />;
+}
+
+function SceneTextureOverlay({source,opacity,blendMode,sx,sy,ox,oy,rotation}:{
+  source:Texture;opacity:number;blendMode:BlendFunction;sx:number;sy:number;ox:number;oy:number;rotation:number;
+}) {
+  const texture=useMemo(()=>{const clone=source.clone();clone.needsUpdate=true;return clone;},[source]);
+  useEffect(()=>{
+    texture.repeat.set(sx,sy);texture.offset.set(ox,oy);texture.center.set(.5,.5);
+    texture.rotation=rotation*Math.PI/180;texture.updateMatrix();
+  },[texture,sx,sy,ox,oy,rotation]);
+  useEffect(()=>()=>texture.dispose(),[texture]);
+  return <TextureOverlay texture={texture} opacity={opacity} blendFunction={blendMode} />;
 }
 
 function Gamma({ value }: { value: number }) {
@@ -200,22 +275,23 @@ function AdditionalBokeh({ mode, focus }: { mode: BrowserEffects["bokeh"]; focus
 }
 
 function useUrlTexture(url?: string) {
-  const [tex, setTex] = useState<Texture | null>(null);
+  const [loaded, setLoaded] = useState<{url:string;texture:Texture} | null>(null);
   useEffect(() => {
-    if (!url) { setTex(null); return; }
+    if (!url) { setLoaded(null); return; }
     let alive = true;
     const loader = new TextureLoader();
-    loader.load(url, (t) => { if (alive) { t.colorSpace = SRGBColorSpace; setTex(t); } }, undefined, () => { if (alive) setTex(null); });
-    return () => { alive = false; };
+    const texture=loader.load(url, (t) => { if (alive) { t.colorSpace = SRGBColorSpace; setLoaded({url,texture:t}); } }, undefined, () => { if (alive) setLoaded(null); });
+    return () => { alive = false; texture.dispose(); };
   }, [url]);
-  return tex;
+  return loaded?.url===url ? loaded?.texture ?? null : null;
 }
 
-function Wave({ pulse, speed, maxRadius, waveSize, amplitude }: { pulse: number; speed: number; maxRadius: number; waveSize: number; amplitude: number }) {
+function Wave({ pulse, speed, maxRadius, waveSize, amplitude,x,y,z,blendMode }: { pulse: number; speed: number; maxRadius: number; waveSize: number; amplitude: number;x:number;y:number;z:number;blendMode:BlendFunction }) {
   const camera = useThree((state) => state.camera);
-  const effect = useMemo(() => new ShockWaveEffect(camera, new Vector3(0, 1.1, 0), {
+  const effect = useMemo(() => new ShockWaveEffect(camera, new Vector3(x,y,z), {
     speed, maxRadius, waveSize, amplitude,
-  }), [camera, speed, maxRadius, waveSize, amplitude]);
+  }), [camera, speed, maxRadius, waveSize, amplitude,x,y,z]);
+  useEffect(()=>{effect.blendMode.blendFunction=blendMode;},[effect,blendMode]);
   useEffect(() => { if (pulse) effect.explode(); }, [pulse, effect]);
   useEffect(() => () => effect.dispose(), [effect]);
   return <primitive object={effect} />;
@@ -273,6 +349,7 @@ export function ScenePostEffects({ lighting, browser = defaultBrowserEffects, lu
   const detail = { ...defaultsDetail, ...browser.detail };
   const lensDirt = useUrlTexture((detail.flareDirtTexture as string) || undefined);
   const outlinePattern = useUrlTexture((detail.outlinePatternUrl as string) || undefined);
+  const glitchMap = useUrlTexture(detail.glitchMapUrl || undefined);
   const depthAvailable = "drawBuffers" in gl.getContext();
   const hdrAvailable = depthAvailable && gl.extensions.has("EXT_color_buffer_float");
   const ao = hdrAvailable ? (settings?.ambient_occlusion ?? 0) : 0;
@@ -300,15 +377,23 @@ export function ScenePostEffects({ lighting, browser = defaultBrowserEffects, lu
   const contrast = (settings?.contrast ?? 1) - 1;
   const hue = (settings?.hue_shift_deg ?? 0) * Math.PI / 180;
   const brightness = settings?.brightness ?? 0;
-  const toneMode = lighting?.tone_mapping === "aces"
+  const defaultToneMode = lighting?.tone_mapping === "aces"
     ? ToneMappingMode.ACES_FILMIC
     : lighting?.tone_mapping === "neutral"
       ? ToneMappingMode.NEUTRAL
       : ToneMappingMode.LINEAR;
+  const overrideTone=toneOperators[Math.max(0,Math.min(toneOperators.length-1,Math.round(detail.toneMapOperator)))][1];
+  const toneMode=overrideTone ?? (detail.toneMappingAdaptive ? ToneMappingMode.REINHARD2_ADAPTIVE : defaultToneMode);
+  const useTone=displayTone||overrideTone!==null||!!detail.toneMappingAdaptive;
+  const ev=lighting?.exposure_ev??0;
+  const mergeMode=(["auto","all","none"] as const)[Math.max(0,Math.min(2,Math.round(detail.composerMerge)))];
+  const framebuffer=hdrAvailable && detail.composerBuffer!==1 ? HalfFloatType : UnsignedByteType;
+  const n8RenderMode=Math.max(0,Math.min(4,Math.round(detail.n8aoRenderMode))) as 0|1|2|3|4;
 
   const dofOptions = {
-    focusDistance: settings?.focus_distance ?? 20,
-    focusRange: settings?.focus_range ?? 4,
+    worldFocusDistance: settings?.focus_distance ?? 20,
+    worldFocusRange: settings?.focus_range ?? 4,
+    blendFunction:blend(detail.dofBlend), opacity:detail.dofOpacity,
     focalLength: detail.dofFocalLength,
     bokehScale: detail.dofBokehScale * dof,
     resolutionScale: detail.dofResolution,
@@ -326,21 +411,23 @@ export function ScenePostEffects({ lighting, browser = defaultBrowserEffects, lu
     || lut?.kind === "curve" || (lut?.kind === "cube" && hdrAvailable)
     || (overlay && browser.overlayOpacity > 0) || gamma !== 1 || fxaa || browser.smaa
     || browser.ascii || browser.glitch || browser.grid || (detail.styleOpacity > 0 && (browser.style ?? "off") !== "off")
-    || pulse > 0 || detail.tiltShift2Blur > 0.001 || detail.depthPickingEnabled > 0;
+    || pulse > 0 || detail.tiltShift2Blur > 0.001 || detail.depthPickingEnabled > 0
+    || overrideTone!==null || !!detail.toneMappingAdaptive || detail.composerBuffer!==0 || detail.composerStencil!==0 || detail.composerMerge!==0;
   if (!anyFx) return <DirectSceneRender lighting={lighting} />;
 
   return (
     <EffectComposer
       key={standardAO ? "with-normal-pass" : "without-normal-pass"}
-      frameBufferType={hdrAvailable ? HalfFloatType : UnsignedByteType}
+      frameBufferType={framebuffer} mergeMode={mergeMode} depthBuffer={!!detail.composerDepth} stencilBuffer={!!detail.composerStencil}
       multisampling={hdrAvailable && !fxaa && !browser.smaa ? Math.min(gl.capabilities.maxSamples, bypass ? 2 : detail.msaa) : 0}
       enableNormalPass={standardAO}
-      resolutionScale={standardAO ? 0.5 : undefined}
+      resolutionScale={standardAO ? detail.ssaoResolutionScale : undefined}
       renderPriority={1}
     >
       {cameraBlur > 0 && <CameraShutter strength={cameraBlur} />}
       {standardAO && (
-        <SSAO samples={detail.aoSamples} rings={detail.ssaoRings} radius={detail.aoRadius} intensity={detail.ssaoIntensity * ao} bias={detail.aoBias}
+        <SSAO blendFunction={blend(detail.ssaoBlend)} opacity={detail.ssaoOpacity} color={detail.ssaoColor?detail.ssaoTint:null}
+          resolutionScale={detail.ssaoResolutionScale} resolutionX={detail.ssaoWidth||undefined} resolutionY={detail.ssaoHeight||undefined} samples={detail.aoSamples} rings={detail.ssaoRings} radius={detail.aoRadius} intensity={detail.ssaoIntensity * ao} bias={detail.aoBias}
           luminanceInfluence={detail.ssaoLuminanceInfluence} distanceThreshold={detail.ssaoDistanceThreshold} distanceFalloff={detail.ssaoDistanceFalloff}
           rangeThreshold={detail.ssaoRangeThreshold} rangeFalloff={detail.ssaoRangeFalloff}
           worldDistanceThreshold={detail.ssaoWorldDistanceThreshold} worldDistanceFalloff={detail.ssaoWorldDistanceFalloff}
@@ -348,16 +435,16 @@ export function ScenePostEffects({ lighting, browser = defaultBrowserEffects, lu
           minRadiusScale={detail.ssaoMinRadiusScale} fade={detail.ssaoFade} depthAwareUpsampling={!!detail.ssaoDepthAwareUpsampling} />
       )}
       {ao > 0 && !standardAO && <N8AO halfRes={!!detail.n8aoHalfRes} depthAwareUpsampling={!!detail.n8aoDepthAwareUpsampling} quality={["low","medium","high","ultra","performance"][Math.max(0,Math.min(4,Math.round(detail.n8aoQuality)))] as any}
-        aoRadius={detail.n8Radius} distanceFalloff={detail.n8aoDistanceFalloff} intensity={2 * ao} aoSamples={detail.n8aoAoSamples} denoiseSamples={detail.n8aoDenoiseSamples} denoiseRadius={detail.n8aoDenoiseRadius} screenSpaceRadius={!!detail.n8aoScreenSpaceRadius as any} />}
+        aoRadius={detail.n8Radius} distanceFalloff={detail.n8aoDistanceFalloff} intensity={detail.n8aoIntensity * ao} color={detail.n8aoColor} renderMode={n8RenderMode} aoSamples={detail.n8aoAoSamples} denoiseSamples={detail.n8aoDenoiseSamples} denoiseRadius={detail.n8aoDenoiseRadius} screenSpaceRadius={!!detail.n8aoScreenSpaceRadius as any} />}
       {browser.bokeh !== "off" && depthAvailable && <AdditionalBokeh mode={browser.bokeh} focus={settings?.focus_distance ?? 20} />}
       {dof > 0 && browser.bokeh === "off" && (
-        browser.autofocus ? <Autofocus {...dofOptions} mouse={!!detail.autofocusMouse as any} debug={!!detail.autofocusDebug as any} focalLength={detail.autofocusFocalLength} bokehScale={detail.autofocusBokehScale * dof} width={detail.autofocusWidth || undefined} height={detail.autofocusHeight || undefined} smoothTime={detail.autofocusSmooth} />
+        browser.autofocus ? <Autofocus {...dofOptions} mouse={!!detail.autofocusMouse} debug={detail.autofocusDebug || undefined} target={[detail.autoFocusTargetX,detail.autoFocusTargetY,detail.autoFocusTargetZ]} focalLength={detail.autofocusFocalLength} bokehScale={detail.autofocusBokehScale * dof} width={detail.autofocusWidth || undefined} height={detail.autofocusHeight || undefined} smoothTime={detail.autofocusSmooth} />
           : <DepthOfField {...dofOptions} />
       )}
       {bloom > 0 && (
         <Bloom intensity={bloom} luminanceThreshold={settings?.bloom_threshold ?? 1}
           luminanceSmoothing={detail.bloomSmoothing} radius={detail.bloomRadius} mipmapBlur={!!detail.bloomMipmapBlur}
-          levels={detail.bloomLevels} resolutionScale={detail.bloomResolutionScale}
+          levels={detail.bloomLevels} kernelSize={detail.bloomKernelSize} resolutionScale={detail.bloomResolutionScale}
           resolutionX={detail.bloomWidth || undefined} resolutionY={detail.bloomHeight || undefined} opacity={detail.bloomOpacity} blendFunction={blend(detail.bloomBlend)} />
       )}
       {browser.godRays && sun && hdrAvailable && <GodRays sun={sun} samples={detail.raysSamples} resolutionScale={0.5}
@@ -374,62 +461,73 @@ export function ScenePostEffects({ lighting, browser = defaultBrowserEffects, lu
         blendFunction={blend(detail.lensFlareBlend)} />}
       {browser.selectiveBloom && hasSelection && hdrAvailable && <SelectiveBloom lights={lights}
         intensity={detail.selectiveBloomIntensity} luminanceThreshold={detail.selectiveBloomThreshold} luminanceSmoothing={detail.selectiveBloomSmoothing}
-        ignoreBackground={!!detail.selectiveBloomIgnoreBackground} inverted={!!detail.selectiveBloomInverted} mipmapBlur />}
+        ignoreBackground={!!detail.selectiveBloomIgnoreBackground} inverted={!!detail.selectiveBloomInverted}
+        mipmapBlur={!!detail.selectiveBloomMipmap} radius={detail.selectiveBloomRadius} levels={detail.selectiveBloomLevels}
+        resolutionScale={detail.selectiveBloomResolution} blendFunction={blend(detail.selectiveBloomBlend)} opacity={detail.selectiveBloomOpacity} />}
       {/* With effects enabled the composer owns tone mapping; keep it on the main chain
           so the terminal pass performs the display color conversion exactly once. */}
-      {displayTone && <ToneMapping mode={toneMode} resolution={detail.toneMappingResolution} middleGrey={detail.toneMappingMiddleGrey} maxLuminance={detail.toneMappingMaxLuminance} averageLuminance={detail.toneMappingAverageLuminance} adaptationRate={detail.toneMappingAdaptationRate} blendFunction={blend(detail.toneMappingBlend)} />}
+      {ev!==0 && <ComposerExposure ev={ev} />}
+      {useTone && <ToneMapping mode={toneMode} resolution={2**Math.round(Math.log2(detail.toneMappingResolution))}
+        middleGrey={detail.toneMappingMiddleGrey} whitePoint={detail.toneMappingMaxLuminance} minLuminance={detail.toneMappingMinLuminance}
+        averageLuminance={detail.toneMappingAverageLuminance} adaptationRate={detail.toneMappingAdaptationRate}
+        opacity={detail.toneMappingOpacity} blendFunction={blend(detail.toneMappingBlend)} />}
       {(saturation !== 0 || hue !== 0) && <HueSaturation saturation={saturation} hue={hue} blendFunction={blend(detail.hueSaturationBlend)} />}
       {(contrast !== 0 || brightness !== 0) && <BrightnessContrast contrast={contrast} brightness={brightness} blendFunction={blend(detail.brightnessContrastBlend)} />}
-      {vignette > 0 && <SceneVignette intensity={vignette}
-        radius={settings?.vignette_radius ?? 0.55} softness={settings?.vignette_softness ?? 0.45} />}
+      {vignette > 0 && (detail.vignetteTechnique===0
+        ? <SceneVignette intensity={vignette} radius={settings?.vignette_radius ?? 0.55}
+          softness={settings?.vignette_softness ?? 0.45} blendMode={blend(detail.vignetteBlend)} />
+        : <Vignette technique={detail.vignetteTechnique===2?VignetteTechnique.ESKIL:VignetteTechnique.DEFAULT}
+          offset={settings?.vignette_radius??0.55} darkness={vignette} blendFunction={blend(detail.vignetteBlend)} />)}
       {distortion !== 0 && <LensDistortion distortion={[distortion, distortion]} skew={detail.lensSkew} principalPoint={[detail.lensPrincipalX, detail.lensPrincipalY] as any} focalLength={[detail.lensFocalX, detail.lensFocalY] as any} blendFunction={blend(detail.lensDistortionBlend)} />}
-      {fringing > 0 && <ChromaticAberration offset={[detail.chromaOffsetX * (fringing || 1), detail.chromaOffsetY * (fringing || 1)] as any} radialModulation modulationOffset={detail.fringingRadial} blendFunction={blend(detail.chromaBlend)} />}
-      {sharpen > 0 && <Sharpness sharpness={sharpen} radius={detail.sharpnessRadius} />}
-      {tilt > 0 && <TiltShift opacity={tilt} focusArea={detail.tiltShiftFocusArea} feather={detail.tiltShiftFeather} resolutionScale={0.5} blendFunction={blend(detail.tiltShiftBlend)} />}
-      {grayscale > 0 && <ColorAverage opacity={grayscale} blendFunction={blend(detail.colorAverageBlend)} />}
-      {sepia > 0 && <Sepia opacity={sepia} blendFunction={blend(detail.sepiaBlend)} />}
+      {fringing > 0 && <ChromaticAberration offset={[detail.chromaOffsetX * (fringing || 1), detail.chromaOffsetY * (fringing || 1)] as any} radialModulation={!!detail.chromaRadial} modulationOffset={detail.fringingRadial} blendFunction={blend(detail.chromaBlend)} />}
+      {sharpen > 0 && <Sharpness sharpness={sharpen} radius={detail.sharpnessRadius} blendFunction={blend(detail.sharpnessBlend)} />}
+      {tilt > 0 && <TiltShift opacity={tilt} focusArea={detail.tiltShiftFocusArea} feather={detail.tiltShiftFeather} offset={detail.tiltShiftOffset} rotation={detail.tiltShiftRotation*Math.PI/180}
+        kernelSize={detail.tiltShiftKernel} resolutionScale={detail.tiltShiftResolution} resolutionX={detail.tiltShiftWidth||undefined} resolutionY={detail.tiltShiftHeight||undefined} blendFunction={blend(detail.tiltShiftBlend)} />}
+      {grayscale > 0 && <ColorAverage opacity={grayscale*detail.colorAverageOpacity} blendFunction={blend(detail.colorAverageBlend)} />}
+      {sepia > 0 && <Sepia opacity={sepia*detail.sepiaOpacity} blendFunction={blend(detail.sepiaBlend)} />}
       {gamma !== 1 && <Gamma value={gamma} />}
-      {bits < 8 && <ColorDepth bits={bits * 4} blendFunction={blend(detail.colorDepthBlend)} />}
-      {lut?.kind === "cube" && hdrAvailable && <LUT lut={lut.texture} opacity={detail.lutOpacity} blendFunction={blend(detail.lutBlend)} />}
-      {lut?.kind === "curve" && <CurveLut texture={lut.texture} opacity={detail.lutOpacity} />}
+      {bits < 8 && <ColorDepth bits={bits * 4} opacity={detail.colorDepthOpacity} blendFunction={blend(detail.colorDepthBlend)} />}
+      {lut?.kind === "cube" && hdrAvailable && <LUT lut={lut.texture} opacity={detail.lutOpacity} tetrahedralInterpolation={!!detail.lutTetrahedral} blendFunction={blend(detail.lutBlend)} />}
+      {lut?.kind === "curve" && <CurveLut texture={lut.texture} opacity={detail.lutOpacity} blendMode={blend(detail.lutBlend)} />}
       {edges > 0 && <DepthEdges opacity={edges} />}
       {browser.outline && <Outline visibleEdgeColor={(Math.round(detail.outlineVisibleR)<<16)|(Math.round(detail.outlineVisibleG)<<8)|Math.round(detail.outlineVisibleB)} hiddenEdgeColor={(Math.round(detail.outlineHiddenR)<<16)|(Math.round(detail.outlineHiddenG)<<8)|Math.round(detail.outlineHiddenB)}
-        edgeStrength={detail.outlineEdgeStrength} pulseSpeed={detail.outlinePulseSpeed} blur xRay={!!detail.outlineXRay} resolutionScale={detail.outlineResolutionScale} kernelSize={detail.outlineKernelSize as any} patternTexture={outlinePattern ?? undefined} patternScale={detail.outlinePatternScale} blendFunction={blend(detail.outlineBlend)} />}
-      {depth > 0 && <Depth opacity={depth} />}
-      {overlay && browser.overlayOpacity > 0 && <TextureOverlay texture={overlay}
-        opacity={browser.overlayOpacity} blendFunction={([BlendFunction.NORMAL,BlendFunction.ADD,BlendFunction.MULTIPLY,BlendFunction.SCREEN,BlendFunction.OVERLAY,BlendFunction.SOFT_LIGHT][Math.max(0,Math.min(5,Math.round(detail.textureBlendFunction)))] ?? BlendFunction.NORMAL) as any} />}
+        edgeStrength={detail.outlineEdgeStrength} pulseSpeed={detail.outlinePulseSpeed} blur={!!detail.outlineBlur} xRay={!!detail.outlineXRay} opacity={detail.outlineOpacity} width={detail.outlineWidth||undefined} height={detail.outlineHeight||undefined} resolutionScale={detail.outlineResolutionScale} kernelSize={detail.outlineKernelSize as any} patternTexture={outlinePattern ?? undefined} patternScale={detail.outlinePatternScale} blendFunction={blend(detail.outlineBlend)} />}
+      {depth > 0 && <Depth opacity={depth*detail.depthOpacity} inverted={!!detail.depthInverted} blendFunction={blend(detail.depthBlend)} />}
+      {overlay && browser.overlayOpacity > 0 && <SceneTextureOverlay source={overlay} opacity={browser.overlayOpacity}
+        blendMode={blend(detail.textureBlendFunction)} sx={detail.overlayScaleX} sy={detail.overlayScaleY}
+        ox={detail.overlayOffsetX} oy={detail.overlayOffsetY} rotation={detail.overlayRotation} />}
       {pixels > 1 && <Pixelation granularity={pixels} />}
       {scans > 0 && <Scanline opacity={scans} density={detail.scanDensity} blendFunction={blend(detail.scanlineBlend)} />}
       {dots > 0 && <DotScreen opacity={dots} scale={detail.dotScale} blendFunction={blend(detail.dotScreenBlend)} />}
-      {browser.grid && <Grid scale={detail.gridScale} lineWidth={detail.gridLineWidth || detail.gridWidth} opacity={0.4} size={(detail.gridSizeWidth > 0 && detail.gridSizeHeight > 0) ? { width: detail.gridSizeWidth, height: detail.gridSizeHeight } : undefined} blendFunction={blend(detail.gridBlend)} />}
+      {browser.grid && <Grid scale={detail.gridScale} lineWidth={detail.gridLineWidth || detail.gridWidth} opacity={detail.gridOpacity} size={(detail.gridSizeWidth > 0 && detail.gridSizeHeight > 0) ? { width: detail.gridSizeWidth, height: detail.gridSizeHeight } : undefined} blendFunction={blend(detail.gridBlend)} />}
       {browser.glitch && <Glitch active={!!detail.glitchActive} mode={glitchModes[Math.max(0, Math.min(glitchModes.length-1, Math.round(detail.glitchMode)))] ?? GlitchMode.SPORADIC}
         delay={[detail.glitchDelayMin, detail.glitchDelayMax] as any}
         duration={[detail.glitchDurationMin, detail.glitchDurationMax] as any}
         strength={[detail.glitchStrengthMin, detail.glitchStrengthMax] as any}
-        dtSize={Math.round(detail.glitchDtSize)}
+        dtSize={Math.round(detail.glitchDtSize)} opacity={detail.glitchOpacity} columns={detail.glitchColumns} ratio={detail.glitchRatio} perturbationMap={glitchMap||undefined}
         chromaticAberrationOffset={[detail.glitchChromaticAberrationOffsetX, detail.glitchChromaticAberrationOffsetY] as any}
         blendFunction={blend(detail.glitchBlend)} />}
-      {browser.ascii && <ASCII cellSize={detail.asciiSize} blendFunction={blend(detail.asciiBlend)} />}
+      {browser.ascii && <ASCII cellSize={detail.asciiSize} opacity={detail.asciiOpacity} blendFunction={blend(detail.asciiBlend)} />}
       {detail.styleOpacity > 0 && browser.style === "halftone" && <Halftone
-        opacity={detail.styleOpacity} shape={detail.halfShape as HalftoneShape}
+        opacity={detail.styleOpacity} blendFunction={blend(detail.halftoneBlend)} shape={detail.halfShape as HalftoneShape}
         radius={detail.halfRadius} scatter={detail.halfScatter} />}
       {detail.styleOpacity > 0 && browser.style === "linocut" && <Linocut
-        opacity={detail.styleOpacity} scale={detail.linocutScale}
+        opacity={detail.styleOpacity} blendFunction={blend(detail.linocutBlend)} scale={detail.linocutScale}
         noiseScale={detail.linocutNoise} rotation={detail.linocutRotation * Math.PI / 180} />}
       {detail.styleOpacity > 0 && browser.style === "kuwahara" && <Kuwahara
-        opacity={detail.styleOpacity} radius={detail.kuwaharaRadius} sectorCount={detail.kuwaharaSectors} />}
+        opacity={detail.styleOpacity} blendFunction={blend(detail.kuwaharaBlend)} radius={detail.kuwaharaRadius} sectorCount={detail.kuwaharaSectors} />}
       {detail.styleOpacity > 0 && browser.style === "ramp" && <Ramp
-        opacity={detail.styleOpacity} rampType={detail.rampType as RampType}
-        rampStart={[0.5, detail.rampStartY]} rampEnd={[0.501, detail.rampEndY]}
+        opacity={detail.styleOpacity} blendFunction={blend(detail.rampBlend)} rampType={detail.rampType as RampType}
+        rampStart={[detail.rampStartX, detail.rampStartY]} rampEnd={[detail.rampEndX, detail.rampEndY]}
         rampBias={detail.rampBias} rampGain={detail.rampGain} />}
       {detail.styleOpacity > 0 && browser.style === "water" && <WaterEffect
-        opacity={detail.styleOpacity} factor={detail.waterFactor} />}
-      {pulse > 0 && <Wave pulse={pulse} speed={detail.shockSpeed} maxRadius={detail.shockMaxRadius} waveSize={detail.shockWaveSize} amplitude={detail.shockAmplitude} />}
+        opacity={detail.styleOpacity} blendFunction={blend(detail.waterBlend)} factor={detail.waterFactor} />}
+      {pulse > 0 && <Wave pulse={pulse} speed={detail.shockSpeed} maxRadius={detail.shockMaxRadius} waveSize={detail.shockWaveSize} amplitude={detail.shockAmplitude} x={detail.shockX} y={detail.shockY} z={detail.shockZ} blendMode={blend(detail.shockBlend)} />}
       {browser.smaa && <SMAA preset={([SMAAPreset.LOW,SMAAPreset.MEDIUM,SMAAPreset.HIGH,SMAAPreset.ULTRA] as const)[Math.max(0,Math.min(3,Math.round(detail.smaaPreset)))] ?? SMAAPreset.HIGH} edgeDetectionMode={edgeModes[Math.max(0,Math.min(edgeModes.length-1,Math.round(detail.smaaEdgeDetectionMode)))] as any} predicationMode={predModes[Math.max(0,Math.min(predModes.length-1,Math.round(detail.smaaPredicationMode)))] as any} blendFunction={blend(detail.smaaBlend)} />}
       {fxaa && <FXAA />}
       {detail.tiltShift2Blur > 0.001 && <TiltShift2 blur={detail.tiltShift2Blur} taper={detail.tiltShift2Taper} start={[detail.tiltShift2StartX, detail.tiltShift2StartY] as any} end={[detail.tiltShift2EndX, detail.tiltShift2EndY] as any} samples={Math.round(detail.tiltShift2Samples)} direction={[detail.tiltShift2DirectionX, detail.tiltShift2DirectionY] as any} blendFunction={blend(detail.tiltShift2Blend)} />}
-      {detail.depthPickingEnabled > 0 && <DepthPicking />}
-      {grain > 0 && <Noise premultiply={!!detail.noisePremultiply} blendFunction={blend(detail.noiseBlend)} opacity={0.4 * grain} />}
+      {detail.depthPickingEnabled > 0 && <SceneDepthProbe x={detail.depthPickingX} y={detail.depthPickingY} request={browser.probeRequest??0} />}
+      {grain > 0 && <Noise premultiply={!!detail.noisePremultiply} blendFunction={blend(detail.noiseBlend)} opacity={0.4 * grain * detail.noiseOpacity} />}
     </EffectComposer>
   );
 }

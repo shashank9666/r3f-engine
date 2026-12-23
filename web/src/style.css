@@ -128,3 +128,13 @@ main { height: 100dvh; display: flex; flex-direction: column; }
 .command-results button { justify-content: space-between; text-align: left; }
 .command-results button[aria-current="true"] { background: var(--ui-active); }
 .command-results small { color: var(--ui-text-soft); }
+
+.viewport-shading { flex: none; display: inline-flex; gap: 2px; align-items: center; }
+.blender-layout .viewport-shading button { padding: 3px; width: 23px; border: 0; }
+.viewport-shading button[aria-pressed=true]{ background:#486b9b; color:#fff; }
+.video-export-options{display:grid;gap:10px;}
+.video-export-options label{display:flex;justify-content:space-between;align-items:center;gap:12px;}
+.video-export-options label:has(input[type=checkbox]){justify-content:flex-start;}
+.video-export-options small{color:var(--ui-text-soft);}
+.video-export-actions{display:flex;justify-content:flex-end;gap:8px;}
+.ui-status .recording-indicator{color:#ff8e87;min-height:21px;padding:1px 7px;}

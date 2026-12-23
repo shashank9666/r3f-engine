@@ -93,10 +93,10 @@ function SpatialSound({ item }: { item: SceneImport }) {
     <mesh><octahedronGeometry args={[0.35]} /><meshBasicMaterial color="#ffa366" wireframe /></mesh></>;
 }
 
-function EditorCamera({ item, active }: { item: SceneImport; active: boolean }) {
+function EditorCamera({ item, active, hideGuides }: { item: SceneImport; active: boolean; hideGuides?:boolean }) {
   const ref = useRef<Camera>(null!);
   const data=item.cameraData??{};
-  D.useHelper(active || data.helper===false ? false : ref, CameraHelper);
+  D.useHelper(active || hideGuides || data.helper===false ? false : ref, CameraHelper);
   const clips={near:data.near??.1,far:data.far??250};
   return item.kind === "orthographic"
     ? <D.OrthographicCamera ref={v => { if (v) ref.current = v; }} makeDefault={active} {...clips} zoom={item.strength ?? 46} />
@@ -150,7 +150,7 @@ function StudioEnvironment({ strength }: { strength: number }) {
   </D.Environment>;
 }
 
-export function DreiObjectContent({ item, cameraActive = false }: { item: SceneImport; cameraActive?: boolean }): ReactNode {
+export function DreiObjectContent({ item, cameraActive = false, hideGuides }: { item: SceneImport; cameraActive?: boolean; hideGuides?:boolean }): ReactNode {
   const color = item.color ?? "#73c9bb";
   const strength = item.strength ?? 1;
   const text = item.text ?? "Text";
@@ -216,7 +216,7 @@ export function DreiObjectContent({ item, cameraActive = false }: { item: SceneI
     case "contact": return item.visible ? <SceneShadow color={color} strength={strength} /> : null;
     case "shadow": return <D.Shadow color={color} scale={2} opacity={Math.min(1,strength * 0.65)} />;
     case "grid": return <D.Grid args={[12,12]} sectionColor={color} cellColor={color} cellSize={v("cell",.5)} sectionSize={v("section",2)} fadeDistance={35} />;
-    case "perspective": case "orthographic": return <EditorCamera item={item} active={cameraActive && item.visible} />;
+    case "perspective": case "orthographic": return <EditorCamera item={item} active={cameraActive && item.visible} hideGuides={hideGuides} />;
     case "monitor": return item.visible ? <CameraMonitor target={item.feedCamera} /> : null;
     case "reflection": return <D.CubeCamera key={JSON.stringify(item.cameraData)} frames={1} resolution={item.cameraData?.resolution??128} near={item.cameraData?.near??.1} far={item.cameraData?.far??250}>{env => <D.Sphere args={[0.65,32,24]}><meshStandardMaterial envMap={env} color={color} metalness={1} roughness={0.1} /></D.Sphere>}</D.CubeCamera>;
     case "sparkle": return <D.Sparkles key={v("count",90)} count={v("count",90)} scale={[2.8,2.8,2.8]} size={strength * 4} speed={v("speed",.6)} color={color} />;

@@ -40,10 +40,10 @@ export type SceneImport = {
 export type SceneTool = "translate" | "rotate" | "scale";
 export type SceneTransform = Pick<SceneImport, "position" | "rotation" | "scale">;
 
-export function SceneImportObject({ item, selected, mode, select, update, cameraActive, showGizmo }: {
+export function SceneImportObject({ item, selected, mode, select, update, cameraActive, showGizmo, hideGuides }: {
   item: SceneImport; selected: boolean; mode: SceneTool; select: () => void;
   update: (patch: SceneTransform) => void;
-  cameraActive?: boolean; showGizmo?: boolean;
+  cameraActive?: boolean; showGizmo?: boolean; hideGuides?: boolean;
 }) {
   const [group, setGroup] = useState<Group | null>(null);
   function commitTransform() {
@@ -54,7 +54,7 @@ export function SceneImportObject({ item, selected, mode, select, update, camera
   }
   if (item.decal) return <SceneDecal item={item} placement={item.decal} />;
   let node = item.kind === "emitter" ? <Suspense fallback={null}><ParticleEmitter count={item.settings?.count} speed={item.settings?.speed} tint={item.color} /></Suspense> : item.asset ? <primitive object={item.asset.scene} dispose={null} />
-    : item.kind ? <Suspense fallback={null}><DreiObjectContent item={item} cameraActive={cameraActive} /></Suspense>
+    : item.kind ? <Suspense fallback={null}><DreiObjectContent item={item} cameraActive={cameraActive} hideGuides={hideGuides} /></Suspense>
     : item.cloud ? <Suspense fallback={null}>
       <Clouds texture={localCloudSprite()} material={MeshBasicMaterial} limit={64} frustumCulled={false}>
         <Cloud seed={item.id + 38} segments={item.settings?.segments ?? 14} speed={item.settings?.speed ?? 0}

@@ -21,6 +21,8 @@ import { parsePreviewLut, type PreviewLut } from "./PreviewLut";
 import { PostPanel, type DisplayOverrides, type PostOverrides } from "./PostPanel";
 import { ObjectGizmo, eulerTuple, isEditingField } from "./ObjectGizmo";
 import { CommandSearch } from "./ui/CommandSearch";
+import { RenderedFrameObserver, VideoExportDialog, useVideoCapture, type VideoOptions } from "./VideoCapture";
+import { shadingLabel, shadingModes, WorkbenchRender, type ShadingMode } from "./WorkbenchRender";
 import { EditorTimeline } from "./ui/EditorTimeline";
 import { Icon } from "./ui/Icons";
 import { MenuBar, type MenuItem } from "./ui/Modal";
@@ -207,7 +209,7 @@ function Preview() {
   const showError = (text: string) => { if (text) push("error", text); };
   const [theme, setTheme] = useState<"blender" | "light">(() =>
     localStorage.getItem("r3f-studio-theme") === "light" ? "light" : "blender");
-  const [dialog, setDialog] = useState<"open" | "shortcuts" | "settings" | "commands" | null>(null);
+  const [dialog, setDialog] = useState<"open" | "shortcuts" | "settings" | "commands" | "video" | null>(null);
   const [workspace,setWorkspace] = useState<"Layout"|"Modeling"|"Animation"|"Rendering">("Layout");
   const [dragActive, setDragActive] = useState(false);
   const dragDepth = useRef(0);
@@ -222,6 +224,27 @@ function Preview() {
   const streams = useRef(new Map<number,MediaStream>());
   const pendingCaptures = useRef(new Map<number,symbol>());
   const [asciiView, setAsciiView] = useState(false);
+  const [shading,setShading] = useState<ShadingMode>("rendered");
+  const [exportGuides,setExportGuides] = useState(false);
+  const renderSurface=useRef<HTMLCanvasElement|null>(null);
+  const frameClock=useRef<null|((now:number)=>void)>(null);
+  const previousShading=useRef<{mode:ShadingMode;ascii:boolean}|null>(null);
+  const video=useVideoCapture({
+    canvas:renderSurface,clock:frameClock,notify:(kind,message)=>push(kind,message),
+    prepare:(options:VideoOptions|null)=>{
+      if(options){
+        previousShading.current={mode:shading,ascii:asciiView};
+        setShading("rendered");setAsciiView(false);setExportGuides(options.hideGuides);
+        setDialog(null);if(options.startPlayback)play(true);
+      }else{
+        const old=previousShading.current;previousShading.current=null;
+        if(old){setShading(old.mode);setAsciiView(old.ascii);}
+        setExportGuides(false);
+      }
+    },
+  });
+  const recording=video.recording;
+  const renderedViewport=shading==="rendered"&&!asciiView;
   const [dreiCamera, setDreiCamera] = useState<number | null>(null);
   const [dreiItems, setDreiItems] = useState<SceneImport[]>([]);
   const [dreiSelected, setDreiSelected] = useState<number | null>(null);
@@ -489,35 +512,6 @@ function Preview() {
     await open([file]);
   }
 
-  const [recording, setRecording] = useState(false);
-  async function exportWebM() {
-    const canvas = document.querySelector('canvas');
-    if (!canvas) { showError('No canvas found to record.'); return; }
-    if (recording) { stopExportWebM(); return; }
-    const stream = (canvas as HTMLCanvasElement).captureStream(60);
-    const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9') ? 'video/webm;codecs=vp9'
-      : MediaRecorder.isTypeSupported('video/webm;codecs=vp8') ? 'video/webm;codecs=vp8'
-      : 'video/webm';
-    const chunks: BlobPart[] = [];
-    const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 8_000_000 });
-    rec.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data); };
-    rec.onstop = () => {
-      const blob = new Blob(chunks, { type: mime });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url; a.download = `r3f-preview-${Date.now()}.webm`; a.click();
-      URL.revokeObjectURL(url);
-      setRecording(false);
-      push('success', 'Video exported (WebM).');
-    };
-    rec.start(100);
-    setRecording(true);
-    push('info', 'Recording WebM... click again to stop (auto-stops in 10s).');
-    window.setTimeout(() => { if (rec.state === 'recording') rec.stop(); }, 10000);
-    (window as any).__r3fStopRecording = () => { if (rec.state === 'recording') rec.stop(); };
-  }
-  function stopExportWebM() { const fn = (window as any).__r3fStopRecording; if (fn) fn(); }
-
   function addDreiItem(id: number, name: string, asset?: PreviewAsset, extra?: Partial<Omit<SceneImport, "id"|"name"|"asset">>) {
     setDreiItems(items => [...items, {
       id, name, asset, visible: true,
@@ -724,7 +718,7 @@ function Preview() {
     { kind: "separator" },
     { kind: "item", label: "Close Model", icon: "close", disabled: !model, onSelect: closeModel },
     { kind: "separator" },
-    { kind: "item", label: recording ? "Stop WebM Recording" : "Export WebM (10s, no ffmpeg)", icon: "film", onSelect: () => { if (recording) stopExportWebM(); else void exportWebM(); } },
+    { kind: "item", label: recording ? "Stop Recording" : "Export Video…", icon: "film", onSelect: () => { if (recording) video.stop(); else setDialog("video"); } },
   ];
   const editMenu: MenuItem[] = [
     {kind:"item",label:"Undo Transform",shortcut:"Ctrl Z",disabled:playing || !undoTransforms.current.length,onSelect:()=>transformHistory(false)},
@@ -734,14 +728,17 @@ function Preview() {
   ];
   const renderMenu: MenuItem[] = [
     { kind: "item", label: "Color management and effects", icon: "sparkles", onSelect: () => setOpenPost(v => !v) },
-    { kind: "item", label: recording ? "Stop WebM recording" : "Record WebM (10 s)", icon: "film",
-      onSelect: () => { if (recording) stopExportWebM(); else void exportWebM(); } },
+    { kind: "item", label: recording ? "Stop Recording" : "Render Video…", icon: "film",
+      onSelect: () => { if (recording) video.stop(); else setDialog("video"); } },
   ];
   const windowMenu: MenuItem[] = [
     { kind: "item", label: "Outliner and Properties", icon: "sliders", onSelect: () => setInspectorOpen(v => !v) },
     { kind: "item", label: "Animation and Rig", icon: "film", disabled: !model, onSelect: () => setAnimationOpen(v => !v) },
   ];
   const viewportMenu: MenuItem[] = [
+    {kind:"heading",label:"Viewport Shading"},
+    ...shadingModes.map((mode):MenuItem=>({kind:"item",label:shadingLabel[mode],disabled:recording,
+      onSelect:()=>{setAsciiView(false);setShading(mode);}})),
     { kind:"item",label:"Toolbar",shortcut:"T",onSelect:()=>setShowTools(v=>!v) },
     { kind:"item",label:"Properties",shortcut:"N",onSelect:()=>setInspectorOpen(v=>!v) },
     { kind:"item",label:"Toggle Maximize Area",shortcut:"Ctrl Space",onSelect:()=>setMaxViewport(v=>!v) },
@@ -752,7 +749,7 @@ function Preview() {
     { kind: "item", label: viewportOpts.viewCube ? "Use axis gizmo" : "Use view cube",
       onSelect: () => setViewportOpts(v => ({...v,showGizmo:true,viewCube:!v.viewCube})) },
     { kind: "item", label: asciiView ? "Use shaded viewport" : "Use ASCII viewport",
-      onSelect: () => setAsciiView(v => !v) },
+      disabled:recording,onSelect: () => setAsciiView(v => !v) },
     { kind: "heading", label: "Navigation" },
     ...([["orbit","Orbit"],["map","Map navigation"],["trackball","Trackball"],["arcball","Arcball"],["smooth","Smooth camera"],["fly","Fly (WASD)"]] as const).map(([kind,label]): MenuItem => ({
       kind:"item",label: (viewportOpts.navigation ?? "orbit") === kind ? label + " ✓" : label,
@@ -917,6 +914,18 @@ function Preview() {
           <span className="viewport-mode"><Icon name="cube" small /> Object Mode</span>
           <MenuBar menus={viewMenus} />
           <div className="viewport-spacer" />
+          <div className="viewport-shading" role="group" aria-label="Viewport Shading">
+            {shadingModes.map((mode,i)=><button key={mode} type="button" aria-label={shadingLabel[mode]}
+              title={"Viewport Shading: "+shadingLabel[mode]} disabled={recording} aria-pressed={!asciiView&&shading===mode}
+              onClick={()=>{setAsciiView(false);setShading(mode);}}>
+              <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true">
+                <circle cx="8" cy="8" r="6" fill={i===1?"currentColor":"none"} stroke="currentColor"/>
+                {i===0?<><ellipse cx="8" cy="8" rx="3" ry="6" fill="none" stroke="currentColor"/><path d="M2 8h12M4 4h8M4 12h8" stroke="currentColor"/></>:
+                  i>1?<path d="M8 2a6 6 0 0 0 0 12Z" fill="currentColor"/>:null}
+                {i===3&&<path d="m10 4 2 2-1 2-2-2Z" fill="currentColor"/>}
+              </svg>
+            </button>)}
+          </div>
           <div className="ui-tool-group">
             <button onClick={() => input.current?.click()} title="Open a saved scene JSON"><Icon name="layers" small />Open scene</button>
             <button onClick={() => modelInput.current?.click()} title="Open GLB, glTF, FBX or VRM with local resources"><Icon name="cube" small />Open Model</button>
@@ -995,15 +1004,15 @@ function Preview() {
           lutName={lutName} openLut={file => void openLut(file)} clearLut={() => { lutRequest.current++; setLut(null); setLutName(""); }}
           actorChoices={!model} overlayName={overlayName} openOverlay={file => void openOverlay(file)} clearOverlay={clearOverlay}
           wave={() => setPulse(n => n + 1)} reset={resetPost} />}
-        <Canvas shadows={engineRenderer.shadows && (!model || shadowMode !== "off")} dpr={renderScale || [1, engineRenderer.dpr]} camera={{ near: 0.03, far: 3000 }}>
+        <Canvas onCreated={({gl})=>{renderSurface.current=gl.domElement;}} shadows={engineRenderer.shadows && (!model || shadowMode !== "off")} dpr={renderScale || [1, engineRenderer.dpr]} camera={{ near: 0.03, far: 3000 }}>
           {model && !playing && shadowMode === "cached" &&
             <BakeShadows key={model.id + ":" + revision + ":" + clip} />}
           <StageLight settings={previewLighting} skyActive={outdoor} hemi={hemi} beam={beam}
             rays={browser.godRays && post?.enabled !== false} setSun={setSun} />
           {outdoor && <OutdoorSky settings={scene.lighting} withClouds={clouds} />}
-          <DreiViewport reset={camera} shot={model ? undefined : scene.shot_camera} model={!!model} options={{...viewportOpts,showGizmo:!asciiView && viewportOpts.showGizmo}} cameraLocked={dreiCamera !== null} />
+          <DreiViewport reset={camera} shot={model ? undefined : scene.shot_camera} model={!!model} options={{...viewportOpts,showGrid:!exportGuides&&viewportOpts.showGrid,showGizmo:!asciiView&&!exportGuides&&viewportOpts.showGizmo}} cameraLocked={dreiCamera !== null} />
           {(() => {
-            const needsSelection = !model && (browser.outline || browser.selectiveBloom) && post?.enabled !== false;
+            const needsSelection = renderedViewport && !model && (browser.outline || browser.selectiveBloom) && post?.enabled !== false;
             const sceneContent = (
               <>
                 <Suspense fallback={model ? null : <PlainScene scene={scene} outlined={outlined} />}>
@@ -1013,7 +1022,7 @@ function Preview() {
                   </ModelBoundary> : <Physics key={revision} paused={!playing || enginePhysics.paused} debug={enginePhysics.debug} timeStep={1 / 60} gravity={[0, enginePhysics.gravityY, 0]}>
                     <TrackSimulation clock={simulationClock} />
                     {scene.objects.map((o,index) => {
-                      const editable = actorEditable && actorSelected === index && !placingDecal;
+                      const editable = actorEditable && actorSelected === index && !placingDecal && !exportGuides;
                       const body = <Body key={index} object={o} actorKey={index} pick={() => selectActor(index)}
                         showGizmo={showObjectGizmo} tool={editable ? dreiMode : undefined} edit={editable ? value => changeActor(index,value) : undefined} />;
                       return needsSelection ? <Select key={index} enabled={index === outlined}>{body}</Select> : body;
@@ -1021,7 +1030,8 @@ function Preview() {
                     {contactShadows && <GroundContactShadows key={revision} scene={scene} />}
                   </Physics>}
                 </Suspense>
-                {asciiView ? <AsciiRenderer color bgColor="#121820" resolution={0.12} /> : <Suspense fallback={<DirectSceneRender lighting={previewLighting} />}>
+                {asciiView ? <AsciiRenderer color bgColor="#121820" resolution={0.12} /> : shading !== "rendered" ?
+                  <WorkbenchRender mode={shading} lighting={previewLighting} /> : <Suspense fallback={<DirectSceneRender lighting={previewLighting} />}>
                   <ScenePostEffects lighting={previewLighting} displayTone={previewLighting.tone_mapping !== "none"}
                     browser={model ? {...browser, outline:false, selectiveBloom:false} : browser} lut={lut} overlay={overlay} sun={sun} lights={lights}
                     hasSelection={!model && outlined >= 0} pulse={pulse} />
@@ -1034,10 +1044,11 @@ function Preview() {
           {dreiItems.map(item => <ModelBoundary key={item.id} report={() => {
             setDreiCamera(id => id === item.id ? null : id);
             showError("Could not render " + item.name + ". Other scene objects are unchanged.");
-          }}><SceneImportObject item={item} cameraActive={dreiCamera === item.id} selected={dreiCamera === null && dreiSelected === item.id}
+          }}><SceneImportObject item={item} cameraActive={dreiCamera === item.id} selected={!exportGuides && dreiCamera === null && dreiSelected === item.id} hideGuides={exportGuides}
             mode={dreiMode} showGizmo={showObjectGizmo} select={() => { if (placingDecal || performance.now() - lastDecalPlacement.current < 160) return; selectDreiObject(item.id); }}
             update={patch => patchDreiItem(item.id, patch)} /></ModelBoundary>)}
           {studio && !model && <StudioShadows key={revision} scene={scene} />}
+          <RenderedFrameObserver clock={frameClock} />
         </Canvas>
         {dragActive && <div className="ui-drag-overlay" aria-hidden="true">
           <div className="ui-drag-overlay__frame">
@@ -1133,6 +1144,7 @@ function Preview() {
       </div>
 
 <footer className="ui-status">
+        {recording && <button className="recording-indicator" onClick={video.stop}>● Stop recording · {video.elapsed}s</button>}
         <span className="ui-status__live"><i className={`ui-status__dot${playing ? " is-playing" : ""}`} />
           {playing ? "Playing" : "Ready"} · {model ? "Imported model" : (scene.objects.length + dreiItems.length) + " objects"}</span>
         <span className="ui-status__hint">Drag to orbit · Right drag to pan · Scroll to zoom</span>
@@ -1152,6 +1164,7 @@ function Preview() {
           else if (kind === "vrm") vrmInput.current?.click();
           else motionInput.current?.click();
         }} />
+      <VideoExportDialog open={dialog==="video"} close={()=>setDialog(null)} start={opts=>void video.start(opts)} />
       {dialog==="commands" && <CommandSearch onClose={()=>setDialog(null)} menus={[...appMenus,...viewMenus]} />}
       <ShortcutsModal open={dialog === "shortcuts"} onClose={() => setDialog(null)} />
       <SettingsModal open={dialog === "settings"} onClose={() => setDialog(null)}
