@@ -97,7 +97,7 @@ export function DreiViewport({ reset, shot, model = false, options = defaultView
     {options.diagnostics === "fps" && <Stats className="r3f-view-stats" />}
     {options.diagnostics === "gpu" && <StatsGl className="r3f-view-stats" trackGPU />}
     {options.adaptiveEvents && <AdaptiveEvents />}
-    {options.showGrid && <Grid args={[100, 100]} position-y={-0.679}
+    {options.showGrid && <Grid userData={{reflectionGuide:true}} args={[100, 100]} position-y={-0.679}
       cellSize={g.cellSize} cellThickness={g.cellThickness} cellColor={g.cellColor}
       sectionSize={g.sectionSize} sectionThickness={g.sectionThickness} sectionColor={g.sectionColor}
       fadeDistance={g.fadeDistance} fadeStrength={g.fadeStrength} infiniteGrid={g.infiniteGrid} />}

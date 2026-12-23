@@ -22,6 +22,7 @@ import { PostPanel, type DisplayOverrides, type PostOverrides } from "./PostPane
 import { ObjectGizmo, eulerTuple, isEditingField } from "./ObjectGizmo";
 import { CommandSearch } from "./ui/CommandSearch";
 import { ProductionStudio } from "./ProductionStudio";
+import { LocalReflection, type ReflectionRequest } from "./LocalReflection";
 import { profiles } from "./ProductionPlan";
 import { RenderedFrameObserver, VideoExportDialog, useVideoCapture, type VideoOptions } from "./VideoCapture";
 import { shadingLabel, shadingModes, WorkbenchRender, type ShadingMode } from "./WorkbenchRender";
@@ -305,6 +306,8 @@ function Preview() {
   const [openPost, setOpenPost] = useState(false);
   const [display, setDisplay] = useState<DisplayOverrides>({});
   const [renderScale, setRenderScale] = useState(0);
+  const [reflection, setReflection] = useState<ReflectionRequest | null>(null);
+  const [reflectionStatus, setReflectionStatus] = useState("");
   const [engineRenderer, setEngineRenderer] = useState({ dpr: 1.5, shadows: true });
   const [enginePhysics, setEnginePhysics] = useState({ gravityY: scene.gravity_y ?? -9.81, debug: false, paused: false, wireframe: false, shadows: true });
   const [viewportOpts, setViewportOpts] = useState<ViewportOptions>(defaultViewportOptions);
@@ -699,6 +702,7 @@ function Preview() {
       if (modelGeneration.current !== request) return;
       clearDreiItems();
       closeModel();
+      setReflection(null); setReflectionStatus("");
       setScene(parsed.data);
 
       setEnvironment("scene");
@@ -1052,6 +1056,7 @@ function Preview() {
             mode={dreiMode} showGizmo={showObjectGizmo} select={() => { if (placingDecal || performance.now() - lastDecalPlacement.current < 160) return; selectDreiObject(item.id); }}
             update={patch => patchDreiItem(item.id, patch)} /></ModelBoundary>)}
           {studio && !model && <StudioShadows key={revision} scene={scene} />}
+          {!model && reflection && <LocalReflection request={reflection} onStatus={setReflectionStatus} />}
           <RenderedFrameObserver clock={frameClock} />
         </Canvas>
         {dragActive && <div className="ui-drag-overlay" aria-hidden="true">
@@ -1101,6 +1106,19 @@ function Preview() {
             <section className="drei-scene-panel"><small>Select an object in the Outliner or viewport.</small></section>}
           {propertiesTab === "object" && dreiSelected !== null && dreiItems.length > 0 && <DreiScenePanel items={dreiItems} selected={dreiSelected}
             mode={dreiMode} onMode={chooseTransform} onSelect={selectDreiObject} onPatch={patchDreiItem} onRemove={removeDreiItem} activeCamera={dreiCamera} viewCamera={setDreiCamera} capture={item => void captureDreiMedia(item)} />}
+          {propertiesTab === "object" && !model && (pickedActor || dreiSelected !== null || reflection) && <section className="drei-scene-panel" aria-label="Local surface reflection">
+            <b>Local Surface Reflection</b>
+            <small>Capture nearby objects and surfaces for the selected material. Preview and video only; not saved with the project.</small>
+            <button disabled={!renderedViewport || playing || (!pickedActor && dreiSelected === null)} onClick={() => {
+              const target = actorSelected !== null ? {kind:"actor" as const,id:actorSelected} :
+                dreiSelected !== null ? {kind:"item" as const,id:dreiSelected} : null;
+              if (!target) return;
+              setReflectionStatus("Capturing reflections...");
+              setReflection(current => ({target,capture:(current?.capture ?? 0)+1}));
+            }}>Bake Local Reflection</button>
+            {reflection && <button onClick={() => {setReflection(null);setReflectionStatus("");}}>Clear Local Reflection</button>}
+            {reflectionStatus && <small role="status">{reflectionStatus}</small>}
+          </section>}
           {propertiesTab === "world" && <EngineInspector
             theme={theme}
             display={display}
