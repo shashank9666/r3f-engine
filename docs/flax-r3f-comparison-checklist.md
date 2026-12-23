@@ -4,7 +4,7 @@ This compares the **R3F web editor** with Flax as a visual and workflow referenc
 
 **Verified** = passed the specific proof listed, not full parity. **Partial** = implemented or prototyped, narrower than the goal or awaiting a comparison. **Gap** = unproven in this workflow or not wired. **Out of scope** = not needed for the short-film goal. P0 is current critical path; P3 is deferred research.
 
-5 verified · 48 partial · 12 gaps · 1 out of scope. These are coverage counts, not a percentage of engine parity.
+5 verified · 49 partial · 11 gaps · 1 out of scope. These are coverage counts, not a percentage of engine parity.
 
 ## Comparison procedure
 
@@ -86,11 +86,11 @@ This compares the **R3F web editor** with Flax as a visual and workflow referenc
 | E04 | P1 | Partial | Outliner hierarchy | Scene items, selection and object properties; no Flax-like hierarchy comparison | Group, search, reparent preserving world transform, hide and restore. |
 | E05 | P1 | Partial | Content browser and references | Local imports available; full folder-managed asset catalog not verified | Reuse models and materials, thumbnails, relink a moved file and report missing sources. |
 | E06 | P1 | Partial | Workspace modes and docking | Viewport shading modes and fixed layout available | Restore layout and retain camera/editor state across workspaces; parity not assumed. |
-| E07 | P0 | Partial | Rig import and compatibility | GLB/FBX/VRM loaders and VRMA motion path exist | Test actual project files, textures, retarget scale/axes/pose, animation playback and reopen. |
+| E07 | P0 | Partial | Rig import and compatibility | GLB and two textured VRM actors passed project save/reopen with embedded or imported clips. | Check FBX and glTF companions, additional VRM rigs, axes, scale, and contact with a production scene. |
 | E08 | P0 | Partial | Body animation, IK and face | Targeted IK and facial tests exist; editable film-level retargeting still needs proof | Foot glide, planted feet, arcs, asymmetrical breathing, blink and expression edits on both rigs. |
-| E09 | P1 | Partial | Retargeting and action reuse | VRMA preview plus imported clips; not full FBX retarget workflow | Retarget walk/idle on two skeletons; preserve scale, timing, contact and root motion. |
-| E10 | P1 | Gap | Curve editor and action layering | Timeline UI not equivalent to full multi-character action authoring | Edit tangent, retime, blend, layer face/body separately and undo. |
-| E11 | P0 | Partial | Shot timeline and cuts | Per-clip cut tracks and scene cameras can be saved in a one-model shot project. | Verify a real multi-actor five-shot dialogue sequence, clip layering and screen direction. |
+| E09 | P1 | Partial | Retargeting and action reuse | VRMA can be imported separately on each actor and saved; two distinct avatars played the same source motion. | Retarget walk/idle with foot contact and root motion, then verify separate FBX sources. |
+| E10 | P1 | Partial | Curve editor and action layering | One timed smooth crossfade between two clips per actor; no graph or multi-layer editor | Edit tangent, retime, blend, layer face/body separately and undo. |
+| E11 | P0 | Partial | Shot timeline and cuts | Project folders retain cut tracks, cameras, and each imported actor’s clip selection, start, speed and loop. | Verify a real multi-actor five-shot dialogue sequence, clip layering and screen direction. |
 | E12 | P1 | Partial | Dialogue, audio, subtitles | Video audio capture and production workflow available; exact sync not proven | Match spoken syllables to visemes and closed caption frames; test seek and audible export. |
 | E13 | P2 | Partial | Physics, collisions and fracture | Rapier and web/native scene preview support; not a game simulation parity goal | Verification for cinematics: prop drop, collision, repeatable reset and baked output. |
 
@@ -198,4 +198,10 @@ The Chrome MediaRecorder path previously returned zero bytes for the editor's ca
 ## Shot project round-trip on Quadro P1000
 
 - Chrome/ANGLE D3D11: saved and reopened an animated GLB, two scene cameras and five cuts through the editor. The bundled source GLB matched byte for byte; all 13 decoded PNG frames matched the pre-save export pixel for pixel. The test uses a mock directory picker, not the Windows dialog. Reproduce with `python web/tools/png-sequence-smoke.py OUTPUT_DIR --project`.
-- Next production blocker: saving additional actors and their independent action tracks in the same project. This fixture does not establish multi-actor editing, VRMA round-trip or dialogue sync.
+- Multi-actor extension: additional scene models and their independent single-clip tracks survive save/reopen. Use `--actors` for the three-model GLB fixture. Two real VRM actors now pass the motion/transition fixture below. Next production work: a multi-clip strip editor and dialogue sync.
+
+## Real VRM actor crossfade fixture
+
+- Two local VRM avatars with independently imported VRMA motion, one staggered and one with a seven-frame crossfade, plus the primary GLB clock. The transition advances the second clip from its own frame zero; the fixture uses shifted samples of the same VRMA source. It does not test foot planting or transitions between distinct source motions.
+- The run checks bundled source bytes, camera cuts, all transition settings and decoded PNG frames after reopening. Disabling the transition leaves the pre-fade render unchanged and changes the sampled pose during the fade. See [fixture invocation](shot-project-folders.md).
+- P1000 / ANGLE D3D11: 13 decoded PNGs after reopen differed by at most 0.00000131 mean RGB levels out of 255. Disabling the transition changed the mid-fade frame by 0.667 mean RGB levels, with no observed pre-fade difference. This was a controlled editor fixture with an in-memory directory picker.

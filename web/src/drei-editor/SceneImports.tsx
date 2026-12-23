@@ -6,6 +6,8 @@ import { ObjectGizmo } from "../ObjectGizmo";
 import { localCloudSprite } from "../DreiEnvironment";
 import { DreiObjectContent } from "./DreiObjectContent";
 import type { DreiKind } from "./AddCatalog";
+import { defaultActorTrack, type ActorTrack } from "../ActorTrack";
+import { SceneActorMotion } from "../SceneActorMotion";
 import type { PreviewAsset } from "../AnimationAsset";
 
 const ParticleEmitter = lazy(() => import("../ComposerVfxLab"));
@@ -18,6 +20,7 @@ export type SceneImport = {
   scale: [number, number, number];
   visible: boolean;
   asset?: PreviewAsset;
+  track?: ActorTrack;
   kind?: DreiKind | "emitter";
   source?: string;
   color?: string;
@@ -40,10 +43,10 @@ export type SceneImport = {
 export type SceneTool = "translate" | "rotate" | "scale";
 export type SceneTransform = Pick<SceneImport, "position" | "rotation" | "scale">;
 
-export function SceneImportObject({ item, selected, mode, select, update, cameraActive, showGizmo, hideGuides }: {
+export function SceneImportObject({ item, selected, mode, select, update, cameraActive, showGizmo, hideGuides, actorTime }: {
   item: SceneImport; selected: boolean; mode: SceneTool; select: () => void;
   update: (patch: SceneTransform) => void;
-  cameraActive?: boolean; showGizmo?: boolean; hideGuides?: boolean;
+  cameraActive?: boolean; showGizmo?: boolean; hideGuides?: boolean; actorTime:()=>number;
 }) {
   const [group, setGroup] = useState<Group | null>(null);
   function commitTransform() {
@@ -53,7 +56,7 @@ export function SceneImportObject({ item, selected, mode, select, update, camera
       rotation: [object.rotation.x, object.rotation.y, object.rotation.z], scale: object.scale.toArray() });
   }
   if (item.decal) return <SceneDecal item={item} placement={item.decal} />;
-  let node = item.kind === "emitter" ? <Suspense fallback={null}><ParticleEmitter count={item.settings?.count} speed={item.settings?.speed} tint={item.color} /></Suspense> : item.asset ? <primitive object={item.asset.scene} dispose={null} />
+  let node = item.kind === "emitter" ? <Suspense fallback={null}><ParticleEmitter count={item.settings?.count} speed={item.settings?.speed} tint={item.color} /></Suspense> : item.asset ? <SceneActorMotion asset={item.asset} track={item.track} time={actorTime} />
     : item.kind ? <Suspense fallback={null}><DreiObjectContent item={item} cameraActive={cameraActive} hideGuides={hideGuides} /></Suspense>
     : item.cloud ? <Suspense fallback={null}>
       <Clouds texture={localCloudSprite()} material={MeshBasicMaterial} limit={64} frustumCulled={false}>
@@ -82,16 +85,16 @@ export function SceneImportObject({ item, selected, mode, select, update, camera
   </>;
 }
 
-export function DreiScenePanel({ items, selected, mode, onMode, onSelect, onPatch, onRemove, activeCamera, viewCamera, capture }: {
+export function DreiScenePanel({ items, selected, mode, onMode, onSelect, onPatch, onRemove, activeCamera, viewCamera, capture, importActorMotion }: {
   items: SceneImport[]; selected: number | null; mode: SceneTool; onMode: (v: SceneTool) => void;
   onSelect: (id: number) => void; onPatch: (id: number, patch: Partial<SceneImport>) => void;
   onRemove: (id: number) => void;
-  activeCamera: number | null; viewCamera: (id: number | null) => void; capture: (item: SceneImport) => void;
+  activeCamera: number | null; viewCamera: (id: number | null) => void; capture: (item: SceneImport) => void; importActorMotion:(id:number)=>void;
 }) {
   const item = items.find(x => x.id === selected);
   return <section className="drei-scene-panel" aria-label="Drei scene objects">
     <b>{item?.name ?? "Scene object"}</b>
-    <small>Changes are local to this session.</small>
+    <small>{item?.asset || item?.kind==="perspective" || item?.kind==="orthographic" ? "Included when you save the project folder." : "Changes are local to this session."}</small>
     <select aria-label="Drei scene object" value={item?.id ?? ""} onChange={e => onSelect(Number(e.currentTarget.value))}>
       {!item && <option value="" disabled>Select a scene object</option>}
       {items.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
@@ -103,7 +106,7 @@ export function DreiScenePanel({ items, selected, mode, onMode, onSelect, onPatc
       {!item.decal && <TransformFields transform={item} onCommit={patch => onPatch(item.id,patch)} />}
       <label><input type="checkbox" checked={item.visible} onChange={e => onPatch(item.id,{visible:e.currentTarget.checked})} /> Visible</label>
       <button onClick={() => onRemove(item.id)}>Remove</button>
-      {item.kind && <>
+      {(item.kind || item.asset) && <>
         <label>Name <input aria-label="Object name" value={item.name} onChange={e => onPatch(item.id,{name:e.currentTarget.value})} /></label>
         {item.color && <label>Color <input aria-label="Object color" type="color" value={item.color}
           onChange={e => onPatch(item.id,{color:e.currentTarget.value})} /></label>}
@@ -129,6 +132,47 @@ export function DreiScenePanel({ items, selected, mode, onMode, onSelect, onPatc
             {activeCamera === item.id ? "Return to viewport" : "View through camera"}
           </button>}
       </>}
+      {(item.asset?.vrm||!!item.asset?.clips.length) && <details className="property-box" open>
+        <summary>Actor Animation</summary>
+        {item.asset?.vrm && <button onClick={()=>importActorMotion(item.id)}>Import Actor VRMA</button>}
+        <label>Actor clip <select aria-label="Actor clip" value={item.track?.clip ?? ""} onChange={e=>{
+          const value=e.currentTarget.value;
+          const current=item.track??defaultActorTrack;
+          const clip=Number(value);
+          onPatch(item.id,{track:value===""?undefined:{...current,clip,
+            blend:current.blend?.clip===clip?undefined:current.blend}});
+        }}>
+          <option value="">Rest pose</option>
+          {item.asset?.clips.map((clip,i)=><option key={i} value={i}>{clip.name||"Clip "+(i+1)}</option>)}
+        </select></label>
+        {item.track && <div className="property-box__fields">
+          <NumberProperty label="Actor start frame (24 fps)" value={item.track.startFrame+1} min={1} max={1000001} step={1}
+            onChange={n=>{
+              const track=item.track!,startFrame=Math.round(n)-1;
+              onPatch(item.id,{track:{...track,startFrame,blend:track.blend?
+                {...track.blend,startFrame:Math.max(startFrame,track.blend.startFrame)}:undefined}});
+            }} />
+          <NumberProperty label="Actor playback speed" value={item.track.speed} min={.05} max={8} step={.05}
+            onChange={n=>onPatch(item.id,{track:{...item.track!,speed:n}})} />
+          <label><input type="checkbox" checked={item.track.loop}
+            onChange={e=>onPatch(item.id,{track:{...item.track!,loop:e.currentTarget.checked}})} /> Loop actor clip</label>
+          {(item.asset?.clips.length??0)>1&&<label>Blend to clip <select aria-label="Actor blend clip"
+            value={item.track.blend?.clip??""} onChange={e=>{
+              const track=item.track!,value=e.currentTarget.value;
+              onPatch(item.id,{track:{...track,blend:value===""?undefined:{
+                startFrame:track.blend?.startFrame??track.startFrame,frames:track.blend?.frames??12,clip:Number(value)}}});
+            }}>
+            <option value="">No transition</option>
+            {item.asset?.clips.map((clip,i)=>i===item.track?.clip?null:<option key={i} value={i}>{clip.name||"Clip "+(i+1)}</option>)}
+          </select></label>}
+          {item.track.blend&&<>
+            <NumberProperty label="Actor blend start frame" value={item.track.blend.startFrame+1} min={item.track.startFrame+1} max={1000001} step={1}
+              onChange={n=>onPatch(item.id,{track:{...item.track!,blend:{...item.track!.blend!,startFrame:Math.round(n)-1}}})} />
+            <NumberProperty label="Actor blend duration (frames)" value={item.track.blend.frames} min={1} max={240} step={1}
+              onChange={n=>onPatch(item.id,{track:{...item.track!,blend:{...item.track!.blend!,frames:Math.round(n)}}})} />
+          </>}
+        </div>}
+      </details>}
       <TypeSpecificFields item={item} onChange={settings => onPatch(item.id,{settings})} />
       {canModifyDreiObject(item) && <details className="drei-object-mods">
         <summary>Geometry &amp; overlays</summary>

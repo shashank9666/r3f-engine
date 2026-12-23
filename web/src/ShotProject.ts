@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { reflectionProbeSchema } from "./ReflectionProbeSettings.ts";
+import { actorTrackSchema } from "./ActorTrack.ts";
 import { shotFramesPerSecond } from "./ShotCuts.ts";
 
 const id=z.number().int().min(0).max(1_000_000_000);
@@ -16,11 +17,18 @@ const camera=z.strictObject({
   position:vector,rotation:vector,scale:vector,visible:z.boolean(),
   strength:positive.optional(),cameraData:cameraData.optional(),
 }).refine(c=>c.kind!=="perspective"||(c.strength??50)<180,"Invalid perspective field of view");
+const actor=z.strictObject({
+  id,name:z.string().max(256),position:vector,rotation:vector,scale:vector,visible:z.boolean(),
+  motionCount:z.number().int().min(1).max(32).optional(),
+  track:actorTrackSchema.optional(),centerGeometry:z.boolean().optional(),unitSize:z.boolean().optional(),
+  trail:z.boolean().optional(),surfaceGuide:z.enum(["edges","outline","wireframe","none"]).optional(),
+});
 const cut=z.strictObject({frame:id,cameraId:id});
 const track=z.strictObject({clip:id,cuts:z.array(cut).max(10000)});
 export const shotProjectSchema=z.strictObject({
   kind:z.literal("shot-project"),version:z.literal(1),
   reflectionProbe:reflectionProbeSchema.nullable(),
+  actors:z.array(actor).max(64).optional(),
   cameras:z.array(camera).max(512),tracks:z.array(track).max(1024),
   clip:id,activeCamera:id.nullable(),previewCuts:z.boolean(),
   environment:z.enum(["scene","off","sky","clouds","studio","contact"]),
@@ -28,7 +36,8 @@ export const shotProjectSchema=z.strictObject({
 }).superRefine((data,ctx)=>{
   const fail=(message:string)=>ctx.addIssue({code:"custom",message});
   const cameras=new Map(data.cameras.map(c=>[c.id,c]));
-  if(cameras.size!==data.cameras.length) fail("Duplicate camera IDs");
+  const ids=new Set([...data.cameras,...(data.actors??[])].map(item=>item.id));
+  if(ids.size!==data.cameras.length+(data.actors?.length??0)) fail("Duplicate scene object IDs");
   if(data.activeCamera!==null&&!cameras.get(data.activeCamera)?.visible) fail("Invalid active camera");
   if(!data.model&&(data.motion||data.tracks.length||data.clip!==0)) fail("Animation requires a model");
   const clips=new Set<number>();

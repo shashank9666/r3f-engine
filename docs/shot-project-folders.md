@@ -11,12 +11,27 @@ and lenses, and the per-clip camera cut tracks at 24 fps. It keeps source files 
 `models/` and, if imported, the current VRMA in `animations/`. The active clip and
 camera preview choice are restored. Cut frames in JSON are zero-based.
 
-This is a one-preview-model workflow. It does not save non-camera additions,
-custom LUTs, overlays, local surface reflections, browser-only effect controls,
-or live rig edits. Those are separate production-project gaps. Only GLB was
-round-tripped in the browser fixture; FBX, glTF companions and VRM/VRMA use the
-same import path but need their own end-to-end fixtures.
+Use **Add > Import model into scene** to add another actor. Select it in
+the Outliner and set **Actor Animation** in Object Properties. Each actor has
+its own clip, start frame, speed, and loop setting. For a VRM actor, **Import
+Actor VRMA** appends a motion to that actor's clip list. Choose **Blend to clip**
+to crossfade to a second clip. Blend start is a one-based frame on the 24 fps
+timeline; duration is in frames. The second clip starts at its frame zero and
+the weight eases in and out. PNG export samples those weights and poses from
+the same clock as the primary model. Without a primary animation, actors still
+preview with the simulation clock, but PNG export requires a primary clip.
+Project folders preserve actor source models, imported VRMA files, transforms,
+visibility, clip choices and transition timing.
+
+This is one transition per actor, not a full action editor. More clip layers,
+graph editing, a shared keyframe timeline, dialogue sync and live rig edit
+persistence remain open. Non-model/camera additions, custom LUTs, overlays,
+local surface reflections and browser-only effect controls remain out of scope
+for project save.
 
 Run `python web/tools/png-sequence-smoke.py OUTPUT_DIR --project` from the
 repository root. The test uses Chrome with an in-memory folder picker, not
-the native directory dialog.
+the native directory dialog. Use `--actors` instead of `--project` for the multi-actor case.
+For the real-avatar fixture, add `--vrm --vrm-a=PATH --vrm-b=PATH --motion=PATH`
+instead. Use two local VRM files and a suitable VRMA file. The fixture retains
+only the output comparison and does not require committing those assets.

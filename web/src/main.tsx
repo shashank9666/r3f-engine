@@ -299,6 +299,11 @@ function Preview() {
   const lastDecalPlacement = useRef(-Infinity);
   const nextSceneItem = useRef(0);
   const sceneImportSession = useRef(0);
+  const actorMotionInput = useRef<HTMLInputElement>(null);
+  const pendingActorMotionId = useRef<number|null>(null);
+  const loadingActorMotion = useRef(new Set<number>());
+  const sceneActorMotions = useRef(new Map<number,File[]>());
+  const sceneItemFiles = useRef(new Map<number,File[]>());
   const sceneItemAssets = useRef(new Map<number, PreviewAsset>());
   useEffect(() => () => {
     sceneImportSession.current++;
@@ -309,6 +314,8 @@ function Preview() {
     sceneMediaSources.current.clear();
     const assets = [...sceneItemAssets.current.values()];
     sceneItemAssets.current.clear();
+    sceneItemFiles.current.clear();
+    sceneActorMotions.current.clear();
     if (assets.length) void import("./AnimationAsset").then(({ releaseAsset }) => {
       for (const asset of assets) releaseAsset(asset.scene);
     });
@@ -698,6 +705,8 @@ function Preview() {
     setDreiSelected(current => current === id ? null : current);
     const asset = sceneItemAssets.current.get(id);
     sceneItemAssets.current.delete(id);
+    sceneItemFiles.current.delete(id);
+    sceneActorMotions.current.delete(id);
     if (asset) void import("./AnimationAsset").then(({ releaseAsset }) => releaseAsset(asset.scene));
   }
 
@@ -711,12 +720,37 @@ function Preview() {
     sceneImportSession.current++;
     const assets = [...sceneItemAssets.current.values()];
     sceneItemAssets.current.clear();
+    sceneItemFiles.current.clear();
+    sceneActorMotions.current.clear();
     setDreiItems([]);
     setDreiSelected(null);
     setActorSelected(null);
     if (assets.length) void import("./AnimationAsset").then(({ releaseAsset }) => {
       for (const asset of assets) releaseAsset(asset.scene);
     });
+  }
+
+  async function importActorMotion(id:number,file:File) {
+    const asset=sceneItemAssets.current.get(id);
+    if(!asset?.vrm||loadingActorMotion.current.has(id))return;
+    const session=sceneImportSession.current;
+    const files=sceneActorMotions.current.get(id)??[];
+    if(files.length>=32){showError("This actor already has 32 VRMA files.");return;}
+    loadingActorMotion.current.add(id);
+    try {
+      const {loadVrmMotion}=await import("./AnimationAsset");
+      const clips=await loadVrmMotion(file,asset.vrm);
+      if(sceneImportSession.current!==session||sceneItemAssets.current.get(id)!==asset)return;
+      const next={...asset,clips:[...asset.clips,...clips]};
+      sceneItemAssets.current.set(id,next);
+      sceneActorMotions.current.set(id,[...files,file]);
+      setDreiItems(items=>items.map(item=>item.id===id?{...item,asset:next,
+        track:item.track??{clip:asset.clips.length,startFrame:0,speed:1,loop:false}}:item));
+      push("success","Imported actor motion: "+file.name);
+    } catch(error) {
+      if(sceneImportSession.current===session&&sceneItemAssets.current.get(id)===asset)
+        showError(error instanceof Error?error.message:"Could not import actor motion.");
+    } finally { loadingActorMotion.current.delete(id); }
   }
 
   async function importDreiAsset(files: File[]) {
@@ -730,6 +764,7 @@ function Preview() {
       const asset = await loadPreviewAsset(models[0], files.filter(file => file !== models[0]), id);
       if (sceneImportSession.current !== session) { releaseAsset(asset.scene); return; }
       sceneItemAssets.current.set(id, asset);
+      sceneItemFiles.current.set(id,files);
       addDreiItem(id, asset.name, asset);
       push("success", "Imported into scene: " + asset.name);
     } catch (e) {
@@ -790,11 +825,11 @@ function Preview() {
 
   async function saveProject() {
     try {
-      if (dreiItems.some(item=>item.kind!=="perspective"&&item.kind!=="orthographic"))
-        throw Error("Shot projects currently support scene cameras and one preview model. Other added objects cannot be saved yet.");
+      if (dreiItems.some(item=>!item.asset&&item.kind!=="perspective"&&item.kind!=="orthographic"))
+        throw Error("Shot projects support imported scene models and cameras. Other added objects cannot be saved yet.");
       if (lut||overlay||reflection||screenReflection)
         throw Error("Shot projects do not currently save custom LUTs, overlays or local surface reflections.");
-      const cameras=dreiItems.map(({id,name,kind,position,rotation,scale,visible,strength,cameraData})=>
+      const cameras=dreiItems.filter(item=>!item.asset).map(({id,name,kind,position,rotation,scale,visible,strength,cameraData})=>
         ({id,name,kind,position,rotation,scale,visible,strength,cameraData}));
       const tracks=model?[...model.clips,...extraClips].flatMap((_,index)=>{
         const cuts=allShotCuts[model.id+":"+index]??[];
@@ -803,14 +838,23 @@ function Preview() {
       const assets:StudioProjectAsset[]=[];
       if(model) assets.push({id:"preview-model",kind:"model",files:modelFiles.current});
       if(motionFile.current) assets.push({id:"preview-motion",kind:"motion",files:[motionFile.current]});
+      const actors=dreiItems.filter(item=>!!item.asset).map(({id,name,position,rotation,scale,visible,track,centerGeometry,unitSize,trail,surfaceGuide})=>{
+        const files=sceneItemFiles.current.get(id);
+        if(!files?.length)throw Error("Missing source files for "+name+".");
+        assets.push({id:"actor-"+id,kind:"model",files});
+        const motions=sceneActorMotions.current.get(id)??[];
+        motions.forEach((file,i)=>assets.push({id:"actor-"+id+"-motion-"+i,kind:"motion",files:[file]}));
+        return {id,name,position,rotation,scale,visible,track,centerGeometry,unitSize,trail,surfaceGuide,
+          ...(motions.length?{motionCount:motions.length}:{})};
+      });
       const state=shotProjectSchema.parse({
-        kind:"shot-project",version:1,reflectionProbe:worldProbe,cameras,tracks,
+        kind:"shot-project",version:1,reflectionProbe:worldProbe,cameras,tracks,...(actors.length?{actors}:{}),
         clip,activeCamera:dreiCamera,previewCuts:previewShotCuts,environment,
         model:!!model,motion:!!motionFile.current,
       });
       validateShotClips(state,[...(model?.clips??[]),...extraClips]);
       await saveStudioProjectFolder({name:scene.name,scene:{...scene,lighting:previewLighting},state,assets});
-      push("success","Saved project folder with cameras and cuts.");
+      push("success","Saved project folder with models, cameras, and cuts.");
     } catch (e) {
       if (!(e instanceof DOMException && e.name === "AbortError"))
         showError(e instanceof Error ? e.message : "Could not save the project folder.");
@@ -820,6 +864,8 @@ function Preview() {
   async function openProject() {
     const request=++modelGeneration.current;
     let loaded:PreviewAsset|null=null;
+    const stagedActors:{item:SceneImport;files:File[];asset:PreviewAsset;motionFiles:File[]}[]=[];
+    let actorsMounted=false;
     let dispose:((scene:PreviewAsset["scene"])=>void)|undefined;
     try {
       const project=await openStudioProjectFolder();
@@ -834,7 +880,7 @@ function Preview() {
       const state=parsed.data;
       const files=project.assets.find(a=>a.id==="preview-model"&&a.kind==="model")?.files;
       const motion=project.assets.find(a=>a.id==="preview-motion"&&a.kind==="motion")?.files;
-      if(state.model!==!!files||state.motion!==!!motion||project.assets.length!==Number(state.model)+Number(state.motion)||
+      if(state.model!==!!files||state.motion!==!!motion||project.assets.length!==Number(state.model)+Number(state.motion)+(state.actors??[]).reduce((n,a)=>n+1+(a.motionCount??0),0)||
           (motion&&(motion.length!==1||!/\.vrma$/i.test(motion[0].name))))
         throw Error("The project is missing the expected model or motion bundle.");
       let motions:AnimationClip[]=[];
@@ -852,10 +898,42 @@ function Preview() {
       }
       if(request!==modelGeneration.current) return;
       validateShotClips(state,[...(loaded?.clips??[]),...motions]);
+      if(state.actors?.length){
+        const {loadPreviewAsset,loadVrmMotion,previewModelFile,releaseAsset}=await import("./AnimationAsset");
+        dispose=releaseAsset;
+        for(const actor of state.actors){
+          const files=project.assets.find(a=>a.id==="actor-"+actor.id&&a.kind==="model")?.files;
+          const models=files?.filter(file=>previewModelFile.test(file.name));
+          if(!files||models?.length!==1)throw Error("Missing source model for "+actor.name+".");
+          const asset=await loadPreviewAsset(models[0],files.filter(f=>f!==models[0]),actor.id);
+          const motionFiles:File[]=[];
+          const {motionCount,...data}=actor;
+          stagedActors.push({item:{...data,asset},files,asset,motionFiles});
+          if(request!==modelGeneration.current)return;
+          for(let i=0;i<(motionCount??0);i++){
+            const bundle=project.assets.find(a=>a.id==="actor-"+actor.id+"-motion-"+i&&a.kind==="motion")?.files;
+            if(!asset.vrm||bundle?.length!==1)throw Error("Missing VRMA motion for "+actor.name+".");
+            const imported=await loadVrmMotion(bundle[0],asset.vrm);
+            if(request!==modelGeneration.current)return;
+            asset.clips.push(...imported);
+            motionFiles.push(bundle[0]);
+          }
+          if(actor.track&&(!(asset.clips[actor.track.clip]?.duration>0)||
+              (actor.track.blend&&!(asset.clips[actor.track.blend.clip]?.duration>0))))
+            throw Error("The saved clip for "+actor.name+" is missing.");
+        }
+      }
       loadBaseScene(project.scene,state.reflectionProbe);
       setEnvironment(state.environment);
-      setDreiItems(state.cameras);
-      nextSceneItem.current=Math.max(nextSceneItem.current,...state.cameras.map(c=>c.id));
+      const restored=[...state.cameras,...stagedActors.map(a=>a.item)];
+      for(const {item,files,asset,motionFiles} of stagedActors){
+        if(motionFiles.length)sceneActorMotions.current.set(item.id,motionFiles);
+        sceneItemFiles.current.set(item.id,files);
+        sceneItemAssets.current.set(item.id,asset);
+      }
+      setDreiItems(restored);
+      actorsMounted=true;
+      nextSceneItem.current=Math.max(nextSceneItem.current,...restored.map(c=>c.id));
       setDreiCamera(state.activeCamera);
       setPreviewShotCuts(state.previewCuts);
       if(loaded){
@@ -876,6 +954,7 @@ function Preview() {
         showError(e instanceof Error ? e.message : "Could not open the project folder.");
     } finally {
       if(loaded) dispose?.(loaded.scene);
+      if(!actorsMounted)for(const {asset} of stagedActors)dispose?.(asset.scene);
     }
   }
 
@@ -1047,6 +1126,12 @@ function Preview() {
       <input type="file" ref={sceneImportInput} aria-label="Import model into current scene" hidden multiple
         accept=".glb,.gltf,.fbx,.vrm,.bin,.png,.jpg,.jpeg,.webp,.avif,.bmp,.tga"
         onChange={event => { void importDreiAsset(Array.from(event.currentTarget.files ?? [])); event.currentTarget.value = ""; }} />
+      <input type="file" ref={actorMotionInput} aria-label="Scene actor VRMA file" hidden accept=".vrma"
+        onChange={event=>{
+          const file=event.currentTarget.files?.[0],id=pendingActorMotionId.current;
+          pendingActorMotionId.current=null;event.currentTarget.value="";
+          if(file&&id!==null&&!recording)void importActorMotion(id,file);
+        }} />
       <input type="file" ref={mediaInput} aria-label="Import Drei media into scene" hidden onChange={event => {
         const file = event.currentTarget.files?.[0], kind = pendingDreiMedia.current;
         event.currentTarget.value = ""; pendingDreiMedia.current = null;
@@ -1223,7 +1308,7 @@ function Preview() {
           {dreiItems.map(item => <ModelBoundary key={item.id} report={() => {
             setDreiCamera(id => id === item.id ? null : id);
             showError("Could not render " + item.name + ". Other scene objects are unchanged.");
-          }}><SceneImportObject item={item} cameraActive={activeViewCamera === item.id} selected={!exportGuides && activeViewCamera === null && dreiSelected === item.id} hideGuides={exportGuides}
+          }}><SceneImportObject item={item} cameraActive={activeViewCamera === item.id} actorTime={()=>model?(controlsRef.current?.time()??0):simulationClock.current/60} selected={!exportGuides && activeViewCamera === null && dreiSelected === item.id} hideGuides={exportGuides}
             mode={dreiMode} showGizmo={showObjectGizmo} select={() => { if (placingDecal || performance.now() - lastDecalPlacement.current < 160) return; selectDreiObject(item.id); }}
             update={patch => patchDreiItem(item.id, patch)} /></ModelBoundary>)}
           {studio && !model && <StudioShadows key={revision} scene={scene} />}
@@ -1277,7 +1362,8 @@ function Preview() {
           {propertiesTab === "object" && !pickedActor && dreiSelected === null &&
             <section className="drei-scene-panel"><small>Select an object in the Outliner or viewport.</small></section>}
           {propertiesTab === "object" && dreiSelected !== null && dreiItems.length > 0 && <DreiScenePanel items={dreiItems} selected={dreiSelected}
-            mode={dreiMode} onMode={chooseTransform} onSelect={selectDreiObject} onPatch={patchDreiItem} onRemove={removeDreiItem} activeCamera={activeViewCamera} viewCamera={id=>{setPreviewShotCuts(false);setDreiCamera(id);}} capture={item => void captureDreiMedia(item)} />}
+            mode={dreiMode} onMode={chooseTransform} onSelect={selectDreiObject} onPatch={patchDreiItem} onRemove={removeDreiItem} activeCamera={activeViewCamera} viewCamera={id=>{setPreviewShotCuts(false);setDreiCamera(id);}} capture={item => void captureDreiMedia(item)}
+            importActorMotion={id=>{if(recording)return;pendingActorMotionId.current=id;actorMotionInput.current?.click();}} />}
           {propertiesTab === "object" && !model && (pickedActor || dreiSelected !== null || reflection) && <section className="drei-scene-panel" aria-label="Local surface reflection">
             <b>Local Surface Reflection</b>
             <small>Capture nearby objects and surfaces for the selected material. Preview and video only; not saved with the project.</small>

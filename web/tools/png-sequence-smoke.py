@@ -2,6 +2,7 @@
 import base64
 from io import BytesIO
 import json
+import hashlib
 import struct
 import subprocess
 import sys
@@ -15,10 +16,15 @@ web = Path(__file__).resolve().parents[1]
 out = Path(sys.argv[1]).resolve()
 out.mkdir(parents=True, exist_ok=True)
 root = "http://127.0.0.1:5196"
-with_project = "--project" in sys.argv[2:]
+with_actors = "--actors" in sys.argv[2:]
+with_vrm = "--vrm" in sys.argv[2:]
+with_project = with_actors or with_vrm or "--project" in sys.argv[2:]
 with_cuts = with_project or "--cuts" in sys.argv[2:]
 
-def scene(path):
+def option_path(flag):
+    return Path(next(arg.split("=",1)[1] for arg in sys.argv[2:] if arg.startswith(flag+"=")))
+
+def scene(path,color=None):
     """One camera-facing, unlit quad with a one-second linear translation."""
     vertices = struct.pack("<12f", -1,0,.4, 1,0,.4, 1,2,.4, -1,2,.4)
     index = struct.pack("<6H", 0,1,2,0,2,3)
@@ -30,7 +36,7 @@ def scene(path):
         "asset":{"version":"2.0"},"extensionsUsed":["KHR_materials_unlit"],
         "scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0,"name":"Marker"}],
         "materials":[{"doubleSided":True,"extensions":{"KHR_materials_unlit":{}},
-                      "pbrMetallicRoughness":{"baseColorFactor":[1,.04,.03,1]}}],
+                      "pbrMetallicRoughness":{"baseColorFactor":color or [1,.04,.03,1]}}],
         "meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1,"material":0}]}],
         "animations":[{"name":"Marker slide","samplers":[{"input":2,"output":3,"interpolation":"LINEAR"}],
                        "channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]}],
@@ -133,6 +139,52 @@ with (out/"vite.log").open("w") as log:
                 for name in ("Perspective Camera","Orthographic Camera"):
                     page.get_by_role("menuitem",name="Add",exact=True).click()
                     page.get_by_role("menuitem",name=name,exact=True).click()
+                actor_files=[]
+                if with_actors:
+                    for name,color,x,start,speed in [
+                        ("green-actor.glb",[.01,1,.01,1],-2.2,1,1),
+                        ("blue-actor.glb",[.01,.02,1,1],2.9,10,2),
+                    ]:
+                        asset=out/name
+                        actor_files.append(asset)
+                        scene(asset,color)
+                        page.locator('input[aria-label="Import model into current scene"]').set_input_files(asset)
+                        page.wait_for_function("""name=>document.querySelector('input[aria-label="Object name"]')?.value===name""",arg=name)
+                        clip_select=page.get_by_label("Actor clip",exact=True)
+                        clip_select.select_option("0")
+                        page.get_by_label("Actor start frame (24 fps)",exact=True).wait_for(state="visible")
+                        for label,value in [("Location X",x),("Location Y",.4),("Location Z",1),
+                                            ("Scale X",.45),("Scale Y",.45),("Scale Z",.45),
+                                            ("Actor start frame (24 fps)",start),("Actor playback speed",speed)]:
+                            field=page.get_by_label(label,exact=True)
+                            field.fill(str(value))
+                            field.press("Enter")
+                motion_path=None
+                if with_vrm:
+                    motion_path=option_path("--motion")
+                    for index,option in enumerate(("--vrm-a","--vrm-b")):
+                        asset=option_path(option)
+                        actor_files.append(asset)
+                        page.locator('input[aria-label="Import model into current scene"]').set_input_files(asset)
+                        page.wait_for_function("""name=>document.querySelector('input[aria-label="Object name"]')?.value===name""",arg=asset.name)
+                        for i in range(2 if index==0 else 1):
+                            with page.expect_file_chooser() as chooser:
+                                page.get_by_role("button",name="Import Actor VRMA",exact=True).click()
+                            chooser.value.set_files(motion_path)
+                            page.get_by_label("Actor clip",exact=True).locator("option").nth(i+1).wait_for(state="attached")
+                            print(f"Actor {index+1}: imported motion {i+1}",flush=True)
+                        for label,value in [("Location X",(-1.5,2.4)[index]),("Location Y",.25),("Location Z",3.7),
+                                            ("Scale X",2),("Scale Y",2),("Scale Z",2),
+                                            ("Actor start frame (24 fps)",(1,10)[index]),("Actor playback speed",(1,2)[index])]:
+                            field=page.get_by_label(label,exact=True)
+                            field.fill(str(value))
+                            field.press("Enter")
+                        if index==0:
+                            page.get_by_label("Actor blend clip",exact=True).select_option("1")
+                            for label,value in [("Actor blend start frame",9),("Actor blend duration (frames)",7)]:
+                                field=page.get_by_label(label,exact=True)
+                                field.fill(str(value))
+                                field.press("Enter")
                 def add_cut(frame,camera):
                     page.get_by_label("Camera cut frame",exact=True).fill(str(frame))
                     page.get_by_label("Cut camera",exact=True).select_option(label=camera)
@@ -170,6 +222,30 @@ with (out/"vite.log").open("w") as log:
                     assert base64.b64decode(asset64)==model.read_bytes()
                     assert len(project["state"]["cameras"])==2
                     assert len(project["state"]["tracks"][0]["cuts"])==5
+                    if with_actors:
+                        actors=project["state"]["actors"]
+                        assert [row["track"]["startFrame"] for row in actors]==[0,9],actors
+                        assert [row["track"]["speed"] for row in actors]==[1,2],actors
+                        bundles=project["assets"][1:]
+                        assert len(bundles)==2,bundles
+                        for bundle,asset in zip(bundles,actor_files):
+                            payload=page.evaluate("""async path=>Array.from(new Uint8Array(
+                              await window.savedFolder[path].arrayBuffer()))""",bundle["files"][0]["path"])
+                            assert bytes(payload)==asset.read_bytes()
+                    if with_vrm:
+                        actors=project["state"]["actors"]
+                        assert [row["motionCount"] for row in actors]==[2,1],actors
+                        assert actors[0]["track"]["blend"]=={"clip":1,"startFrame":8,"frames":7},actors
+                        assert [row["track"]["startFrame"] for row in actors]==[0,9],actors
+                        bundles=project["assets"][1:]
+                        assert len(bundles)==5,bundles
+                        for bundle,asset in zip(bundles,[actor_files[0],motion_path,motion_path,actor_files[1],motion_path]):
+                            digest=page.evaluate("""async path=>{
+                              const bytes=await window.savedFolder[path].arrayBuffer();
+                              return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),
+                                n=>n.toString(16).padStart(2,"0")).join("");
+                            }""",bundle["files"][0]["path"])
+                            assert digest==hashlib.sha256(asset.read_bytes()).hexdigest()
                     file_action("Close Model")
                     page.get_by_label("Camera cuts",exact=True).wait_for(state="hidden")
                     file_action("Open Project Folder")
@@ -199,10 +275,35 @@ with (out/"vite.log").open("w") as log:
                     (out/name).write_bytes(base64.b64decode(cut_export[name].split(",",1)[1]))
                 print(json.dumps({"adapter":gpu,"manifest":manifest,"comparisons":results},indent=2),flush=True)
                 assert all(row["expected"]<.05 and row["repeat"]<.05 and row["other"]>2 for row in results),results
+                if with_actors:
+                    def marker_x(frame,channel):
+                        data=ref_a[f"frame_{frame:06}.png"]
+                        im=Image.open(BytesIO(base64.b64decode(data.split(",",1)[1]))).convert("RGB")
+                        xs=[i%im.width for i,c in enumerate(im.getdata()) if c[channel]>160 and
+                            all(c[channel]>c[j]*1.4 for j in range(3) if j!=channel)]
+                        assert len(xs)>100,(frame,channel,len(xs))
+                        return sum(xs)/len(xs)
+                    green=[marker_x(f,1) for f in (6,8,13)]
+                    blue=[marker_x(f,2) for f in (6,8,13)]
+                    assert abs(green[0]-green[1])>1 and abs(blue[0]-blue[1])<.2 and abs(blue[1]-blue[2])>2,(green,blue)
+                    print(f"Independent motion: green {green}, delayed blue {blue}",flush=True)
+                if with_vrm:
+                    # Disable just the first actor's blend. Compare the images with all other settings unchanged.
+                    page.get_by_role("region",name="Outliner",exact=True).get_by_role("button",name=actor_files[0].name,exact=True).click()
+                    page.get_by_label("Actor blend clip",exact=True).select_option("")
+                    no_blend=encode(6,first,last)
+                    before=pixels(cut_export["frame_000007.png"],no_blend["frame_000007.png"])
+                    after=pixels(cut_export["frame_000013.png"],no_blend["frame_000013.png"])
+                    assert before<.02 and after>.02,(before,after)
+                    print(f"Visible VRM crossfade: pre-fade delta {before:.5f}, mid-fade delta {after:.5f}",flush=True)
                 if reopened:
                     difference=max(pixels(cut_export[name],reopened[name]) for name in cut_export)
-                    assert difference==0,difference
-                    print("Round trip: original model bytes, two cameras and five cuts restored; all 13 decoded PNG frames pixel-identical.",flush=True)
+                    if with_vrm:
+                        assert difference<.0001,difference
+                        print(f"VRM round trip: maximum mean RGB difference over 13 frames: {difference:.9f} levels (0-255).",flush=True)
+                    else:
+                        assert difference==0,difference
+                        print("Round trip: original source bytes, two cameras and five cuts restored; all 13 decoded PNG frames pixel-identical.",flush=True)
                 assert not errors,errors
                 browser.close()
                 sys.exit(0)

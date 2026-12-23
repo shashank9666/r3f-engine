@@ -332,7 +332,7 @@ export function AnimatedModel({ asset, extraClips, clip, playing, speed, loop, s
       lastReport.current=state.clock.elapsedTime;
       sync();
     }
-  });
+  },-0.25); // Advance the primary clip before scene actors sample its time.
 
   return <>
     <group position={fit.offset} scale={fit.scale}><primitive object={scene} dispose={null}/></group>
