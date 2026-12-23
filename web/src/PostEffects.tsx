@@ -52,6 +52,8 @@ import type { Scene } from "./scene";
 import type { PreviewLut } from "./PreviewLut";
 import type { DepthPickingApi } from "@react-three/postprocessing";
 import { CameraShutter } from "./CameraShutter";
+import { ScreenReflection } from "./ScreenReflection";
+import type { ReflectionTarget } from "./LocalReflection";
 import { previewSun } from "./DreiEnvironment";
 
 const vignetteShader =
@@ -334,9 +336,9 @@ export function DirectSceneRender({ lighting }: { lighting?: Scene["lighting"] }
   return null;
 }
 
-export function ScenePostEffects({ lighting, browser = defaultBrowserEffects, lut, overlay, sun, lights, hasSelection, pulse = 0, displayTone = !!lighting }: {
+export function ScenePostEffects({ lighting, browser = defaultBrowserEffects, lut, overlay, sun, lights, hasSelection, pulse = 0, displayTone = !!lighting, screenReflection }: {
   lighting: Scene["lighting"]; browser?: BrowserEffects; lut?: PreviewLut | null; pulse?: number; displayTone?: boolean;
-  overlay?: Texture | null; sun?: Mesh | null; lights?: RefObject<Object3D | null>[]; hasSelection?: boolean;
+  overlay?: Texture | null; sun?: Mesh | null; lights?: RefObject<Object3D | null>[]; hasSelection?: boolean; screenReflection?: ReflectionTarget | null;
 }) {
   const gl = useThree((state) => state.gl);
   const flare = useMemo(() => {
@@ -401,7 +403,7 @@ export function ScenePostEffects({ lighting, browser = defaultBrowserEffects, lu
     height: detail.dofHeight || undefined,
   };
 
-  const anyFx = cameraBlur > 0 || ao > 0 || (depthAvailable && browser.bokeh !== "off")
+  const anyFx = !!screenReflection || cameraBlur > 0 || ao > 0 || (depthAvailable && browser.bokeh !== "off")
     || dof > 0 || bloom > 0 || (browser.godRays && sun && hdrAvailable)
     || (browser.lensFlare && flare && depthAvailable)
     || (browser.selectiveBloom && hasSelection && hdrAvailable) || browser.outline
@@ -424,6 +426,7 @@ export function ScenePostEffects({ lighting, browser = defaultBrowserEffects, lu
       resolutionScale={standardAO ? detail.ssaoResolutionScale : undefined}
       renderPriority={1}
     >
+      {screenReflection && <ScreenReflection target={screenReflection} />}
       {cameraBlur > 0 && <CameraShutter strength={cameraBlur} />}
       {standardAO && (
         <SSAO blendFunction={blend(detail.ssaoBlend)} opacity={detail.ssaoOpacity} color={detail.ssaoColor?detail.ssaoTint:null}

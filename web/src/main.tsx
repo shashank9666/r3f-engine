@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import { Canvas, createPortal, useThree } from "@react-three/fiber";
 import { AsciiRenderer, BakeShadows } from "@react-three/drei";
 import { Physics, RigidBody, BallCollider, CuboidCollider, ConvexHullCollider, useAfterPhysicsStep } from "@react-three/rapier";
-import { BufferGeometry, Float32BufferAttribute, Color, MathUtils, Vector3, SRGBColorSpace, TextureLoader, type Texture, type Mesh, type HemisphereLight, type DirectionalLight, type AnimationClip } from "three";
+import { BufferGeometry, Float32BufferAttribute, Color, MathUtils, PCFShadowMap, Vector3, SRGBColorSpace, TextureLoader, type Texture, type Mesh, type HemisphereLight, type DirectionalLight, type AnimationClip } from "three";
 import { OutdoorSky, StudioShadows, GroundContactShadows, previewSun } from "./DreiEnvironment";
 import { AnimatedModel, ModelBoundary, type PreviewRigActions } from "./LocalGlbModel";
 import { AnimationPanel, type AnimationSnapshot } from "./AnimationPanel";
@@ -22,7 +22,10 @@ import { PostPanel, type DisplayOverrides, type PostOverrides } from "./PostPane
 import { ObjectGizmo, eulerTuple, isEditingField } from "./ObjectGizmo";
 import { CommandSearch } from "./ui/CommandSearch";
 import { ProductionStudio } from "./ProductionStudio";
-import { LocalReflection, type ReflectionRequest } from "./LocalReflection";
+import { LocalReflection, type ReflectionRequest, type ReflectionTarget } from "./LocalReflection";
+import { WorldReflectionProbe } from "./WorldReflectionProbe";
+import { defaultReflectionProbe, reflectionSceneState, type ReflectionProbeSettings } from "./ReflectionProbeSettings";
+import { openStudioProjectFolder, saveStudioProjectFolder, supportsStudioProjectFolders } from "./StudioProject";
 import { profiles } from "./ProductionPlan";
 import { RenderedFrameObserver, VideoExportDialog, useVideoCapture, type VideoOptions } from "./VideoCapture";
 import { shadingLabel, shadingModes, WorkbenchRender, type ShadingMode } from "./WorkbenchRender";
@@ -36,8 +39,8 @@ import example from "../../scenes/drop-yard.json";
 import { materialSurface, schema, type SceneObject, type Scene } from "./scene";
 import "./style.css";
 
-function StageLight({ settings, skyActive, hemi, beam, rays, setSun }: {
-  settings: Scene["lighting"]; skyActive: boolean; hemi: RefObject<HemisphereLight | null>;
+function StageLight({ settings, skyActive, hemi, beam, rays, setSun, shadowRadius }: {
+  settings: Scene["lighting"]; skyActive: boolean; shadowRadius: number; hemi: RefObject<HemisphereLight | null>;
   beam: RefObject<DirectionalLight | null>; rays: boolean; setSun: (sun:Mesh|null)=>void;
 }) {
   const { gl } = useThree();
@@ -53,7 +56,7 @@ function StageLight({ settings, skyActive, hemi, beam, rays, setSun }: {
     <hemisphereLight ref={hemi} args={["#e0eeff", "#787680", 1.75 * brightness]} />
     <directionalLight ref={beam}
       position={sun} intensity={sun.y > 0 ? 2.45 : 0} color="#fff3dd" castShadow={sun.y > 0}
-      shadow-mapSize={[2048, 2048]} shadow-bias={-0.0002} shadow-normalBias={0.015}
+      shadow-mapSize={[2048, 2048]} shadow-radius={shadowRadius} shadow-bias={-0.0002} shadow-normalBias={0.015}
       shadow-camera-left={-12} shadow-camera-right={12}
       shadow-camera-top={12} shadow-camera-bottom={-12}
     />
@@ -308,6 +311,13 @@ function Preview() {
   const [renderScale, setRenderScale] = useState(0);
   const [reflection, setReflection] = useState<ReflectionRequest | null>(null);
   const [reflectionStatus, setReflectionStatus] = useState("");
+  const [screenReflection, setScreenReflection] = useState<ReflectionTarget | null>(null);
+  const [worldProbe, setWorldProbe] = useState<ReflectionProbeSettings | null>(null);
+  const [worldProbeBake, setWorldProbeBake] = useState(0);
+  const [worldProbeStatus, setWorldProbeStatus] = useState("");
+  const customEnvironment = dreiItems.some(item => item.visible && (item.kind === "environment" || item.kind === "hdri"));
+  const [shadowSoftness, setShadowSoftness] = useState(0);
+  const [floorContacts, setFloorContacts] = useState(false);
   const [engineRenderer, setEngineRenderer] = useState({ dpr: 1.5, shadows: true });
   const [enginePhysics, setEnginePhysics] = useState({ gravityY: scene.gravity_y ?? -9.81, debug: false, paused: false, wireframe: false, shadows: true });
   const [viewportOpts, setViewportOpts] = useState<ViewportOptions>(defaultViewportOptions);
@@ -623,6 +633,7 @@ function Preview() {
   }
 
   function removeDreiItem(id: number) {
+    setScreenReflection(target => target?.kind === "item" && target.id === id ? null : target);
     undoTransforms.current=undoTransforms.current.filter(change=>change.type!=="added" || change.id!==id);
     redoTransforms.current=redoTransforms.current.filter(change=>change.type!=="added" || change.id!==id);
     stopCapture(id);
@@ -700,18 +711,48 @@ function Preview() {
         throw Error(issue.path.join(".") + " · " + issue.message);
       }
       if (modelGeneration.current !== request) return;
-      clearDreiItems();
-      closeModel();
-      setReflection(null); setReflectionStatus("");
-      setScene(parsed.data);
-
-      setEnvironment("scene");
-      resetPost();
-      stop();
-      home((n) => n + 1);
-      showError("");
+      loadBaseScene(parsed.data);
     } catch (e) {
       if (modelGeneration.current === request) showError(e instanceof Error ? e.message : "Could not open this file.");
+    }
+  }
+
+  function loadBaseScene(next: Scene, probe: ReflectionProbeSettings | null = null) {
+    clearDreiItems();
+    closeModel();
+    setReflection(null); setReflectionStatus(""); setScreenReflection(null);
+    setWorldProbe(probe); setWorldProbeBake(n => n + 1);
+    setWorldProbeStatus(probe ? "Restoring the world reflection..." : "");
+    setScene(next);
+    setEnvironment("scene");
+    resetPost();
+    stop();
+    home(n => n + 1);
+    showError("");
+  }
+
+  async function saveReflectionScene() {
+    try {
+      await saveStudioProjectFolder({ name: scene.name, scene, state: { reflectionProbe: worldProbe }, assets: [] });
+      push("success", "Saved the base scene and world probe settings.");
+    } catch (e) {
+      if (!(e instanceof DOMException && e.name === "AbortError"))
+        showError(e instanceof Error ? e.message : "Could not save the scene folder.");
+    }
+  }
+
+  async function openReflectionScene() {
+    const request = ++modelGeneration.current;
+    try {
+      const project = await openStudioProjectFolder();
+      if (modelGeneration.current !== request) return;
+      const state = reflectionSceneState.safeParse(project.state);
+      if (!state.success || project.assets.length)
+        throw Error("Choose a folder created with Save Scene + Probe Folder.");
+      loadBaseScene(project.scene, state.data.reflectionProbe);
+    } catch (e) {
+      if (request === modelGeneration.current && !(e instanceof DOMException && e.name === "AbortError"))
+        showError(e instanceof Error ? e.message : "Could not open the scene folder.");
     }
   }
 
@@ -719,6 +760,8 @@ function Preview() {
     { kind: "item", label: "Open File…", icon: "folder", shortcut: "Ctrl O", onSelect: () => setDialog("open") },
     { kind: "separator" },
     { kind: "item", label: "Open Scene JSON", icon: "layers", onSelect: () => input.current?.click() },
+    { kind: "item", label: "Open Scene + Probe Folder", icon: "folder", disabled: !supportsStudioProjectFolders(), onSelect: () => void openReflectionScene() },
+    { kind: "item", label: "Save Scene + Probe Folder", icon: "folder", disabled: !supportsStudioProjectFolders() || !!model || dreiItems.length > 0, onSelect: () => void saveReflectionScene() },
     { kind: "item", label: "Open Model…", icon: "cube", onSelect: () => modelInput.current?.click() },
     { kind: "item", label: "Open VRM Avatar…", icon: "user", onSelect: () => vrmInput.current?.click() },
     { kind: "item", label: "Import VRMA Motion…", icon: "film", disabled: !model?.vrm, onSelect: () => motionInput.current?.click() },
@@ -1012,10 +1055,10 @@ function Preview() {
           lutName={lutName} openLut={file => void openLut(file)} clearLut={() => { lutRequest.current++; setLut(null); setLutName(""); }}
           actorChoices={!model} overlayName={overlayName} openOverlay={file => void openOverlay(file)} clearOverlay={clearOverlay}
           wave={() => setPulse(n => n + 1)} reset={resetPost} />}
-        <Canvas onCreated={({gl})=>{renderSurface.current=gl.domElement;}} shadows={engineRenderer.shadows && (!model || shadowMode !== "off")} dpr={renderScale || [1, engineRenderer.dpr]} camera={{ near: 0.03, far: 3000 }}>
+        <Canvas onCreated={({gl})=>{renderSurface.current=gl.domElement;}} shadows={engineRenderer.shadows && (!model || shadowMode !== "off") ? (shadowSoftness > 0 ? {type:PCFShadowMap} : true) : false} dpr={renderScale || [1, engineRenderer.dpr]} camera={{ near: 0.03, far: 3000 }}>
           {model && !playing && shadowMode === "cached" &&
             <BakeShadows key={model.id + ":" + revision + ":" + clip} />}
-          <StageLight settings={previewLighting} skyActive={outdoor} hemi={hemi} beam={beam}
+          <StageLight settings={previewLighting} shadowRadius={Math.max(1,shadowSoftness)} skyActive={outdoor} hemi={hemi} beam={beam}
             rays={browser.godRays && post?.enabled !== false} setSun={setSun} />
           {outdoor && <OutdoorSky settings={scene.lighting} withClouds={clouds} />}
           <DreiViewport reset={camera} shot={model ? undefined : scene.shot_camera} model={!!model} options={{...viewportOpts,showGrid:!exportGuides&&viewportOpts.showGrid,showGizmo:!asciiView&&!exportGuides&&viewportOpts.showGizmo}} cameraLocked={dreiCamera !== null} />
@@ -1029,20 +1072,22 @@ function Preview() {
                       showRig={showRig} revision={revision} publish={setSnapshot} setPlaying={play} controlsRef={controlsRef} />
                   </ModelBoundary> : <Physics key={revision} paused={!playing || enginePhysics.paused} debug={enginePhysics.debug} timeStep={1 / 60} gravity={[0, enginePhysics.gravityY, 0]}>
                     <TrackSimulation clock={simulationClock} />
+                    {worldProbe && !customEnvironment && <WorldReflectionProbe settings={worldProbe} revision={worldProbeBake}
+                      paused={renderedViewport && !playing && !recording} onStatus={setWorldProbeStatus} />}
                     {scene.objects.map((o,index) => {
                       const editable = actorEditable && actorSelected === index && !placingDecal && !exportGuides;
                       const body = <Body key={index} object={o} actorKey={index} pick={() => selectActor(index)}
                         showGizmo={showObjectGizmo} tool={editable ? dreiMode : undefined} edit={editable ? value => changeActor(index,value) : undefined} />;
                       return needsSelection ? <Select key={index} enabled={index === outlined}>{body}</Select> : body;
                     })}
-                    {contactShadows && <GroundContactShadows key={revision} scene={scene} />}
+                    {(contactShadows || (floorContacts && engineRenderer.shadows && !playing && renderedViewport && !studio)) && <GroundContactShadows key={revision} scene={scene} options={floorContacts ? {...defaultEnvironmentOptions.contact, opacity:.30, far:.75} : undefined} />}
                   </Physics>}
                 </Suspense>
                 {asciiView ? <AsciiRenderer color bgColor="#121820" resolution={0.12} /> : shading !== "rendered" ?
                   <WorkbenchRender mode={shading} lighting={previewLighting} /> : <Suspense fallback={<DirectSceneRender lighting={previewLighting} />}>
                   <ScenePostEffects lighting={previewLighting} displayTone={previewLighting.tone_mapping !== "none"}
                     browser={model ? {...browser, outline:false, selectiveBloom:false} : browser} lut={lut} overlay={overlay} sun={sun} lights={lights}
-                    hasSelection={!model && outlined >= 0} pulse={pulse} />
+                    hasSelection={!model && outlined >= 0} pulse={pulse} screenReflection={!model ? screenReflection : null} />
                 </Suspense>}
               </>
             );
@@ -1118,6 +1163,55 @@ function Preview() {
             }}>Bake Local Reflection</button>
             {reflection && <button onClick={() => {setReflection(null);setReflectionStatus("");}}>Clear Local Reflection</button>}
             {reflectionStatus && <small role="status">{reflectionStatus}</small>}
+          </section>}
+          {propertiesTab === "object" && !model && (pickedActor || dreiSelected !== null || screenReflection) &&
+            <section className="drei-scene-panel" aria-label="Experimental screen-space reflection">
+              <b>Screen-Space Reflection (Experimental)</b>
+              <button disabled={!renderedViewport || !(pickedActor && !pickedActor.volume || dreiSelected !== null)} onClick={() => {
+                if (actorSelected !== null) setScreenReflection({kind:"actor",id:actorSelected});
+                else if (dreiSelected !== null) setScreenReflection({kind:"item",id:dreiSelected});
+              }}>Use Selected Mesh for SSR</button>
+              {screenReflection && <button onClick={() => setScreenReflection(null)}>Disable SSR</button>}
+              <small>One opaque PBR object in perspective Rendered view. Uses the existing reflection (if any) where screen tracing misses. Preview setting is not saved.</small>
+            </section>}
+          {propertiesTab === "world" && !model && <section className="drei-scene-panel" aria-label="World Reflection Probe">
+            <b>World Reflection Probe</b>
+            <small>One static 360° capture for PBR materials without their own environment map. No per-frame capture.</small>
+            <label><input type="checkbox" checked={!!worldProbe} onChange={e => {
+              setWorldProbe(e.currentTarget.checked ? defaultReflectionProbe : null);
+              setWorldProbeStatus(e.currentTarget.checked ? "Waiting to capture in paused Rendered view..." : "");
+              setWorldProbeBake(n => n + 1);
+            }} /> Enable world reflection probe</label>
+            {worldProbe && <>
+              {(["X", "Y", "Z"] as const).map((axis, i) => <label key={axis}>Probe {axis}
+                <input aria-label={"Probe " + axis} type="number" min="-1000" max="1000" step="0.25"
+                  value={worldProbe.position[i]} onChange={e => {
+                    const v = e.currentTarget.valueAsNumber;
+                    if (!Number.isFinite(v)) return;
+                    setWorldProbe(current => current && ({...current, position: current.position.map((x,j) =>
+                      j === i ? Math.max(-1000, Math.min(1000, v)) : x) as ReflectionProbeSettings["position"]}));
+                    setWorldProbeStatus("Probe moved. Re-bake to apply.");
+                  }} /></label>)}
+              <label>Resolution <select aria-label="Probe resolution" value={worldProbe.resolution} onChange={e => {
+                const resolution = Number(e.currentTarget.value) as ReflectionProbeSettings["resolution"];
+                setWorldProbe(current => current && ({...current, resolution}));
+                setWorldProbeStatus("Resolution changed. Re-bake to apply.");
+              }}><option value={64}>64 px</option><option value={128}>128 px</option><option value={256}>256 px</option></select></label>
+              <label>Strength <input aria-label="Probe strength" type="range" min="0" max="2" step="0.05" value={worldProbe.strength}
+                onChange={e => {const strength = e.currentTarget.valueAsNumber; setWorldProbe(current => current && ({...current,strength}));}} /> {worldProbe.strength}</label>
+              <button disabled={!renderedViewport || playing || recording || customEnvironment} onClick={() => {
+                setWorldProbeStatus("Capturing world reflections...");
+                setWorldProbeBake(n => n + 1);
+              }}>Bake World Reflection</button>
+              <small role="status">{customEnvironment ? "Hide the Environment or HDRI in the Outliner to use the world probe." : worldProbeStatus}</small>
+              <small>File → Save Scene + Probe Folder saves the base scene and probe settings, not added items or viewport overrides.</small>
+            </>}
+          </section>}
+          {propertiesTab === "world" && <section className="drei-scene-panel" aria-label="Shadow Quality">
+            <b>Shadow Quality</b>
+            <label>Sun shadow softness <input aria-label="Sun shadow softness" type="range" min="0" max="8" step="1" value={shadowSoftness} onChange={e=>setShadowSoftness(Number(e.currentTarget.value))} /> {shadowSoftness === 0 ? "Default" : shadowSoftness}</label>
+            <label><input type="checkbox" checked={floorContacts} onChange={e=>setFloorContacts(e.currentTarget.checked)} /> Floor contact shadows</label>
+            <small>Contact shadows apply to wide, flat floors in paused scenes. These preview settings are not saved with the project.</small>
           </section>}
           {propertiesTab === "world" && <EngineInspector
             theme={theme}

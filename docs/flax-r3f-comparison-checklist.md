@@ -1,0 +1,131 @@
+# Flax 1.13 vs R3F Engine: cinematic parity checklist
+
+This compares the **R3F web editor** with Flax as a visual and workflow reference, not a port of Flax or a comparison against the separate Rust3D/FourJS projects. Scope: make, edit, preview and deliver a cinematic short on a **Quadro P1000 / 4 GB** without hardware ray tracing. Do not infer web feature support from native features. Baseline: local Flax 1.13, source reference `9967750`; R3F `64b6214` plus the current local shadow/reflection changes (not automatically published).
+
+**Verified** = passed the specific proof listed, not full parity. **Partial** = implemented or prototyped, narrower than the goal or awaiting a comparison. **Gap** = unproven in this workflow or not wired. **Out of scope** = not needed for the short-film goal. P0 is current critical path; P3 is deferred research.
+
+4 verified · 19 gap · 42 partial · 1 out of scope. These are coverage counts, not a percentage of engine parity.
+
+## Comparison procedure
+
+1. Use identical GLB assets, UVs/PBR inputs, light positions and directions, camera frustum/orbit and animation times. Fix resolution, aspect, the output transfer function and render scale. Save both untouched and gray-card-matched frames; do not apply the daylight +2.28 EV offset to other scenes.
+2. Benchmark motion and stills separately. Keep timestamps and labeled frames; inspect rail edges, window glass, trees, faces, floor reflections, moving contacts, and exposure continuity. Vary one effect at a time.
+3. Confirm both engines are on the same adapter for a speed comparison. Record browser/driver/backend, output size, median and p95 frame time, dropped frames, and feature switches. A GIF's playback rate is not renderer FPS. Keep screenshots and export comparisons separate from performance claims.
+4. A row closes only when a working entry point, proof file/test, constraints, and relevant capture/export match are recorded. Look at render and encode costs separately.
+
+## Comparison harness
+
+| ID | Rank | State | Area | R3F today vs reference | Acceptance check |
+|---|---|---|---|---|---|
+| C01 | P0 | Verified | Matched daylight frame | GLB + 960×540 locked camera; +2.28 EV Flax gray-card normalization in that scene only | Repeat without changing materials or lights; record raw and normalized outputs. |
+| C02 | P0 | Verified | Matched shadow slide | 24 sampled frames over 3 s, Flax / R3F default / filtered | Compare the same shadow edge, extent, and temporal movement; these are not FPS readings. |
+| C03 | P0 | Gap | Same-GPU and backend labeling | Previous Flax used P1000; Chrome reported Intel P630 via ANGLE | Run both on P1000 with adapters recorded; label WebGL/ANGLE vs Flax D3D11, no mixed-adapter ranking. |
+| C04 | P0 | Gap | Repeatable fixtures | Isolated local fixtures are not tracked regression assets | Version camera path, frame clock, scene assets, grade, switches and reference captures. |
+| C05 | P1 | Gap | Benchmark capture manifest | No single machine-readable report yet | Capture versions, GPU, driver, internal size, DPR, shutter, frame times and pass toggles. |
+| C06 | P1 | Gap | Scene suite | Daylight material setup verified; other cases not matched | Add interior/wet floor, foliage outdoors, night/emissive and 15-second two-character dialogue fixtures. |
+
+## Lighting, shadows and reflections
+
+| ID | Rank | State | Area | R3F today vs reference | Acceptance check |
+|---|---|---|---|---|---|
+| L01 | P0 | Partial | Exposure and color output | ACES/EV work; browser versus Flax normalization is fixture-specific | Use gray, white, bright emissive and color chart; compare direct/composer/export. |
+| L02 | P1 | Partial | Direct light controls | Sun and hemisphere in web viewport; light authoring needs per-type review | Directional, point, spot and area-equivalent photometry; verify intensity, range, color and bounds. |
+| L03 | P1 | Partial | Sky and image-based lighting | Drei sky and HDRI environment available | Check rotation, HDRI background independence, diffuse fill and glossy orientation. |
+| L04 | P1 | Partial | Shadow filtering | Directional PCF softness passes the benchmark; not Flax shadow-cache parity | Test sun, spot and point edges, thin geometry, bias and resolution scaling. |
+| L05 | P1 | Partial | Contact shadows | Drei planar ground contact tested in paused view only | Under moving character and props; compare to Flax per-light contact rays. |
+| L06 | P2 | Gap | Wide outdoor shadow range | No matched cascades or stable split strategies verified | Orbit over outdoor set, look for seams, swimming and hard distance cutoff. |
+| L07 | P2 | Partial | Shadow caching | Paused GLB BakeShadows path; no like-for-like cache timing | Move a dynamic caster with static scenery and show shadows remain correct. |
+| L08 | P0 | Verified | Local hero-object reflection | One cubemap on selected glossy target; no other material changed in original proof | Keep select, bake, clear; compare control mesh and confirm export. |
+| L09 | P0 | Verified | Shared world probe | Static 360° cube stays valid as a visible prop leaves the camera; settings restore in base-scene Chrome test | Check neutral, glossy and rough materials, HDRI priority, re-bake and file persistence. |
+| L10 | P0 | Partial | Live screen-space detail | Opt-in prototype traces one opaque PBR receiver in perspective mode | R3F Chrome check: reflection followed the moving red target, but the color was weak and edging visible; the no-hit frame matched baked-only. Grade/AA and export comparisons remain open. |
+| L11 | P1 | Gap | Reflection volumes and parallax | One shared origin plus manual hero-object override | Two adjacent rooms; test nearest volume, blending, planar surfaces and off-camera fallback. |
+| L12 | P1 | Gap | SSR temporal stability and roughness | Prototype is bounded screen-space only | Camera pans and occlusions; check popping, edge holes, alpha, roughness levels, no ghosts. |
+| L13 | P1 | Partial | Ambient occlusion | SSAO / N8AO controls; this is not bounce light | Compare small creases, contact shadows through motion and the absence of broad geometry halos. |
+| L14 | P2 | Gap | Static diffuse bounce / lightmaps | World probe is not spatial diffuse GI | Match colored bounce and shadowed corner in room; evaluate a baked lightmap first. |
+| L15 | P3 | Gap | Dynamic diffuse GI | No Flax-like DDGI or SDF system in web editor | Defer until measurements justify it; no RTX requirement. |
+
+## Materials, geometry and environment
+
+| ID | Rank | State | Area | R3F today vs reference | Acceptance check |
+|---|---|---|---|---|---|
+| M01 | P0 | Partial | PBR benchmark | Glossy and matte sample meshes compared; inputs and tone need fuller isolation | Use same albedo/metal/roughness/normal/AO maps and compare roughness steps. |
+| M02 | P1 | Partial | glTF/GLB texture fidelity | Import available | Check sRGB base color/emission, linear roughness/metal/normal, UV transforms, double-sided settings. |
+| M03 | P1 | Partial | Alpha cutout, transparency and glass | Three materials and media paths exist; no wet-scene comparison | Test rails through glass, alpha foliage, overlapping panes and correct render order. |
+| M04 | P1 | Partial | Wet materials / clearcoat / transmission | Drei materials exist, not equivalent to unified editor workflow | Author rough puddle, clearcoat and glass; compare reflections and controls on real assets. |
+| M05 | P2 | Partial | Textured materials and instances | Base scene graph limited; not Flax node/instance workflow | One reusable parent material and variants; compare clone/relink/serialization. |
+| M06 | P2 | Partial | Projection decals | Add menu places decals | Test align, depth bias, moving receiver, material channels and reopen. |
+| M07 | P1 | Partial | Sky, clouds and fog | Outdoor preview paths exist; not a full Flax atmosphere | Match horizon, wind, clouds and exposure; track no clipping planes or horizon seams. |
+| M08 | P2 | Gap | True volumetric lighting | God rays are screen-space; no matched lit 3D fog | Use moving shaft behind occluder, density layering and bounded fallbacks; no fake parity. |
+| M09 | P2 | Partial | Terrain tools and heightmaps | Native features do not establish web editor parity | Verify web terrain import, editable scale, seams, height/material layers and persistence. |
+| M10 | P2 | Partial | Foliage and repeated set dressing | Drei/Three instancing available; no stress proof | Brush placement, LOD, wind and 10k instances with frametimes. |
+| M11 | P2 | Partial | Particles and atmospheric effects | Emitter editor exists; full asset workflow incomplete | Deterministic seed, spawn/update, sprite blending, motion and export. |
+
+## Postprocessing and camera
+
+| ID | Rank | State | Area | R3F today vs reference | Acceptance check |
+|---|---|---|---|---|---|
+| P01 | P0 | Partial | AA edge quality | FXAA and SMAA controls; no matched motion results yet | Use narrow rail and alpha cutout; compare aliasing at 100% crop. |
+| P02 | P0 | Gap | Temporal AA | No matched TAA history/reprojection in R3F web | Test static settle, moving masks, artifacts, camera-cut reset; do not equate MSAA with TAA. |
+| P03 | P0 | Partial | Post stack and output gamma | Composer paths work; direct and capture equivalence not proven for whole stack | Run toggle matrix and compare in linear/HDR and final sRGB. |
+| P04 | P1 | Partial | DOF and focus | Bokeh options and depth tools present | Rack focus between two near faces; no halos at silhouette or focus breathing unless authored. |
+| P05 | P1 | Partial | Motion blur | Camera shutter reprojects depth; not skinned/model motion vectors | Test static cam + moving actor, moving cam, cuts and paused start; object blur separate. |
+| P06 | P1 | Partial | Bloom and emissive | Bloom controls present | Isolate glow from lost contrast; match threshold with locked exposure. |
+| P07 | P2 | Partial | Color grading and LUTs | LUT and saturation/contrast controls present | Reopen project, reference chart and export; ensure no double transforms. |
+| P08 | P2 | Partial | Lens effects | Vignette, lens flare, distortion, grain etc. available | Match subtle cinema preset; check safe frame, alpha and blend options. |
+| P09 | P2 | Gap | Per-shot/volume effects | Native schema and web global overrides are not proof of blended authored volumes | Blend exposure and DOF through room volumes, priority and camera override. |
+| P10 | P0 | Partial | Shot cameras and framing | Perspective/ortho objects, camera switch and controls exist | Check animated moving camera, exact aspect/overscan, safe frame and orthographic fallback. |
+| P11 | P1 | Gap | Filmback and focal length matching | Current baseline is FOV matched, not physical lens parity | Document vertical/horizontal FOV, filmback and focal-length equivalence. |
+
+## Editor, assets and animation
+
+| ID | Rank | State | Area | R3F today vs reference | Acceptance check |
+|---|---|---|---|---|---|
+| E01 | P0 | Partial | Project open and save | Base scene + probe file workflow verified via browser test picker; asset API is not a complete UI | Round-trip a real project with imported GLB, VRM, HDRI, media and post settings; test native picker. |
+| E02 | P0 | Partial | Viewport tools and properties | Selection, Move/Scale, Blender-style menus, Object vs World exist | Verify rotate, multiselect, gizmo orientation, snap, keyboard and Undo across common tools. |
+| E03 | P0 | Partial | Drei tools in real scene | Add catalog and Properties integrate many; docs/drei-editor-coverage.md lists gaps | Test actual editing, discoverability, copy/delete/undo and project reload, not demo count. |
+| E04 | P1 | Partial | Outliner hierarchy | Scene items, selection and object properties; no Flax-like hierarchy comparison | Group, search, reparent preserving world transform, hide and restore. |
+| E05 | P1 | Partial | Content browser and references | Local imports available; full folder-managed asset catalog not verified | Reuse models and materials, thumbnails, relink a moved file and report missing sources. |
+| E06 | P1 | Partial | Workspace modes and docking | Viewport shading modes and fixed layout available | Restore layout and retain camera/editor state across workspaces; parity not assumed. |
+| E07 | P0 | Partial | Rig import and compatibility | GLB/FBX/VRM loaders and VRMA motion path exist | Test actual project files, textures, retarget scale/axes/pose, animation playback and reopen. |
+| E08 | P0 | Partial | Body animation, IK and face | Targeted IK and facial tests exist; editable film-level retargeting still needs proof | Foot glide, planted feet, arcs, asymmetrical breathing, blink and expression edits on both rigs. |
+| E09 | P1 | Partial | Retargeting and action reuse | VRMA preview plus imported clips; not full FBX retarget workflow | Retarget walk/idle on two skeletons; preserve scale, timing, contact and root motion. |
+| E10 | P1 | Gap | Curve editor and action layering | Timeline UI not equivalent to full multi-character action authoring | Edit tangent, retime, blend, layer face/body separately and undo. |
+| E11 | P0 | Partial | Shot timeline and cuts | Viewport transport exists; no timecode-accurate multi-shot parity proof | Assemble 5 shots, cut on exact frames, follow screen direction and avoid blocked action. |
+| E12 | P1 | Partial | Dialogue, audio, subtitles | Video audio capture and production workflow available; exact sync not proven | Match spoken syllables to visemes and closed caption frames; test seek and audible export. |
+| E13 | P2 | Partial | Physics, collisions and fracture | Rapier and web/native scene preview support; not a game simulation parity goal | Verification for cinematics: prop drop, collision, repeatable reset and baked output. |
+
+## Delivery, performance and stability
+
+| ID | Rank | State | Area | R3F today vs reference | Acceptance check |
+|---|---|---|---|---|---|
+| D01 | P0 | Partial | Same viewport/export effects | WebM captures rendered canvas; new SSR and probes need export-specific proof | Compare decoded before/after frames, same grade/AA/DOF/reflections; allow codec loss. |
+| D02 | P0 | Partial | Video formats and duration | Browser WebM + portrait/audio verified previously; not unbounded | Exercise 15s, 60s and multi-minute streaming at 24/30 fps in landscape and 9:16; report drops. |
+| D03 | P1 | Gap | Deterministic frame stepping and image sequence | Current browser capture is not a deterministic offline render queue | Frame-numbered PNG, exact camera/animation time and audio alignment. |
+| D04 | P1 | Gap | GPU encoder availability | Browser capture may use software encoding; GPU render is separate | Expose chosen encoder where detectable and measure render vs encode; no FFmpeg required. |
+| D05 | P0 | Gap | Frame budget on Quadro P1000 4GB | No matched hardware performance numbers | Record median/p95 GPU/CPU frame time at 720p and 1080p; target ≤41.7 ms sustained at 24 fps. |
+| D06 | P1 | Gap | Pass-level GPU timing | Statistics exist; no verified per-pass timing regression report | Timer queries where available, budget snapshots, disjoint handling and warm-up runs. |
+| D07 | P1 | Partial | Quality scaling and GPU limits | DPR, render scale and GPU-gated passes available | Low/mid/high quality, context loss, invalid assets and shader error fallback. |
+| D08 | P2 | Gap | LOD/culling and texture budget | No matched heavy scene or VRAM claim | Measure draw calls, geometry and texture residency under long outdoor shot. |
+| D09 | P0 | Partial | Regression checks | Unit tests and Chrome smoke paths exist | CI repeatable fixtures for post, motion, project round-trip, fullscreen resize and export. |
+| D10 | P2 | Out of scope | Flax engine-level parity | R3F is an animation editor on a browser renderer | Do not clone Flax’s scripting/runtime, gameplay/networking stack, console targets or render backend. |
+
+## Next passes, in order
+
+1. **Reflection smoke and export (L08–L12, D01).** Verify an on-screen moving prop, then move it off-camera and compare against the baked-only frame. Test floor, glossy ball, and a rough receiver. Profile cost and keep SSR opt-in until performance and artifacts are known.
+2. **AA in motion (P01–P02).** Matched track slide and foliage pan at 720p and 1080p. First choose usable no-history AA settings, then evaluate temporal options with cut/history tests.
+3. **Cinematic look (L13–L15, M03, P03–P09).** Lock exposure, add plausible interior bounce and selective bloom/DOF, then test transparency, foliage and volume fallbacks.
+4. **15-second actual production fixture (E01, E07–E11, D01–D04).** Two VRM characters, five editable camera cuts, staged lighting, rig-driven expressions, project round-trip, portrait and landscape exports. Keep setting parity during recording.
+5. **Budget and polish (D05–D09).** Pin GPU adapter, time effects separately, lock quality tiers and rerun stress scenes before enabling expensive things by default.
+
+## Evidence log
+
+- R3F SSR smoke: 768×432 Chrome, 50% trace size, perspective camera, ACES and FXAA; no statement about GPU speed. Red-color floor pixels moved from the left test region to the right as the target moved. The no-hit floor crop had zero mean channel difference to baked-only. Visible color is weak and the silhouette can outline; do not enable by default or call it production-ready.
+- SSR is one opaque PBR receiver, full-scene prepasses at a reduced size, no ray tracing, no stereo, no multi-bounce, no material roughness-aware/historical resolve. Probe or material reflection remains on pixels with no valid SSR hit. Verify transparency, roughness and export before promoting the option.
+
+## Official Flax references
+
+- [Rendering overview](https://docs.flaxengine.com/manual/graphics/overview/index.html), [quality settings](https://docs.flaxengine.com/manual/editor/game-settings/graphics-settings.html), [profiler](https://docs.flaxengine.com/manual/editor/profiling/profiler.html)
+- [Shadows](https://docs.flaxengine.com/manual/graphics/lighting/shadows.html), [reflections](https://docs.flaxengine.com/manual/graphics/lighting/reflections/index.html), [SSR](https://docs.flaxengine.com/manual/graphics/post-effects/screen-space-reflections.html), [GI](https://docs.flaxengine.com/manual/graphics/lighting/gi/index.html)
+- [Materials](https://docs.flaxengine.com/manual/graphics/materials/basics/index.html), [decals](https://docs.flaxengine.com/manual/graphics/decals/index.html), [terrain](https://docs.flaxengine.com/manual/terrain/editing.html), [volumetric fog](https://docs.flaxengine.com/manual/graphics/fog-effects/volumetric-fog.html)
+- [Anti-aliasing](https://docs.flaxengine.com/manual/graphics/post-effects/anti-aliasing.html), [post effects](https://docs.flaxengine.com/manual/graphics/post-effects/index.html)
+- [Editor interface](https://docs.flaxengine.com/manual/editor/interface.html), [Content Window](https://docs.flaxengine.com/manual/editor/windows/content-window.html), [retargeting](https://docs.flaxengine.com/manual/animation/animation/retargeting.html), [scene animation and cut-scene rendering](https://docs.flaxengine.com/manual/animation/scene-animations/scene-animation.html)
