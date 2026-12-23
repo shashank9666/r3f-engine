@@ -4,7 +4,7 @@ This compares the **R3F web editor** with Flax as a visual and workflow referenc
 
 **Verified** = passed the specific proof listed, not full parity. **Partial** = implemented or prototyped, narrower than the goal or awaiting a comparison. **Gap** = unproven in this workflow or not wired. **Out of scope** = not needed for the short-film goal. P0 is current critical path; P3 is deferred research.
 
-5 verified · 47 partial · 13 gaps · 1 out of scope. These are coverage counts, not a percentage of engine parity.
+5 verified · 48 partial · 12 gaps · 1 out of scope. These are coverage counts, not a percentage of engine parity.
 
 ## Comparison procedure
 
@@ -73,7 +73,7 @@ This compares the **R3F web editor** with Flax as a visual and workflow referenc
 | P07 | P2 | Partial | Color grading and LUTs | LUT and saturation/contrast controls present | Reopen project, reference chart and export; ensure no double transforms. |
 | P08 | P2 | Partial | Lens effects | Vignette, lens flare, distortion, grain etc. available | Match subtle cinema preset; check safe frame, alpha and blend options. |
 | P09 | P2 | Gap | Per-shot/volume effects | Native schema and web global overrides are not proof of blended authored volumes | Blend exposure and DOF through room volumes, priority and camera override. |
-| P10 | P0 | Partial | Shot cameras and framing | Perspective/ortho objects, camera switch and controls exist | Check animated moving camera, exact aspect/overscan, safe frame and orthographic fallback. |
+| P10 | P0 | Partial | Shot cameras and framing | Perspective and orthographic cuts are editable and sample the right camera in PNG export. | Check animated camera channels, safe frame and exact aspect/overscan. |
 | P11 | P1 | Gap | Filmback and focal length matching | Current baseline is FOV matched, not physical lens parity | Document vertical/horizontal FOV, filmback and focal-length equivalence. |
 
 ## Editor, assets and animation
@@ -90,7 +90,7 @@ This compares the **R3F web editor** with Flax as a visual and workflow referenc
 | E08 | P0 | Partial | Body animation, IK and face | Targeted IK and facial tests exist; editable film-level retargeting still needs proof | Foot glide, planted feet, arcs, asymmetrical breathing, blink and expression edits on both rigs. |
 | E09 | P1 | Partial | Retargeting and action reuse | VRMA preview plus imported clips; not full FBX retarget workflow | Retarget walk/idle on two skeletons; preserve scale, timing, contact and root motion. |
 | E10 | P1 | Gap | Curve editor and action layering | Timeline UI not equivalent to full multi-character action authoring | Edit tangent, retime, blend, layer face/body separately and undo. |
-| E11 | P0 | Partial | Shot timeline and cuts | Viewport transport exists; no timecode-accurate multi-shot parity proof | Assemble 5 shots, cut on exact frames, follow screen direction and avoid blocked action. |
+| E11 | P0 | Partial | Shot timeline and cuts | Per-clip cut tracks and scene cameras can be saved in a one-model shot project. | Verify a real multi-actor five-shot dialogue sequence, clip layering and screen direction. |
 | E12 | P1 | Partial | Dialogue, audio, subtitles | Video audio capture and production workflow available; exact sync not proven | Match spoken syllables to visemes and closed caption frames; test seek and audible export. |
 | E13 | P2 | Partial | Physics, collisions and fracture | Rapier and web/native scene preview support; not a game simulation parity goal | Verification for cinematics: prop drop, collision, repeatable reset and baked output. |
 
@@ -100,7 +100,7 @@ This compares the **R3F web editor** with Flax as a visual and workflow referenc
 |---|---|---|---|---|---|
 | D01 | P0 | Partial | Same viewport/export effects | Decoded full-viewport and 9:16 WebM verified for ACES/EV, SMAA and static Bloom. DOF/SSR/probes keep this partial. | Compare decoded before/after frames, same grade/AA/DOF/reflections; allow codec loss. |
 | D02 | P0 | Partial | Video formats and duration | Short browser WebM + portrait/audio verified. Cold 1.25 s and long recordings are not verified. | Exercise 15s, 60s and multi-minute streaming at 24/30 fps in landscape and 9:16; report drops. |
-| D03 | P1 | Gap | Deterministic frame stepping and image sequence | Current browser capture is not a deterministic offline render queue | Frame-numbered PNG, exact camera/animation time and audio alignment. |
+| D03 | P1 | Partial | Deterministic frame stepping and image sequence | Render → Export PNG Sequence samples the selected clip at frame / fps. An animated GLB produced 13 byte-identical frames across two repeated exports. | Verify VRMA and face keys, animated cameras between cuts, physics, time-dependent post effects, and audio alignment. |
 | D04 | P1 | Gap | GPU encoder availability | Browser capture may use software encoding; GPU render is separate | Expose chosen encoder where detectable and measure render vs encode; no FFmpeg required. |
 | D05 | P0 | Partial | Frame budget on Quadro P1000 4GB | First timed R3F microbenchmark verified on P1000; no matched Flax or production-scene budget claim. | Record median/p95 GPU/CPU frame time at 720p and 1080p; target ≤41.7 ms sustained at 24 fps. |
 | D06 | P1 | Partial | Pass-level GPU timing | Disjoint-aware GPU frame timers in AA fixture; true pass-level timings still open. | Timer queries where available, budget snapshots, disjoint handling and warm-up runs. |
@@ -175,6 +175,19 @@ The Chrome MediaRecorder path previously returned zero bytes for the editor's ca
 - Add `--bloom` or `--bloom-normal` to `python web/tools/webm-parity.py OUTPUT_DIR` to reproduce. DOF, reflection probes, SSR, the native picker, and long recordings remain open. A 1.25-second cold recording truncated during debugging and is not signed off; 2.5 seconds is the verified fixture, not an app-imposed minimum.
 - Reproduce: `python web/tools/webm-parity.py OUTPUT_DIR` with desktop Chrome, Playwright and Pillow. Optional `--adapter-luid=HIGH,LOW` and `--expect-gpu=NAME` match the AA benchmark.
 
+## Frame-exact PNG sequence (R3F)
+
+- Open an animated model and select its clip, then use **Render → Export PNG Sequence**. Enter an inclusive frame range and 24/25/30/60 fps. Choose a parent folder in desktop Chrome or Edge. The editor writes a fresh subfolder with numbered PNGs and a completed `sequence.json`; no FFmpeg. A cancelled or failed job can leave PNGs but no completed manifest.
+- The renderer samples each clip time independently of playback speed or screen refresh. It captures the Rendered view at the current viewport resolution, without editor grid or orientation guides. This is a one-clip export, not an offline timeline render queue. Audio, procedural animation, simulation, full VRM spring-bone determinism and time-dependent effects are not verified.
+- P1000 / ANGLE D3D11: exported frames 6–18 at 24 fps (13 PNGs, 860×631) from an animated GLB. The marker moved in every frame. The complete PNG set matched byte for byte across two runs. The test uses the real editor, with a mock writable directory instead of the native folder UI.
+- Reproduce with `python web/tools/png-sequence-smoke.py OUTPUT_DIR`; the same optional `--adapter-luid=HIGH,LOW` is supported.
+
+## Clip camera cuts (R3F)
+
+- After importing an animated clip, add scene cameras from **Add**, then set a cut in the **Camera cuts** row. The row uses the timeline’s one-based 24 fps frame labels. A new cut on an existing frame replaces it; the first camera also covers time before the first mark. **Preview cuts** follows the clip playhead. Select **Use timeline camera cuts** for frame-exact PNG output.
+- The cut track is per clip. Preview and realtime playback are not the exact export clock. The export manifest records the 24 fps cut indices (zero-based), camera IDs, and names. File > Save Project Folder bundles the source model, cameras and cuts; see [shot project scope](shot-project-folders.md). Authored camera motion between shots is separate.
+- P1000 / ANGLE D3D11: five shots with four switches between perspective and orthographic cameras. All 13 exported frames matched their corresponding fixed-camera reference pixel for pixel, including the cut boundaries. A repeated export also matched. Reproduce with `python web/tools/png-sequence-smoke.py OUTPUT_DIR --cuts`.
+
 ## Official Flax references
 
 - [Rendering overview](https://docs.flaxengine.com/manual/graphics/overview/index.html), [quality settings](https://docs.flaxengine.com/manual/editor/game-settings/graphics-settings.html), [profiler](https://docs.flaxengine.com/manual/editor/profiling/profiler.html)
@@ -182,3 +195,7 @@ The Chrome MediaRecorder path previously returned zero bytes for the editor's ca
 - [Materials](https://docs.flaxengine.com/manual/graphics/materials/basics/index.html), [decals](https://docs.flaxengine.com/manual/graphics/decals/index.html), [terrain](https://docs.flaxengine.com/manual/terrain/editing.html), [volumetric fog](https://docs.flaxengine.com/manual/graphics/fog-effects/volumetric-fog.html)
 - [Anti-aliasing](https://docs.flaxengine.com/manual/graphics/post-effects/anti-aliasing.html), [post effects](https://docs.flaxengine.com/manual/graphics/post-effects/index.html)
 - [Editor interface](https://docs.flaxengine.com/manual/editor/interface.html), [Content Window](https://docs.flaxengine.com/manual/editor/windows/content-window.html), [retargeting](https://docs.flaxengine.com/manual/animation/animation/retargeting.html), [scene animation and cut-scene rendering](https://docs.flaxengine.com/manual/animation/scene-animations/scene-animation.html)
+## Shot project round-trip on Quadro P1000
+
+- Chrome/ANGLE D3D11: saved and reopened an animated GLB, two scene cameras and five cuts through the editor. The bundled source GLB matched byte for byte; all 13 decoded PNG frames matched the pre-save export pixel for pixel. The test uses a mock directory picker, not the Windows dialog. Reproduce with `python web/tools/png-sequence-smoke.py OUTPUT_DIR --project`.
+- Next production blocker: saving additional actors and their independent action tracks in the same project. This fixture does not establish multi-actor editing, VRMA round-trip or dialogue sync.

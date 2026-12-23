@@ -25,11 +25,15 @@ import { ProductionStudio } from "./ProductionStudio";
 import { LocalReflection, type ReflectionRequest, type ReflectionTarget } from "./LocalReflection";
 import { WorldReflectionProbe } from "./WorldReflectionProbe";
 import { defaultReflectionProbe, reflectionSceneState, type ReflectionProbeSettings } from "./ReflectionProbeSettings";
-import { openStudioProjectFolder, saveStudioProjectFolder, supportsStudioProjectFolders } from "./StudioProject";
+import { openStudioProjectFolder, saveStudioProjectFolder, supportsStudioProjectFolders, type StudioProjectAsset } from "./StudioProject";
+import { shotProjectSchema, validateShotClips } from "./ShotProject";
 import { profiles } from "./ProductionPlan";
 import { RenderedFrameObserver, VideoExportDialog, useVideoCapture, type VideoOptions } from "./VideoCapture";
+import { canExportFrameSequence, FrameSequenceDialog, SequenceFramePass, useFrameSequenceExport } from "./FrameSequenceExport";
 import { shadingLabel, shadingModes, WorkbenchRender, type ShadingMode } from "./WorkbenchRender";
 import { EditorTimeline } from "./ui/EditorTimeline";
+import { ShotCutEditor } from "./ui/ShotCutEditor";
+import { putShotCut, shotCameraAt, shotFramesPerSecond, type ShotCut } from "./ShotCuts";
 import { Icon } from "./ui/Icons";
 import { MenuBar, type MenuItem } from "./ui/Modal";
 import { OpenFileModal, SettingsModal, ShortcutsModal } from "./ui/Dialogs";
@@ -215,7 +219,7 @@ function Preview() {
   const showError = (text: string) => { if (text) push("error", text); };
   const [theme, setTheme] = useState<"blender" | "light">(() =>
     localStorage.getItem("r3f-studio-theme") === "light" ? "light" : "blender");
-  const [dialog, setDialog] = useState<"open" | "shortcuts" | "settings" | "commands" | "video" | "production" | null>(null);
+  const [dialog, setDialog] = useState<"open" | "shortcuts" | "settings" | "commands" | "video" | "frames" | "production" | null>(null);
   const [productionPreset,setProductionPreset] = useState<Partial<VideoOptions>>();
   const [workspace,setWorkspace] = useState<"Layout"|"Modeling"|"Animation"|"Rendering">("Layout");
   const [dragActive, setDragActive] = useState(false);
@@ -251,9 +255,30 @@ function Preview() {
       }
     },
   });
-  const recording=video.recording;
+  const previousSequence=useRef<{mode:ShadingMode;ascii:boolean;playing:boolean;time:number}|null>(null);
+  const pngSequence=useFrameSequenceExport({
+    notify:(kind,message)=>push(kind,message),
+    prepare:()=>{
+      previousSequence.current={mode:shading,ascii:asciiView,playing,time:controlsRef.current?.time()??0};
+      play(false);setShading("rendered");setAsciiView(false);setExportGuides(true);setDialog(null);
+    },
+    restore:()=>{
+      const old=previousSequence.current;previousSequence.current=null;
+      if(old){
+        // Restore the original transport position and viewport mode.
+        controlsRef.current?.seek(old.time);
+        setShading(old.mode);setAsciiView(old.ascii);play(old.playing);
+      }
+      setExportGuides(false);setExportShotCamera(null);
+    },
+  });
+  const exportingFrames=!!pngSequence.progress;
+  const recording=video.recording || exportingFrames;
   const renderedViewport=shading==="rendered"&&!asciiView;
   const [dreiCamera, setDreiCamera] = useState<number | null>(null);
+  const [exportShotCamera,setExportShotCamera]=useState<number|null>(null);
+  const [previewShotCuts,setPreviewShotCuts]=useState(false);
+  const [allShotCuts,setAllShotCuts]=useState<Record<string,ShotCut[]>>({});
   const [dreiItems, setDreiItems] = useState<SceneImport[]>([]);
   const [dreiSelected, setDreiSelected] = useState<number | null>(null);
   const [actorSelected, setActorSelected] = useState<number | null>(null);
@@ -293,6 +318,8 @@ function Preview() {
     localStorage.setItem("r3f-studio-theme", theme);
   }, [theme]);
   const [model, setModel] = useState<PreviewAsset | null>(null);
+  const modelFiles = useRef<File[]>([]);
+  const motionFile = useRef<File|null>(null);
   const [shadowMode, setShadowMode] = useState<"live" | "cached" | "off">("cached");
   const [snapshot, setSnapshot] = useState<AnimationSnapshot>({clips:[],bones:[],ik:[],face:[],time:0});
   const [extraClips, setExtraClips] = useState<AnimationClip[]>([]);
@@ -302,6 +329,13 @@ function Preview() {
   const [showRig, setShowRig] = useState(false);
   const [animationOpen, setAnimationOpen] = useState(false);
   const controlsRef = useRef<PreviewRigActions>(null);
+  const frameSource=useRef<{asset:PreviewAsset|null;clip:number}>({asset:null,clip:0});
+  frameSource.current={asset:model,clip};
+  const cutKey=model?model.id+":"+clip:"";
+  const availableShotCameras=dreiItems.filter(item=>item.visible&&(item.kind==="perspective"||item.kind==="orthographic"));
+  const shotCuts=(allShotCuts[cutKey]??[]).filter(cut=>availableShotCameras.some(camera=>camera.id===cut.cameraId));
+  const activeViewCamera=exportingFrames ? (exportShotCamera??dreiCamera) :
+    ((previewShotCuts&&model?shotCameraAt(shotCuts,snapshot.time):null)??dreiCamera);
   const modelGeneration = useRef(0);
   const motionGeneration = useRef(0);
   useEffect(() => () => {
@@ -496,6 +530,10 @@ function Preview() {
   function closeModel() {
     modelGeneration.current++;
     motionGeneration.current++;
+    modelFiles.current=[];
+    motionFile.current=null;
+    setAllShotCuts({});
+    setPreviewShotCuts(false);
     setModel(null);
     setSnapshot({clips:[],bones:[],ik:[],face:[],time:0});
     setExtraClips([]);
@@ -514,6 +552,9 @@ function Preview() {
       const {loadVrmMotion} = await import("./AnimationAsset");
       const clips = await loadVrmMotion(file,model.vrm);
       if (current !== modelGeneration.current || request !== motionGeneration.current) return;
+      motionFile.current=file;
+      setAllShotCuts(all=>Object.fromEntries(Object.entries(all).filter(([key])=>
+        !key.startsWith(model.id+":")||Number(key.split(":")[1])<model.clips.length)));
       setExtraClips(clips);
       setClip(model.clips.length);
       setAnimationOpen(true);
@@ -643,6 +684,8 @@ function Preview() {
   }
 
   function removeDreiItem(id: number) {
+    setAllShotCuts(all=>Object.fromEntries(Object.entries(all).map(([key,cuts])=>
+      [key,cuts.filter(cut=>cut.cameraId!==id)])));
     setScreenReflection(target => target?.kind === "item" && target.id === id ? null : target);
     undoTransforms.current=undoTransforms.current.filter(change=>change.type!=="added" || change.id!==id);
     redoTransforms.current=redoTransforms.current.filter(change=>change.type!=="added" || change.id!==id);
@@ -708,6 +751,10 @@ function Preview() {
         const asset = await loadPreviewAsset(file,files.filter(f=>f!==file),request);
         if (modelGeneration.current !== request) {releaseAsset(asset.scene);return;}
         motionGeneration.current++;
+        modelFiles.current=files;
+        motionFile.current=null;
+        setAllShotCuts({});
+        setPreviewShotCuts(false);
         setSnapshot({clips:[],bones:[],ik:[],face:[],time:0});setExtraClips([]);setClip(0);
         setModel(asset);setAnimationOpen(!!asset.clips.length||!!asset.vrm);setShowRig(false);setSpeed(1);
         stop();home(n=>n+1);showError("");
@@ -741,28 +788,94 @@ function Preview() {
     showError("");
   }
 
-  async function saveReflectionScene() {
+  async function saveProject() {
     try {
-      await saveStudioProjectFolder({ name: scene.name, scene, state: { reflectionProbe: worldProbe }, assets: [] });
-      push("success", "Saved the base scene and world probe settings.");
+      if (dreiItems.some(item=>item.kind!=="perspective"&&item.kind!=="orthographic"))
+        throw Error("Shot projects currently support scene cameras and one preview model. Other added objects cannot be saved yet.");
+      if (lut||overlay||reflection||screenReflection)
+        throw Error("Shot projects do not currently save custom LUTs, overlays or local surface reflections.");
+      const cameras=dreiItems.map(({id,name,kind,position,rotation,scale,visible,strength,cameraData})=>
+        ({id,name,kind,position,rotation,scale,visible,strength,cameraData}));
+      const tracks=model?[...model.clips,...extraClips].flatMap((_,index)=>{
+        const cuts=allShotCuts[model.id+":"+index]??[];
+        return cuts.length?[{clip:index,cuts}]:[];
+      }):[];
+      const assets:StudioProjectAsset[]=[];
+      if(model) assets.push({id:"preview-model",kind:"model",files:modelFiles.current});
+      if(motionFile.current) assets.push({id:"preview-motion",kind:"motion",files:[motionFile.current]});
+      const state=shotProjectSchema.parse({
+        kind:"shot-project",version:1,reflectionProbe:worldProbe,cameras,tracks,
+        clip,activeCamera:dreiCamera,previewCuts:previewShotCuts,environment,
+        model:!!model,motion:!!motionFile.current,
+      });
+      validateShotClips(state,[...(model?.clips??[]),...extraClips]);
+      await saveStudioProjectFolder({name:scene.name,scene:{...scene,lighting:previewLighting},state,assets});
+      push("success","Saved project folder with cameras and cuts.");
     } catch (e) {
       if (!(e instanceof DOMException && e.name === "AbortError"))
-        showError(e instanceof Error ? e.message : "Could not save the scene folder.");
+        showError(e instanceof Error ? e.message : "Could not save the project folder.");
     }
   }
 
-  async function openReflectionScene() {
-    const request = ++modelGeneration.current;
+  async function openProject() {
+    const request=++modelGeneration.current;
+    let loaded:PreviewAsset|null=null;
+    let dispose:((scene:PreviewAsset["scene"])=>void)|undefined;
     try {
-      const project = await openStudioProjectFolder();
-      if (modelGeneration.current !== request) return;
-      const state = reflectionSceneState.safeParse(project.state);
-      if (!state.success || project.assets.length)
-        throw Error("Choose a folder created with Save Scene + Probe Folder.");
-      loadBaseScene(project.scene, state.data.reflectionProbe);
+      const project=await openStudioProjectFolder();
+      if(request!==modelGeneration.current) return;
+      const legacy=reflectionSceneState.safeParse(project.state);
+      if(legacy.success&&!project.assets.length){
+        loadBaseScene(project.scene,legacy.data.reflectionProbe);
+        return;
+      }
+      const parsed=shotProjectSchema.safeParse(project.state);
+      if(!parsed.success) throw Error("Invalid shot project: "+parsed.error.issues[0]?.message);
+      const state=parsed.data;
+      const files=project.assets.find(a=>a.id==="preview-model"&&a.kind==="model")?.files;
+      const motion=project.assets.find(a=>a.id==="preview-motion"&&a.kind==="motion")?.files;
+      if(state.model!==!!files||state.motion!==!!motion||project.assets.length!==Number(state.model)+Number(state.motion)||
+          (motion&&(motion.length!==1||!/\.vrma$/i.test(motion[0].name))))
+        throw Error("The project is missing the expected model or motion bundle.");
+      let motions:AnimationClip[]=[];
+      if(files){
+        const {loadPreviewAsset,loadVrmMotion,previewModelFile,releaseAsset}=await import("./AnimationAsset");
+        dispose=releaseAsset;
+        const models=files.filter(f=>previewModelFile.test(f.name));
+        if(models.length!==1) throw Error("A shot project needs exactly one preview model.");
+        loaded=await loadPreviewAsset(models[0],files.filter(f=>f!==models[0]),request);
+        if(request!==modelGeneration.current) return;
+        if(motion){
+          if(!loaded.vrm) throw Error("A project with VRMA motion needs a VRM model.");
+          motions=await loadVrmMotion(motion[0],loaded.vrm);
+        }
+      }
+      if(request!==modelGeneration.current) return;
+      validateShotClips(state,[...(loaded?.clips??[]),...motions]);
+      loadBaseScene(project.scene,state.reflectionProbe);
+      setEnvironment(state.environment);
+      setDreiItems(state.cameras);
+      nextSceneItem.current=Math.max(nextSceneItem.current,...state.cameras.map(c=>c.id));
+      setDreiCamera(state.activeCamera);
+      setPreviewShotCuts(state.previewCuts);
+      if(loaded){
+        const asset=loaded;
+        setAllShotCuts(Object.fromEntries(state.tracks.map(t=>[asset.id+":"+t.clip,t.cuts])));
+        modelFiles.current=files??[];
+        motionFile.current=motion?.[0]??null;
+        setExtraClips(motions);
+        setClip(state.clip);
+        setModel(asset);
+        loaded=null; // The mounted preview now owns the asset.
+        setAnimationOpen(!!(asset.clips.length||motions.length||asset.vrm));
+        setSpeed(1);
+      }
+      push("success","Opened project folder.");
     } catch (e) {
-      if (request === modelGeneration.current && !(e instanceof DOMException && e.name === "AbortError"))
-        showError(e instanceof Error ? e.message : "Could not open the scene folder.");
+      if (request===modelGeneration.current&&!(e instanceof DOMException&&e.name==="AbortError"))
+        showError(e instanceof Error ? e.message : "Could not open the project folder.");
+    } finally {
+      if(loaded) dispose?.(loaded.scene);
     }
   }
 
@@ -770,15 +883,15 @@ function Preview() {
     { kind: "item", label: "Open File…", icon: "folder", shortcut: "Ctrl O", onSelect: () => setDialog("open") },
     { kind: "separator" },
     { kind: "item", label: "Open Scene JSON", icon: "layers", onSelect: () => input.current?.click() },
-    { kind: "item", label: "Open Scene + Probe Folder", icon: "folder", disabled: !supportsStudioProjectFolders(), onSelect: () => void openReflectionScene() },
-    { kind: "item", label: "Save Scene + Probe Folder", icon: "folder", disabled: !supportsStudioProjectFolders() || !!model || dreiItems.length > 0, onSelect: () => void saveReflectionScene() },
+    { kind: "item", label: "Open Project Folder", icon: "folder", disabled: recording || !supportsStudioProjectFolders(), onSelect: () => void openProject() },
+    { kind: "item", label: "Save Project Folder", icon: "folder", disabled: recording || !supportsStudioProjectFolders(), onSelect: () => void saveProject() },
     { kind: "item", label: "Open Model…", icon: "cube", onSelect: () => modelInput.current?.click() },
     { kind: "item", label: "Open VRM Avatar…", icon: "user", onSelect: () => vrmInput.current?.click() },
     { kind: "item", label: "Import VRMA Motion…", icon: "film", disabled: !model?.vrm, onSelect: () => motionInput.current?.click() },
     { kind: "separator" },
     { kind: "item", label: "Close Model", icon: "close", disabled: !model, onSelect: closeModel },
     { kind: "separator" },
-    { kind: "item", label: recording ? "Stop Recording" : "Export Video…", icon: "film", onSelect: () => { if (recording) video.stop(); else {setProductionPreset(undefined);setDialog("video");} } },
+    { kind: "item", label: video.recording ? "Stop Recording" : "Export Video…", icon: "film", disabled:exportingFrames, onSelect: () => { if (video.recording) video.stop(); else {setProductionPreset(undefined);setDialog("video");} } },
   ];
   const editMenu: MenuItem[] = [
     {kind:"item",label:"Undo Transform",shortcut:"Ctrl Z",disabled:playing || !undoTransforms.current.length,onSelect:()=>transformHistory(false)},
@@ -786,10 +899,13 @@ function Preview() {
     {kind:"separator"},
     { kind: "item", label: "Preferences", icon: "settings", shortcut: "Ctrl ,", onSelect: () => setDialog("settings") },
   ];
+  const framesClip=snapshot.clips[clip];
+  const canRenderFrames=canExportFrameSequence()&&!!model&&!!framesClip?.duration;
   const renderMenu: MenuItem[] = [
     { kind: "item", label: "Color management and effects", icon: "sparkles", onSelect: () => setOpenPost(v => !v) },
-    { kind: "item", label: recording ? "Stop Recording" : "Render Video…", icon: "film",
-      onSelect: () => { if (recording) video.stop(); else {setProductionPreset(undefined);setDialog("video");} } },
+    { kind: "item", label: video.recording ? "Stop Recording" : "Render Video…", icon: "film",
+      disabled:exportingFrames, onSelect: () => { if (video.recording) video.stop(); else {setProductionPreset(undefined);setDialog("video");} } },
+    { kind:"item",label:"Export PNG Sequence…",icon:"film",disabled:recording||!canRenderFrames,onSelect:()=>setDialog("frames") },
   ];
   const windowMenu: MenuItem[] = [
     { kind: "item", label: "Outliner and Properties", icon: "sliders", onSelect: () => setInspectorOpen(v => !v) },
@@ -1071,15 +1187,15 @@ function Preview() {
           <StageLight settings={previewLighting} shadowRadius={Math.max(1,shadowSoftness)} skyActive={outdoor} hemi={hemi} beam={beam}
             rays={browser.godRays && post?.enabled !== false} setSun={setSun} />
           {outdoor && <OutdoorSky settings={scene.lighting} withClouds={clouds} />}
-          <DreiViewport reset={camera} shot={model ? undefined : scene.shot_camera} model={!!model} options={{...viewportOpts,showGrid:!exportGuides&&viewportOpts.showGrid,showGizmo:!asciiView&&!exportGuides&&viewportOpts.showGizmo}} cameraLocked={dreiCamera !== null} />
+          <DreiViewport reset={camera} shot={model ? undefined : scene.shot_camera} model={!!model} options={{...viewportOpts,showGrid:!exportGuides&&viewportOpts.showGrid,showGizmo:!asciiView&&!exportGuides&&viewportOpts.showGizmo}} cameraLocked={activeViewCamera !== null} />
           {(() => {
             const needsSelection = renderedViewport && !model && (browser.outline || browser.selectiveBloom) && post?.enabled !== false;
             const sceneContent = (
               <>
                 <Suspense fallback={model ? null : <PlainScene scene={scene} outlined={outlined} />}>
                   {model ? <ModelBoundary key={model.id} report={showError}>
-                    <AnimatedModel asset={model} extraClips={extraClips} clip={clip} playing={playing} speed={speed} loop={loop}
-                      showRig={showRig} revision={revision} publish={setSnapshot} setPlaying={play} controlsRef={controlsRef} />
+                    <AnimatedModel asset={model} extraClips={extraClips} clip={clip} playing={playing&&!exportingFrames} speed={speed} loop={loop}
+                      showRig={showRig&&!exportGuides} revision={revision} publish={setSnapshot} setPlaying={play} controlsRef={controlsRef} />
                   </ModelBoundary> : <Physics key={revision} paused={!playing || enginePhysics.paused} debug={enginePhysics.debug} timeStep={1 / 60} gravity={[0, enginePhysics.gravityY, 0]}>
                     <TrackSimulation clock={simulationClock} />
                     {worldProbe && !customEnvironment && <WorldReflectionProbe settings={worldProbe} revision={worldProbeBake}
@@ -1107,12 +1223,13 @@ function Preview() {
           {dreiItems.map(item => <ModelBoundary key={item.id} report={() => {
             setDreiCamera(id => id === item.id ? null : id);
             showError("Could not render " + item.name + ". Other scene objects are unchanged.");
-          }}><SceneImportObject item={item} cameraActive={dreiCamera === item.id} selected={!exportGuides && dreiCamera === null && dreiSelected === item.id} hideGuides={exportGuides}
+          }}><SceneImportObject item={item} cameraActive={activeViewCamera === item.id} selected={!exportGuides && activeViewCamera === null && dreiSelected === item.id} hideGuides={exportGuides}
             mode={dreiMode} showGizmo={showObjectGizmo} select={() => { if (placingDecal || performance.now() - lastDecalPlacement.current < 160) return; selectDreiObject(item.id); }}
             update={patch => patchDreiItem(item.id, patch)} /></ModelBoundary>)}
           {studio && !model && <StudioShadows key={revision} scene={scene} />}
           {!model && reflection && <LocalReflection request={reflection} onStatus={setReflectionStatus} />}
           <RenderedFrameObserver clock={frameClock} />
+          <SequenceFramePass step={pngSequence.step} enabled={exportingFrames&&!playing&&renderedViewport&&exportGuides} />
         </Canvas>
         {dragActive && <div className="ui-drag-overlay" aria-hidden="true">
           <div className="ui-drag-overlay__frame">
@@ -1160,7 +1277,7 @@ function Preview() {
           {propertiesTab === "object" && !pickedActor && dreiSelected === null &&
             <section className="drei-scene-panel"><small>Select an object in the Outliner or viewport.</small></section>}
           {propertiesTab === "object" && dreiSelected !== null && dreiItems.length > 0 && <DreiScenePanel items={dreiItems} selected={dreiSelected}
-            mode={dreiMode} onMode={chooseTransform} onSelect={selectDreiObject} onPatch={patchDreiItem} onRemove={removeDreiItem} activeCamera={dreiCamera} viewCamera={setDreiCamera} capture={item => void captureDreiMedia(item)} />}
+            mode={dreiMode} onMode={chooseTransform} onSelect={selectDreiObject} onPatch={patchDreiItem} onRemove={removeDreiItem} activeCamera={activeViewCamera} viewCamera={id=>{setPreviewShotCuts(false);setDreiCamera(id);}} capture={item => void captureDreiMedia(item)} />}
           {propertiesTab === "object" && !model && (pickedActor || dreiSelected !== null || reflection) && <section className="drei-scene-panel" aria-label="Local surface reflection">
             <b>Local Surface Reflection</b>
             <small>Capture nearby objects and surfaces for the selected material. Preview and video only; not saved with the project.</small>
@@ -1254,6 +1371,11 @@ function Preview() {
       </aside>}
       </div>
 
+        {!!model&&!!framesClip?.duration&&<ShotCutEditor time={snapshot.time} duration={framesClip.duration}
+          cameras={availableShotCameras} cuts={shotCuts} preview={previewShotCuts} setPreview={setPreviewShotCuts} locked={recording}
+          onAdd={cut=>setAllShotCuts(all=>({...all,[cutKey]:putShotCut(all[cutKey]??[],cut)}))}
+          onRemove={frame=>setAllShotCuts(all=>({...all,[cutKey]:(all[cutKey]??[]).filter(c=>c.frame!==frame)}))}
+          seek={t=>controlsRef.current?.seek(t)} />}
       <div className="blender-transport" aria-label="Playback">
         <span>{model ? "Animation" : "Simulation"}</span>
           <div className="ui-tool-group">
@@ -1270,7 +1392,8 @@ function Preview() {
       </div>
 
 <footer className="ui-status">
-        {recording && <button className="recording-indicator" onClick={video.stop}>● Stop recording · {video.elapsed}s</button>}
+        {video.recording && <button className="recording-indicator" onClick={video.stop}>● Stop recording · {video.elapsed}s</button>}
+        {pngSequence.progress && <button className="recording-indicator" onClick={pngSequence.stop}>Stop PNG export · {pngSequence.progress.done}/{pngSequence.progress.total}</button>}
         <span className="ui-status__live"><i className={`ui-status__dot${playing ? " is-playing" : ""}`} />
           {playing ? "Playing" : "Ready"} · {model ? "Imported model" : (scene.objects.length + dreiItems.length) + " objects"}</span>
         <span className="ui-status__hint">Drag to orbit · Right drag to pan · Scroll to zoom</span>
@@ -1303,6 +1426,25 @@ function Preview() {
           setDialog(null);push("success","Added an editable floor, backdrop, key light and camera.");
         }}
         render={(profile,duration,audio)=>{const {aspect,bitrate,fps}=profiles[profile];setProductionPreset({aspect,bitrate,fps,duration,audio});setDialog("video");}}/>
+      <FrameSequenceDialog open={dialog==="frames"} close={()=>setDialog(null)}
+        duration={framesClip?.duration??0} clipName={framesClip?.name??"No clip selected"} hasCuts={!!shotCuts.length}
+        start={(range,useCuts)=>{
+          if(!framesClip||!controlsRef.current||recording)return;
+          const source=frameSource.current;
+          void pngSequence.start(range,framesClip,t=>{
+            if(!controlsRef.current||frameSource.current.asset!==source.asset||frameSource.current.clip!==source.clip)
+              throw Error("The selected clip changed during export.");
+            controlsRef.current.seek(t,false);
+          },useCuts?{
+            fps:shotFramesPerSecond,
+            cuts:shotCuts.map(cut=>({...cut,cameraName:availableShotCameras.find(c=>c.id===cut.cameraId)!.name})),
+            choose:seconds=>{
+              const id=shotCameraAt(shotCuts,seconds);
+              setExportShotCamera(id);
+              return id;
+            },
+          }:undefined);
+        }} />
       <VideoExportDialog open={dialog==="video"} preset={productionPreset} close={()=>setDialog(null)} start={opts=>void video.start(opts)} />
       {dialog==="commands" && <CommandSearch onClose={()=>setDialog(null)} menus={[...appMenus,...viewMenus]} />}
       <ShortcutsModal open={dialog === "shortcuts"} onClose={() => setDialog(null)} />

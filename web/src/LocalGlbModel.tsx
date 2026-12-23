@@ -23,7 +23,8 @@ function overlaps(a:RigChain,b:RigChain) {
 
 
 export interface PreviewRigActions {
-  seek: (seconds:number)=>void;
+  seek: (seconds:number,report?:boolean)=>void;
+  time: ()=>number;
   pose: (name:string, axis:"x"|"y"|"z", degrees:number)=>void;
   resetPose: ()=>void;
   setIK: (name:string, active:boolean)=>void;
@@ -239,7 +240,8 @@ export function AnimatedModel({ asset, extraClips, clip, playing, speed, loop, s
   },[mixer,clips,bones,setPlaying]);
 
   useImperativeHandle(controlsRef,()=>({
-    seek(seconds) {
+    time:faceTime,
+    seek(seconds,report=true) {
       const current=action.current;
       if(!current || !Number.isFinite(seconds))return;
       clearApplied();
@@ -250,7 +252,7 @@ export function AnimatedModel({ asset, extraClips, clip, playing, speed, loop, s
       applyFace(faceTime());
       vrm?.update(0);
       gl.shadowMap.needsUpdate=true;
-      sync();
+      if(report)sync();
     },
     pose(name,axis,degrees) {
       if(!bones.has(name)||!Number.isFinite(degrees))return;

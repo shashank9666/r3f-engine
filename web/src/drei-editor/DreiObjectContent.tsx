@@ -97,7 +97,7 @@ function EditorCamera({ item, active, hideGuides }: { item: SceneImport; active:
   const ref = useRef<Camera>(null!);
   const data=item.cameraData??{};
   D.useHelper(active || hideGuides || data.helper===false ? false : ref, CameraHelper);
-  const clips={near:data.near??.1,far:data.far??250};
+  const clips={near:data.near??.1,far:data.far??250,userData:{r3fShotId:item.id}};
   return item.kind === "orthographic"
     ? <D.OrthographicCamera ref={v => { if (v) ref.current = v; }} makeDefault={active} {...clips} zoom={item.strength ?? 46} />
     : <D.PerspectiveCamera ref={v => { if (v) ref.current = v; }} makeDefault={active} {...clips} fov={item.strength ?? 50} zoom={data.zoom??1} filmGauge={data.filmGauge??35} filmOffset={data.filmOffset??0} {...(data.lockAspect ? {manual:true,aspect:data.aspect??16/9} : {})} />;

@@ -1,0 +1,232 @@
+"""Run from repo: python web/tools/png-sequence-smoke.py OUTPUT_DIR (Chrome, Playwright, Pillow)."""
+import base64
+from io import BytesIO
+import json
+import struct
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+from PIL import Image,ImageChops,ImageStat
+from playwright.sync_api import sync_playwright
+
+web = Path(__file__).resolve().parents[1]
+out = Path(sys.argv[1]).resolve()
+out.mkdir(parents=True, exist_ok=True)
+root = "http://127.0.0.1:5196"
+with_project = "--project" in sys.argv[2:]
+with_cuts = with_project or "--cuts" in sys.argv[2:]
+
+def scene(path):
+    """One camera-facing, unlit quad with a one-second linear translation."""
+    vertices = struct.pack("<12f", -1,0,.4, 1,0,.4, 1,2,.4, -1,2,.4)
+    index = struct.pack("<6H", 0,1,2,0,2,3)
+    times = struct.pack("<2f", 0,1)
+    translation = struct.pack("<6f", -1,0,0, 1,0,0)
+    chunks = [vertices,index,times,translation]
+    binary = b"".join(chunks)
+    data = {
+        "asset":{"version":"2.0"},"extensionsUsed":["KHR_materials_unlit"],
+        "scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0,"name":"Marker"}],
+        "materials":[{"doubleSided":True,"extensions":{"KHR_materials_unlit":{}},
+                      "pbrMetallicRoughness":{"baseColorFactor":[1,.04,.03,1]}}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1,"material":0}]}],
+        "animations":[{"name":"Marker slide","samplers":[{"input":2,"output":3,"interpolation":"LINEAR"}],
+                       "channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]}],
+        "buffers":[{"byteLength":len(binary)}],
+        "bufferViews":[{"buffer":0,"byteOffset":sum(len(x) for x in chunks[:i]),"byteLength":len(chunk)}
+                       for i,chunk in enumerate(chunks)],
+        "accessors":[{"bufferView":0,"componentType":5126,"count":4,"type":"VEC3","min":[-1,0,.4],"max":[1,2,.4]},
+                     {"bufferView":1,"componentType":5123,"count":6,"type":"SCALAR"},
+                     {"bufferView":2,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[1]},
+                     {"bufferView":3,"componentType":5126,"count":2,"type":"VEC3"}]
+    }
+    metadata = json.dumps(data).encode()
+    metadata += b" " * (-len(metadata) % 4)
+    path.write_bytes(struct.pack("<4sII",b"glTF",2,28+len(metadata)+len(binary))
+                     + struct.pack("<I4s",len(metadata),b"JSON")+metadata
+                     + struct.pack("<I4s",len(binary),b"BIN\0")+binary)
+
+mock = r"""() => {
+  window.exports = [];
+  const missing=()=>new DOMException("Missing","NotFoundError");
+  function dir(files,path=""){
+    return {
+      getDirectoryHandle:async (name,opts)=>{
+        const prefix=path+name+"/";
+        if(!opts?.create&&!Object.keys(files).some(f=>f.startsWith(prefix))) throw missing();
+        return dir(files,prefix);
+      },
+      getFileHandle:async (name,opts)=>{
+        const key=path+name;
+        if(!opts?.create&&!(key in files))throw missing();
+        return {
+          getFile:async()=>new File([files[key]],name),
+          createWritable:async()=>{
+            let value;
+            return {write:async data=>value=data,close:async()=>{files[key]=value},abort:async()=>{}};
+          }
+        };
+      }
+    };
+  }
+  window.showDirectoryPicker = async opts => {
+    if(opts.id==="r3f-studio-project"&&opts.mode==="read"){
+      if(!window.savedFolder)throw missing();
+      return dir(window.savedFolder);
+    }
+    return {getDirectoryHandle:async (name,options)=>{
+      if(!options?.create)throw missing();
+      const files={};window.exports.push({name,files});
+      if(opts.id==="r3f-studio-project")window.savedFolder=files;
+      return dir(files);
+    }};
+  };
+}"""
+def centroid(file):
+    im=Image.open(file).convert("RGB")
+    xs=[i%im.width for i,(r,g,b) in enumerate(im.getdata()) if r>120 and r>g*1.75 and r>b*1.75]
+    assert len(xs)>300,(file,len(xs))
+    return sum(xs)/len(xs)
+
+model=out/"animated-marker.glb"
+scene(model)
+with (out/"vite.log").open("w") as log:
+    proc=subprocess.Popen(["node","node_modules/vite/bin/vite.js","--host","127.0.0.1","--port","5196","--strictPort"],
+       cwd=web,stdout=log,stderr=subprocess.STDOUT,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+    try:
+        for _ in range(100):
+            if proc.poll() is not None: raise RuntimeError("Vite stopped")
+            try: urllib.request.urlopen(root,timeout=1).close(); break
+            except OSError: time.sleep(.25)
+        with sync_playwright() as pw:
+            luid=next((s.partition("=")[2] for s in sys.argv[2:] if s.startswith("--adapter-luid=")),None)
+            args=["--use-angle=d3d11","--use-adapter-luid="+luid] if luid else []
+            browser=pw.chromium.launch(channel="chrome",headless=True,args=args)
+            page=browser.new_page(viewport={"width":1200,"height":800})
+            errors=[]
+            page.on("pageerror",lambda e:errors.append(str(e)))
+            page.add_init_script("("+mock+")()")
+            page.goto(root)
+            page.locator('input[aria-label="Local GLB file"]').set_input_files(model)
+            page.wait_for_function("document.body.innerText.includes('Imported model')")
+            gpu=page.evaluate("""()=>{const gl=document.querySelector('canvas').getContext('webgl2');
+                return gl.getParameter(gl.getExtension('WEBGL_debug_renderer_info').UNMASKED_RENDERER_WEBGL)}""")
+            def encode(index,first,last):
+                page.get_by_role("menuitem",name="Render",exact=True).click()
+                page.get_by_role("menuitem",name="Export PNG Sequence").click()
+                page.get_by_role("spinbutton",name="First frame").fill(str(first))
+                page.get_by_role("spinbutton",name="Last frame").fill(str(last))
+                page.get_by_role("button",name="Choose output folder").click()
+                page.wait_for_function("i=>!!window.exports[i]?.files['sequence.json']",arg=index,timeout=35000)
+                return page.evaluate("""async i=>{const output={};
+                  for(const [name,data] of Object.entries(window.exports[i].files)){
+                    output[name]=typeof data==="string"?data:await new Promise(resolve=>{
+                       const r=new FileReader();r.onload=()=>resolve(r.result);r.readAsDataURL(data);
+                    });
+                  }
+                  return output;
+                }""",index)
+            first,last=6,18
+            if with_cuts:
+                for name in ("Perspective Camera","Orthographic Camera"):
+                    page.get_by_role("menuitem",name="Add",exact=True).click()
+                    page.get_by_role("menuitem",name=name,exact=True).click()
+                def add_cut(frame,camera):
+                    page.get_by_label("Camera cut frame",exact=True).fill(str(frame))
+                    page.get_by_label("Cut camera",exact=True).select_option(label=camera)
+                    page.get_by_role("button",name="Set cut",exact=True).click()
+                perspective,ortho="Perspective Camera","Orthographic Camera"
+                first,last=6,18
+                # Export independent reference passes for each scene camera.
+                add_cut(1,perspective)
+                ref_a=encode(0,first,last)
+                print("Perspective reference exported",flush=True)
+                add_cut(1,ortho)
+                ref_b=encode(1,first,last)
+                edit=[(1,perspective),(9,ortho),(12,perspective),(15,ortho),(18,perspective)]
+                for frame,camera in edit:
+                    add_cut(frame,camera)
+                cut_export=encode(2,first,last)
+                print("Five-cut reference exported",flush=True)
+                repeats=encode(3,first,last)
+                reopened=None
+                if with_project:
+                    def file_action(name):
+                        page.get_by_role("menuitem",name="File",exact=True).click()
+                        page.get_by_role("menuitem",name=name,exact=True).click()
+                    file_action("Save Project Folder")
+                    page.wait_for_function("!!window.savedFolder?.['project.json']")
+                    project,asset64=page.evaluate("""async()=>{
+                      const files=window.savedFolder;
+                      const project=JSON.parse(await files['project.json'].text());
+                      const path=project.assets[0].files[0].path;
+                      const encoded=await new Promise(resolve=>{
+                        const r=new FileReader();r.onload=()=>resolve(r.result);r.readAsDataURL(files[path]);
+                      });
+                      return [project,encoded.split(',')[1]];
+                    }""")
+                    assert base64.b64decode(asset64)==model.read_bytes()
+                    assert len(project["state"]["cameras"])==2
+                    assert len(project["state"]["tracks"][0]["cuts"])==5
+                    file_action("Close Model")
+                    page.get_by_label("Camera cuts",exact=True).wait_for(state="hidden")
+                    file_action("Open Project Folder")
+                    print("Opening saved project",flush=True)
+                    page.wait_for_function("document.body.innerText.includes('Opened project folder.')")
+                    for frame,_ in edit:
+                        page.get_by_label(f"Remove cut at frame {frame}",exact=True).wait_for(state="visible",timeout=10000)
+                    reopened=encode(5,first,last)
+                    assert reopened["sequence.json"]==cut_export["sequence.json"]
+                def pixels(a,b):
+                    ia,ib=[Image.open(BytesIO(base64.b64decode(x.split(",",1)[1]))).convert("RGB") for x in (a,b)]
+                    assert ia.size==ib.size,(ia.size,ib.size)
+                    return sum(ImageStat.Stat(ImageChops.difference(ia,ib)).mean)/3
+                assert cut_export["sequence.json"]==repeats["sequence.json"]
+                results=[]
+                manifest=json.loads(cut_export.pop("sequence.json"))
+                assert manifest["cameraCutFramesPerSecond"]==24
+                assert [(c["frame"]+1,c["cameraName"]) for c in manifest["cameraCuts"]]==edit,manifest
+                for frame in range(first,last+1):
+                    name=f"frame_{frame:06}.png"
+                    camera=next(camera for cut,camera in reversed(edit) if frame+1>=cut)
+                    expected=ref_a if camera==perspective else ref_b
+                    other=ref_b if expected is ref_a else ref_a
+                    metrics={"frame":frame,"expected":pixels(cut_export[name],expected[name]),
+                             "other":pixels(cut_export[name],other[name]),"repeat":pixels(cut_export[name],repeats[name])}
+                    results.append(metrics)
+                    (out/name).write_bytes(base64.b64decode(cut_export[name].split(",",1)[1]))
+                print(json.dumps({"adapter":gpu,"manifest":manifest,"comparisons":results},indent=2),flush=True)
+                assert all(row["expected"]<.05 and row["repeat"]<.05 and row["other"]>2 for row in results),results
+                if reopened:
+                    difference=max(pixels(cut_export[name],reopened[name]) for name in cut_export)
+                    assert difference==0,difference
+                    print("Round trip: original model bytes, two cameras and five cuts restored; all 13 decoded PNG frames pixel-identical.",flush=True)
+                assert not errors,errors
+                browser.close()
+                sys.exit(0)
+            saved=encode(0,first,last)
+            repeated=encode(1,first,last)
+            manifest=json.loads(saved.pop("sequence.json"))
+            assert manifest==json.loads(repeated.pop("sequence.json"))
+            assert manifest["framesPerSecond"]==24 and manifest["frameCount"]==13,manifest
+            assert manifest["firstFrame"]==first and manifest["lastFrame"]==last,manifest
+            assert saved==repeated,"repeat export produced different PNGs"
+            expected=[f"frame_{i:06}.png" for i in range(first,last+1)]
+            assert list(saved)==expected,list(saved)
+            xs=[]
+            for name,data in saved.items():
+                f=out/name
+                f.write_bytes(base64.b64decode(data.split(",",1)[1]))
+                with Image.open(f) as img:
+                    assert img.size==(manifest["width"],manifest["height"])
+                xs.append(centroid(f))
+            assert abs(xs[-1]-xs[0])>20,xs
+            assert all((b-a)*(xs[-1]-xs[0])>0 for a,b in zip(xs,xs[1:])),xs
+            assert not errors,errors
+            print(json.dumps({"adapter":gpu,"manifest":manifest,"centroids":xs,"repeat":"byte-identical"},indent=2))
+            browser.close()
+    finally:
+        proc.terminate()
+        proc.wait(timeout=15)

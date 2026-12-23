@@ -37,7 +37,7 @@ function PreviewOrbit({ shot, model, options }: { shot: Scene["shot_camera"]; mo
 
   useLayoutEffect(() => {
     const controls = orbit.current;
-    if (!controls) return;
+    if (!controls || camera.userData.r3fShotId!==undefined) return;
     controls.target.fromArray(shot?.focus ?? (model ? [0, 3.1, 0] : homeTarget));
     if (shot) {
       const offset = new Vector3(
@@ -53,12 +53,13 @@ function PreviewOrbit({ shot, model, options }: { shot: Scene["shot_camera"]; mo
   }, [camera, shot, model]);
 
   useLayoutEffect(() => {
-    if (camera instanceof PerspectiveCamera) {
+    if (camera instanceof PerspectiveCamera && camera.userData.r3fShotId===undefined) {
       camera.fov = MathUtils.radToDeg(2 * Math.atan(0.505 / Math.min(1.30, size.width / size.height)));
       camera.updateProjectionMatrix();
     }
   }, [camera, size]);
 
+  if(camera.userData.r3fShotId!==undefined)return null;
   return <OrbitControls ref={orbit} makeDefault enableDamping={options.enableDamping} dampingFactor={options.dampingFactor}
     minDistance={options.minDistance} maxDistance={options.maxDistance}
     enablePan={options.enablePan} enableZoom={options.enableZoom} enableRotate={options.enableRotate}
@@ -73,9 +74,11 @@ function AlternateNavigation({ shot, model, mode }: { shot: Scene["shot_camera"]
   const camera = useThree(s => s.camera);
   const target = shot?.focus ?? (model ? [0,3.1,0] as const : homeTarget);
   useLayoutEffect(() => {
+    if(camera.userData.r3fShotId!==undefined)return;
     camera.position.fromArray(model ? [8.5,8.1,15.4] : homeEye);
     camera.lookAt(target[0], target[1], target[2]);
   }, [camera,model,shot]);
+  if(camera.userData.r3fShotId!==undefined)return null;
   const pivot: [number,number,number] = [...target];
   if (mode === "map") return <MapControls makeDefault target={pivot} enableDamping />;
   if (mode === "trackball") return <TrackballControls makeDefault target={pivot} />;
