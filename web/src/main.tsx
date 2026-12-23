@@ -238,11 +238,12 @@ function Preview() {
   const previousShading=useRef<{mode:ShadingMode;ascii:boolean}|null>(null);
   const video=useVideoCapture({
     canvas:renderSurface,clock:frameClock,notify:(kind,message)=>push(kind,message),
+    begin:(options:VideoOptions)=>{if(options.startPlayback)play(true);},
     prepare:(options:VideoOptions|null)=>{
       if(options){
         previousShading.current={mode:shading,ascii:asciiView};
         setShading("rendered");setAsciiView(false);setExportGuides(options.hideGuides);
-        setDialog(null);if(options.startPlayback)play(true);
+        setDialog(null);
       }else{
         const old=previousShading.current;previousShading.current=null;
         if(old){setShading(old.mode);setAsciiView(old.ascii);}
@@ -371,7 +372,8 @@ function Preview() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [dialog, animationOpen, openPost, clip, snapshot.clips, snapshot.time, placingDecal, model]);
-  const post = Object.keys(overrides).length ? { ...scene.lighting?.post, ...overrides } : scene.lighting?.post;
+  const sourcePost=scene.lighting?.post;
+  const post = useMemo(() => Object.keys(overrides).length ? { ...sourcePost, ...overrides } : sourcePost, [sourcePost,overrides]);
   const previewLighting = useMemo(() => ({
     ...scene.lighting, ...display, post,
     tone_mapping: display.tone_mapping ?? scene.lighting?.tone_mapping ?? "aces",

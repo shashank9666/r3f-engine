@@ -45,7 +45,7 @@ import {
   useDepthPicking,
   Vignette,
 } from "@react-three/postprocessing";
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { BokehEffect, BlendFunction, Effect, EffectAttribute, GlitchMode, LUT1DEffect, RealisticBokehEffect, SMAAPreset, ShockWaveEffect, ToneMappingMode, EdgeDetectionMode, PredicationMode, VignetteTechnique } from "postprocessing";
 import { ACESFilmicToneMapping, NeutralToneMapping, NoToneMapping, HalfFloatType, type Texture, type Mesh, type Object3D, SRGBColorSpace, TextureLoader, Uniform, UnsignedByteType, Vector3 } from "three";
 import type { Scene } from "./scene";
@@ -131,7 +131,7 @@ export const defaultsDetail = {
   toneMappingAdaptive: 0, toneMappingResolution: 256, toneMappingMiddleGrey: 0.6, toneMappingMaxLuminance: 16, toneMappingAverageLuminance: 1, toneMappingAdaptationRate: 1,
   textureBlendFunction: 25,
   tiltShift2DirectionX: 0, tiltShift2DirectionY: 0,
-  bloomBlend: 25, chromaBlend: 25, dofBlend: 25, glitchBlend: 25, godRaysBlend: 2, gridBlend: 25,
+  bloomBlend: 2, chromaBlend: 25, dofBlend: 25, glitchBlend: 25, godRaysBlend: 2, gridBlend: 25,
   // Outline emits black off-edge; SCREEN preserves the scene behind it.
   lensDistortionBlend: 25, lensFlareBlend: 2, noiseBlend: 31, outlineBlend: 30, pixelationBlend: 25,
   scanlineBlend: 23, sepiaBlend: 25, smaaBlend: 25, ssaoBlend: 23, toneMappingBlend: 25,
@@ -338,7 +338,7 @@ export function DirectSceneRender({ lighting }: { lighting?: Scene["lighting"] }
   return null;
 }
 
-export function ScenePostEffects({ lighting, browser = defaultBrowserEffects, lut, overlay, sun, lights, hasSelection, pulse = 0, displayTone = !!lighting, screenReflection, temporalScene }: {
+export const ScenePostEffects = memo(function ScenePostEffects({ lighting, browser = defaultBrowserEffects, lut, overlay, sun, lights, hasSelection, pulse = 0, displayTone = !!lighting, screenReflection, temporalScene }: {
   lighting: Scene["lighting"]; browser?: BrowserEffects; lut?: PreviewLut | null; pulse?: number; displayTone?: boolean;
   overlay?: Texture | null; sun?: Mesh | null; lights?: RefObject<Object3D | null>[]; hasSelection?: boolean; screenReflection?: ReflectionTarget | null; temporalScene?: object;
 }) {
@@ -544,4 +544,4 @@ export function ScenePostEffects({ lighting, browser = defaultBrowserEffects, lu
       {grain > 0 && <Noise premultiply={!!detail.noisePremultiply} blendFunction={blend(detail.noiseBlend)} opacity={0.4 * grain * detail.noiseOpacity} />}
     </EffectComposer>
   );
-}
+});

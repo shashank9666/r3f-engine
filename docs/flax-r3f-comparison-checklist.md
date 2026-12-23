@@ -69,7 +69,7 @@ This compares the **R3F web editor** with Flax as a visual and workflow referenc
 | P03 | P0 | Partial | Post stack and output gamma | Composer paths work; direct and capture equivalence not proven for whole stack | Run toggle matrix and compare in linear/HDR and final sRGB. |
 | P04 | P1 | Partial | DOF and focus | Bokeh options and depth tools present | Rack focus between two near faces; no halos at silhouette or focus breathing unless authored. |
 | P05 | P1 | Partial | Motion blur | Camera shutter reprojects depth; not skinned/model motion vectors | Test static cam + moving actor, moving cam, cuts and paused start; object blur separate. |
-| P06 | P1 | Partial | Bloom and emissive | Bloom controls present | Isolate glow from lost contrast; match threshold with locked exposure. |
+| P06 | P1 | Partial | Bloom and emissive | Additive Bloom preserves scene detail by default. Static WebM regression passed in Add and Normal modes. | Match Flax emissive threshold and highlights at locked exposure; verify moving lights. |
 | P07 | P2 | Partial | Color grading and LUTs | LUT and saturation/contrast controls present | Reopen project, reference chart and export; ensure no double transforms. |
 | P08 | P2 | Partial | Lens effects | Vignette, lens flare, distortion, grain etc. available | Match subtle cinema preset; check safe frame, alpha and blend options. |
 | P09 | P2 | Gap | Per-shot/volume effects | Native schema and web global overrides are not proof of blended authored volumes | Blend exposure and DOF through room volumes, priority and camera override. |
@@ -98,8 +98,8 @@ This compares the **R3F web editor** with Flax as a visual and workflow referenc
 
 | ID | Rank | State | Area | R3F today vs reference | Acceptance check |
 |---|---|---|---|---|---|
-| D01 | P0 | Partial | Same viewport/export effects | WebM captures rendered canvas; new SSR and probes need export-specific proof | Compare decoded before/after frames, same grade/AA/DOF/reflections; allow codec loss. |
-| D02 | P0 | Partial | Video formats and duration | Browser WebM + portrait/audio verified previously; not unbounded | Exercise 15s, 60s and multi-minute streaming at 24/30 fps in landscape and 9:16; report drops. |
+| D01 | P0 | Partial | Same viewport/export effects | Decoded full-viewport and 9:16 WebM verified for ACES/EV, SMAA and static Bloom. DOF/SSR/probes keep this partial. | Compare decoded before/after frames, same grade/AA/DOF/reflections; allow codec loss. |
+| D02 | P0 | Partial | Video formats and duration | Short browser WebM + portrait/audio verified. Cold 1.25 s and long recordings are not verified. | Exercise 15s, 60s and multi-minute streaming at 24/30 fps in landscape and 9:16; report drops. |
 | D03 | P1 | Gap | Deterministic frame stepping and image sequence | Current browser capture is not a deterministic offline render queue | Frame-numbered PNG, exact camera/animation time and audio alignment. |
 | D04 | P1 | Gap | GPU encoder availability | Browser capture may use software encoding; GPU render is separate | Expose chosen encoder where detectable and measure render vs encode; no FFmpeg required. |
 | D05 | P0 | Partial | Frame budget on Quadro P1000 4GB | First timed R3F microbenchmark verified on P1000; no matched Flax or production-scene budget claim. | Record median/p95 GPU/CPU frame time at 720p and 1080p; target ≤41.7 ms sustained at 24 fps. |
@@ -111,11 +111,11 @@ This compares the **R3F web editor** with Flax as a visual and workflow referenc
 
 ## Next passes, in order
 
-1. **Reflection smoke and export (L08–L12, D01).** Verify an on-screen moving prop, then move it off-camera and compare against the baked-only frame. Test floor, glossy ball, and a rough receiver. Profile cost and keep SSR opt-in until performance and artifacts are known.
-2. **AA in motion (P01–P02).** 1080p visual check complete in R3F and Flax. Static temporal preview passes cut-fallback checks. Keep SMAA for motion; dynamic reprojection needs a separate test with moving masks and skinned rigs.
-3. **Cinematic look (L13–L15, M03, P03–P09).** Lock exposure, add plausible interior bounce and selective bloom/DOF, then test transparency, foliage and volume fallbacks.
-4. **15-second actual production fixture (E01, E07–E11, D01–D04).** Two VRM characters, five editable camera cuts, staged lighting, rig-driven expressions, project round-trip, portrait and landscape exports. Keep setting parity during recording.
-5. **Budget and polish (D05–D09).** Pin GPU adapter, time effects separately, lock quality tiers and rerun stress scenes before enabling expensive things by default.
+1. **WebM matches Rendered view (D01, P03, P04, P06).** Bloom off/on smoke checks and frame replacement are in place. Next test a visible DOF rack and compare corresponding viewport and decoded frames.
+2. **Reflections and lighting (L08–L15, M03, M07).** Compare a glossy ball, a rough receiver, and a wet floor as a prop moves on and off screen. Verify the baked fallback, glass and cutout foliage, moving contact shadows and one baked interior bounce test. Keep SSR opt-in until artifacts and cost are known.
+3. **15-second production fixture (E01, E07–E12, D01–D03).** Two VRMs, five editable cuts, planted feet, expression keys, and synced dialogue. Reopen the full project, then export landscape and 9:16 with the same effects.
+4. **Long exports and performance (D02, D04–D09).** Verify 60-second and multi-minute browser WebMs without FFmpeg. Measure dropped frames and separate render and encode cost at 720p and 1080p on the P1000.
+5. **Deferred research (P02, L15).** The matched spatial AA check is done. Keep SMAA for moving shots while dynamic TAA and dynamic diffuse GI remain open; neither is required for the first production fixture.
 
 ## Evidence log
 
@@ -163,6 +163,17 @@ Enable **Post Effects → Anti-Aliasing & Quality → Static temporal (Experimen
 Playback, WebM recording, imported assets, active world/local reflections, animated environments, incompatible depth effects, non-perspective cameras and unsupported buffers use SMAA instead. This is **not** motion-vector TAA or Flax's dynamic temporal resolve and is **off by default**.
 
 P1000 / ANGLE D3D11, 1280×720, rail-and-cutout fixture: on the selected stationary crop, mean RGB delta to a 2× unfiltered spatial reference dropped from 1.534 (SMAA) to 1.302 (static temporal + SMAA). The first cut frame was identical to SMAA; four moving frames were within 0.000002 mean RGB per channel. These are fixture-specific image comparisons, not a full-scene or speed guarantee. Reproduce with `python web/tools/aa-motion/temporal-smoke.py OUTPUT_DIR`; optional adapter flags are the same as the motion benchmark.
+
+## WebM export smoke on Quadro P1000
+
+The Chrome MediaRecorder path previously returned zero bytes for the editor's canvas. VP9 also returned no video from a minimal 2D canvas on this setup despite advertising support. R3F now prefers VP8, stages the completed render in a separate 2D canvas, and waits for encoder readiness before stopping a short timed recording. There is no FFmpeg or promise of hardware encoding.
+
+- Tested normal **File → Export Video** with ACES Filmic, +1.2 EV and SMAA High. From a 1.25-second request, Chrome decoded 1.21 s for full viewport (940×717) and 1.208 s for portrait (396×704, exactly 9:16, VP8 + an Opus test-tone track).
+- First / middle mean RGB deltas against the viewport were 1.29 / 1.20 of 255 for full viewport and 0.99 / 0.97 for portrait, after center-cropping the reference. The smoke uses the actual browser download for viewport and a test writable handle for the portrait stream, not the Windows save dialog.
+- Bloom regression: the normal 2D staging blend layered translucent post output over the last video frame, so brightness built up during capture. The staging canvas now replaces every frame. New previews default to additive Bloom; an explicitly saved blend remains honored.
+- Browser export at fixed ACES/+1.2 EV/SMAA on the P1000: two 2.5-second WebM variants (940×717 viewport and 396×704 portrait with Opus) passed with additive Bloom and with the old Normal blend. Worst mean RGB difference across checked first/middle frames was 1.15 levels out of 255 against the corresponding viewport; first-to-middle drift was below 0.73. The Normal test uses a black preview matte to match opaque WebM. No FFmpeg used. This does not establish constant frame rate or whole-stack parity.
+- Add `--bloom` or `--bloom-normal` to `python web/tools/webm-parity.py OUTPUT_DIR` to reproduce. DOF, reflection probes, SSR, the native picker, and long recordings remain open. A 1.25-second cold recording truncated during debugging and is not signed off; 2.5 seconds is the verified fixture, not an app-imposed minimum.
+- Reproduce: `python web/tools/webm-parity.py OUTPUT_DIR` with desktop Chrome, Playwright and Pillow. Optional `--adapter-luid=HIGH,LOW` and `--expect-gpu=NAME` match the AA benchmark.
 
 ## Official Flax references
 
