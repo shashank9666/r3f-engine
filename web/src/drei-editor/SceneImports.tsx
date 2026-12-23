@@ -6,6 +6,7 @@ import { ObjectGizmo } from "../ObjectGizmo";
 import { localCloudSprite } from "../DreiEnvironment";
 import { DreiObjectContent } from "./DreiObjectContent";
 import type { DreiKind } from "./AddCatalog";
+import { ActorStripEditor } from "../ui/ActorStripEditor";
 import { defaultActorTrack, type ActorTrack } from "../ActorTrack";
 import { SceneActorMotion } from "../SceneActorMotion";
 import type { PreviewAsset } from "../AnimationAsset";
@@ -85,11 +86,11 @@ export function SceneImportObject({ item, selected, mode, select, update, camera
   </>;
 }
 
-export function DreiScenePanel({ items, selected, mode, onMode, onSelect, onPatch, onRemove, activeCamera, viewCamera, capture, importActorMotion }: {
+export function DreiScenePanel({ items, selected, mode, onMode, onSelect, onPatch, onRemove, activeCamera, viewCamera, capture, importActorMotion, locked }: {
   items: SceneImport[]; selected: number | null; mode: SceneTool; onMode: (v: SceneTool) => void;
   onSelect: (id: number) => void; onPatch: (id: number, patch: Partial<SceneImport>) => void;
   onRemove: (id: number) => void;
-  activeCamera: number | null; viewCamera: (id: number | null) => void; capture: (item: SceneImport) => void; importActorMotion:(id:number)=>void;
+  activeCamera: number | null; viewCamera: (id: number | null) => void; capture: (item: SceneImport) => void; importActorMotion:(id:number)=>void; locked:boolean;
 }) {
   const item = items.find(x => x.id === selected);
   return <section className="drei-scene-panel" aria-label="Drei scene objects">
@@ -134,7 +135,8 @@ export function DreiScenePanel({ items, selected, mode, onMode, onSelect, onPatc
       </>}
       {(item.asset?.vrm||!!item.asset?.clips.length) && <details className="property-box" open>
         <summary>Actor Animation</summary>
-        {item.asset?.vrm && <button onClick={()=>importActorMotion(item.id)}>Import Actor VRMA</button>}
+        {item.asset?.vrm && <button disabled={locked} onClick={()=>importActorMotion(item.id)}>Import Actor VRMA</button>}
+        {!item.track?.strips&&<fieldset disabled={locked}>
         <label>Actor clip <select aria-label="Actor clip" value={item.track?.clip ?? ""} onChange={e=>{
           const value=e.currentTarget.value;
           const current=item.track??defaultActorTrack;
@@ -172,6 +174,9 @@ export function DreiScenePanel({ items, selected, mode, onMode, onSelect, onPatc
               onChange={n=>onPatch(item.id,{track:{...item.track!,blend:{...item.track!.blend!,frames:Math.round(n)}}})} />
           </>}
         </div>}
+        </fieldset>}
+        {item.track&&item.asset&&<ActorStripEditor key={item.id} track={item.track} clips={item.asset.clips}
+          change={track=>onPatch(item.id,{track})} locked={locked} />}
       </details>}
       <TypeSpecificFields item={item} onChange={settings => onPatch(item.id,{settings})} />
       {canModifyDreiObject(item) && <details className="drei-object-mods">

@@ -16,7 +16,8 @@ web = Path(__file__).resolve().parents[1]
 out = Path(sys.argv[1]).resolve()
 out.mkdir(parents=True, exist_ok=True)
 root = "http://127.0.0.1:5196"
-with_actors = "--actors" in sys.argv[2:]
+with_strips = "--strips" in sys.argv[2:]
+with_actors = with_strips or "--actors" in sys.argv[2:]
 with_vrm = "--vrm" in sys.argv[2:]
 with_project = with_actors or with_vrm or "--project" in sys.argv[2:]
 with_cuts = with_project or "--cuts" in sys.argv[2:]
@@ -159,6 +160,18 @@ with (out/"vite.log").open("w") as log:
                             field=page.get_by_label(label,exact=True)
                             field.fill(str(value))
                             field.press("Enter")
+                        if with_strips and name.startswith("green"):
+                            page.get_by_role("button",name="Enable Clip Strips",exact=True).click()
+                            for index,start,source_in,source_out,fade in [(2,10,5,18,3),(3,15,12,23,2)]:
+                                page.get_by_role("button",name="Add Clip Strip",exact=True).click()
+                                for label,value in [("start frame",start),("source in",source_in),("source out",source_out),("fade frames",fade)]:
+                                    field=page.get_by_label(f"Strip {index} {label}",exact=True)
+                                    field.fill(str(value))
+                                    field.press("Enter")
+                            lane=page.get_by_role("region",name="Actor clip lanes")
+                            lane.get_by_role("button",name=f"{name}: Marker slide at frame 15",exact=True).click()
+                            assert page.get_by_label("Current frame",exact=True).inner_text()=="15"
+                            page.screenshot(path=out/"Actor clip strips.png")
                 motion_path=None
                 if with_vrm:
                     motion_path=option_path("--motion")
@@ -226,6 +239,10 @@ with (out/"vite.log").open("w") as log:
                         actors=project["state"]["actors"]
                         assert [row["track"]["startFrame"] for row in actors]==[0,9],actors
                         assert [row["track"]["speed"] for row in actors]==[1,2],actors
+                        if with_strips:
+                            strips=actors[0]["track"]["strips"]
+                            assert len(strips)==3,strips
+                            assert [(x["startFrame"],x["inFrame"],x.get("outFrame"),x["fade"]) for x in strips]==[(0,0,None,0),(9,4,17,3),(14,11,22,2)],strips
                         bundles=project["assets"][1:]
                         assert len(bundles)==2,bundles
                         for bundle,asset in zip(bundles,actor_files):
@@ -255,6 +272,10 @@ with (out/"vite.log").open("w") as log:
                         page.get_by_label(f"Remove cut at frame {frame}",exact=True).wait_for(state="visible",timeout=10000)
                     reopened=encode(5,first,last)
                     assert reopened["sequence.json"]==cut_export["sequence.json"]
+                    if with_strips:
+                        page.get_by_role("region",name="Actor clip lanes").get_by_role("button",name="green-actor.glb: Marker slide at frame 15",exact=True).click()
+                        page.get_by_role("button",name="Remove strip 3",exact=True).click()
+                        without_third=encode(6,first,last)
                 def pixels(a,b):
                     ia,ib=[Image.open(BytesIO(base64.b64decode(x.split(",",1)[1]))).convert("RGB") for x in (a,b)]
                     assert ia.size==ib.size,(ia.size,ib.size)
@@ -287,6 +308,11 @@ with (out/"vite.log").open("w") as log:
                     blue=[marker_x(f,2) for f in (6,8,13)]
                     assert abs(green[0]-green[1])>1 and abs(blue[0]-blue[1])<.2 and abs(blue[1]-blue[2])>2,(green,blue)
                     print(f"Independent motion: green {green}, delayed blue {blue}",flush=True)
+                if with_strips:
+                    before=pixels(cut_export["frame_000013.png"],without_third["frame_000013.png"])
+                    after=pixels(cut_export["frame_000017.png"],without_third["frame_000017.png"])
+                    assert before==0 and after>.005,(before,after)
+                    print(f"Third strip: pre-transition delta {before:.5f}, post-transition delta {after:.5f}",flush=True)
                 if with_vrm:
                     # Disable just the first actor's blend. Compare the images with all other settings unchanged.
                     page.get_by_role("region",name="Outliner",exact=True).get_by_role("button",name=actor_files[0].name,exact=True).click()

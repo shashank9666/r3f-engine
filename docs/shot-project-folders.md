@@ -23,15 +23,28 @@ preview with the simulation clock, but PNG export requires a primary clip.
 Project folders preserve actor source models, imported VRMA files, transforms,
 visibility, clip choices and transition timing.
 
-This is one transition per actor, not a full action editor. More clip layers,
-graph editing, a shared keyframe timeline, dialogue sync and live rig edit
-persistence remain open. Non-model/camera additions, custom LUTs, overlays,
+### Arrange multiple clips
+
+With an actor clip selected, click **Enable Clip Strips** in **Actor Animation**.
+Set the source with **Add clip**, then **Add Clip Strip**. Set each strip's start,
+source In/Out, playback speed and incoming fade from Object Properties. Starts
+and source frames are one-based in the UI (24 fps). The preceding pose holds
+through gaps. Each incoming strip takes over at its start and can crossfade
+with its immediate predecessor; fades cannot overlap each other. Click a strip
+in the visible lane to select its actor and seek to its start.
+
+This is one sequential lane per actor (up to 64 strips), using the primary
+clip's playback/export range. Enablement, trims, speeds, fades and the order
+are portable. Returning to single-clip mode discards that actor's strip edits
+and restores its original single-clip settings. Graph editing, layered face
+and body actions, independently sized sequences, dialogue sync and live rig
+edit persistence remain open. Non-model/camera additions, custom LUTs, overlays,
 local surface reflections and browser-only effect controls remain out of scope
 for project save.
 
 Run `python web/tools/png-sequence-smoke.py OUTPUT_DIR --project` from the
 repository root. The test uses Chrome with an in-memory folder picker, not
-the native directory dialog. Use `--actors` instead of `--project` for the multi-actor case.
+the native directory dialog. Use `--actors` for multi-actor timing or `--strips` for the three-strip timeline fixture.
 For the real-avatar fixture, add `--vrm --vrm-a=PATH --vrm-b=PATH --motion=PATH`
 instead. Use two local VRM files and a suitable VRMA file. The fixture retains
 only the output comparison and does not require committing those assets.

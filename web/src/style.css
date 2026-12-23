@@ -155,3 +155,14 @@ main { height: 100dvh; display: flex; flex-direction: column; }
 .shot-cut-list { display: flex; flex: 1 1 160px; gap: 4px; min-width: 0; overflow-x: auto; }
 .shot-cut-list span { display: inline-flex; flex-shrink: 0; }
 .blender-layout--max .shot-cut-bar { display: none; }
+
+.actor-strip-editor { min-width:0; margin:.45rem 0 0; padding:.4rem; display:grid; gap:.3rem; }
+.actor-strip-editor details { border-top:1px solid #484b51; padding:.22rem 0; }
+.actor-strip-editor summary { cursor:pointer; }
+.actor-strip-lane { background:#24272c; border-top:1px solid #3a3d42; max-height:110px; overflow:auto; flex:none; }
+.actor-strip-lane__row { display:grid; grid-template-columns:155px minmax(0,1fr); min-height:28px; padding:2px 9px; gap:5px; align-items:center; }
+.actor-strip-lane__row span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.actor-strip-lane__bar { position:relative; height:24px; background:#191c20; }
+.actor-strip-lane__bar button { position:absolute; height:24px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; background:#35465e; color:#fafafa; text-align:left; border:1px solid #7189a8; padding:0 4px; }
+.actor-strip-lane__bar button.is-selected { background:#3e5675; }
+.actor-strip-lane__bar i { position:absolute; top:0; bottom:0; border-left:1px solid #ffae56; z-index:2; pointer-events:none; }

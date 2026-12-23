@@ -89,7 +89,7 @@ This compares the **R3F web editor** with Flax as a visual and workflow referenc
 | E07 | P0 | Partial | Rig import and compatibility | GLB and two textured VRM actors passed project save/reopen with embedded or imported clips. | Check FBX and glTF companions, additional VRM rigs, axes, scale, and contact with a production scene. |
 | E08 | P0 | Partial | Body animation, IK and face | Targeted IK and facial tests exist; editable film-level retargeting still needs proof | Foot glide, planted feet, arcs, asymmetrical breathing, blink and expression edits on both rigs. |
 | E09 | P1 | Partial | Retargeting and action reuse | VRMA can be imported separately on each actor and saved; two distinct avatars played the same source motion. | Retarget walk/idle with foot contact and root motion, then verify separate FBX sources. |
-| E10 | P1 | Partial | Curve editor and action layering | One timed smooth crossfade between two clips per actor; no graph or multi-layer editor | Edit tangent, retime, blend, layer face/body separately and undo. |
+| E10 | P1 | Partial | Curve editor and action layering | Per-actor sequential clip strips with trims, retiming and crossfades; no graph or separate face/body layers | Edit tangent, retime, blend, layer face/body separately and undo. |
 | E11 | P0 | Partial | Shot timeline and cuts | Project folders retain cut tracks, cameras, and each imported actor’s clip selection, start, speed and loop. | Verify a real multi-actor five-shot dialogue sequence, clip layering and screen direction. |
 | E12 | P1 | Partial | Dialogue, audio, subtitles | Video audio capture and production workflow available; exact sync not proven | Match spoken syllables to visemes and closed caption frames; test seek and audible export. |
 | E13 | P2 | Partial | Physics, collisions and fracture | Rapier and web/native scene preview support; not a game simulation parity goal | Verification for cinematics: prop drop, collision, repeatable reset and baked output. |
@@ -198,10 +198,15 @@ The Chrome MediaRecorder path previously returned zero bytes for the editor's ca
 ## Shot project round-trip on Quadro P1000
 
 - Chrome/ANGLE D3D11: saved and reopened an animated GLB, two scene cameras and five cuts through the editor. The bundled source GLB matched byte for byte; all 13 decoded PNG frames matched the pre-save export pixel for pixel. The test uses a mock directory picker, not the Windows dialog. Reproduce with `python web/tools/png-sequence-smoke.py OUTPUT_DIR --project`.
-- Multi-actor extension: additional scene models and their independent single-clip tracks survive save/reopen. Use `--actors` for the three-model GLB fixture. Two real VRM actors now pass the motion/transition fixture below. Next production work: a multi-clip strip editor and dialogue sync.
+- Multi-actor extension: additional scene models and their independent single-clip tracks survive save/reopen. Use `--actors` for the three-model GLB fixture. Two real VRM actors now pass the motion/transition fixture below. Next production work: an independent sequence duration, facial/action layers and dialogue sync.
 
 ## Real VRM actor crossfade fixture
 
 - Two local VRM avatars with independently imported VRMA motion, one staggered and one with a seven-frame crossfade, plus the primary GLB clock. The transition advances the second clip from its own frame zero; the fixture uses shifted samples of the same VRMA source. It does not test foot planting or transitions between distinct source motions.
 - The run checks bundled source bytes, camera cuts, all transition settings and decoded PNG frames after reopening. Disabling the transition leaves the pre-fade render unchanged and changes the sampled pose during the fade. See [fixture invocation](shot-project-folders.md).
 - P1000 / ANGLE D3D11: 13 decoded PNGs after reopen differed by at most 0.00000131 mean RGB levels out of 255. Disabling the transition changed the mid-fade frame by 0.667 mean RGB levels, with no observed pre-fade difference. This was a controlled editor fixture with an in-memory directory picker.
+
+## Actor clip strip fixture
+
+- On the P1000, edited a three-strip lane (source trims and two timed transitions), clicked a strip to seek, saved/reopened the project, and exported across five camera cuts. All 13 decoded PNG frames matched before and after reopen. Removing strip 3 left the earlier frame unchanged and changed a later pose. Run `python web/tools/png-sequence-smoke.py OUTPUT_DIR --strips`.
+- The fixture uses animated GLBs on the primary clip clock. It is not yet a full VRM dialogue or cross-rig body/face layering test.

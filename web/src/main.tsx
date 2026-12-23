@@ -32,6 +32,8 @@ import { RenderedFrameObserver, VideoExportDialog, useVideoCapture, type VideoOp
 import { canExportFrameSequence, FrameSequenceDialog, SequenceFramePass, useFrameSequenceExport } from "./FrameSequenceExport";
 import { shadingLabel, shadingModes, WorkbenchRender, type ShadingMode } from "./WorkbenchRender";
 import { EditorTimeline } from "./ui/EditorTimeline";
+import { ActorStripLane } from "./ui/ActorStripLane";
+import { validateActorStripSources } from "./ActorTrack";
 import { ShotCutEditor } from "./ui/ShotCutEditor";
 import { putShotCut, shotCameraAt, shotFramesPerSecond, type ShotCut } from "./ShotCuts";
 import { Icon } from "./ui/Icons";
@@ -918,7 +920,8 @@ function Preview() {
             asset.clips.push(...imported);
             motionFiles.push(bundle[0]);
           }
-          if(actor.track&&(!(asset.clips[actor.track.clip]?.duration>0)||
+          if(actor.track?.strips)validateActorStripSources(actor.track.strips,asset.clips);
+          else if(actor.track&&(!(asset.clips[actor.track.clip]?.duration>0)||
               (actor.track.blend&&!(asset.clips[actor.track.blend.clip]?.duration>0))))
             throw Error("The saved clip for "+actor.name+" is missing.");
         }
@@ -1363,7 +1366,7 @@ function Preview() {
             <section className="drei-scene-panel"><small>Select an object in the Outliner or viewport.</small></section>}
           {propertiesTab === "object" && dreiSelected !== null && dreiItems.length > 0 && <DreiScenePanel items={dreiItems} selected={dreiSelected}
             mode={dreiMode} onMode={chooseTransform} onSelect={selectDreiObject} onPatch={patchDreiItem} onRemove={removeDreiItem} activeCamera={activeViewCamera} viewCamera={id=>{setPreviewShotCuts(false);setDreiCamera(id);}} capture={item => void captureDreiMedia(item)}
-            importActorMotion={id=>{if(recording)return;pendingActorMotionId.current=id;actorMotionInput.current?.click();}} />}
+            locked={recording} importActorMotion={id=>{if(recording)return;pendingActorMotionId.current=id;actorMotionInput.current?.click();}} />}
           {propertiesTab === "object" && !model && (pickedActor || dreiSelected !== null || reflection) && <section className="drei-scene-panel" aria-label="Local surface reflection">
             <b>Local Surface Reflection</b>
             <small>Capture nearby objects and surfaces for the selected material. Preview and video only; not saved with the project.</small>
@@ -1457,6 +1460,11 @@ function Preview() {
       </aside>}
       </div>
 
+        {!!model&&!!framesClip?.duration&&dreiItems.some(item=>item.track?.strips)&&
+          <ActorStripLane items={dreiItems} duration={framesClip.duration} time={snapshot.time}
+            locked={recording} selected={dreiSelected} seek={(id,t)=>{
+              selectDreiObject(id);controlsRef.current?.seek(t);
+            }} />}
         {!!model&&!!framesClip?.duration&&<ShotCutEditor time={snapshot.time} duration={framesClip.duration}
           cameras={availableShotCameras} cuts={shotCuts} preview={previewShotCuts} setPreview={setPreviewShotCuts} locked={recording}
           onAdd={cut=>setAllShotCuts(all=>({...all,[cutKey]:putShotCut(all[cutKey]??[],cut)}))}
