@@ -4,7 +4,7 @@ This compares the **R3F web editor** with Flax as a visual and workflow referenc
 
 **Verified** = passed the specific proof listed, not full parity. **Partial** = implemented or prototyped, narrower than the goal or awaiting a comparison. **Gap** = unproven in this workflow or not wired. **Out of scope** = not needed for the short-film goal. P0 is current critical path; P3 is deferred research.
 
-5 verified · 46 partial · 14 gaps · 1 out of scope. These are coverage counts, not a percentage of engine parity.
+5 verified · 47 partial · 13 gaps · 1 out of scope. These are coverage counts, not a percentage of engine parity.
 
 ## Comparison procedure
 
@@ -65,7 +65,7 @@ This compares the **R3F web editor** with Flax as a visual and workflow referenc
 | ID | Rank | State | Area | R3F today vs reference | Acceptance check |
 |---|---|---|---|---|---|
 | P01 | P0 | Verified | AA edge quality | Visual 1080p comparison against Flax on P1000 passed for rail edges and masked leaves. R3F also measured at 720p. This is spatial AA only. | Use narrow rail and alpha cutout; compare aliasing at 100% crop. |
-| P02 | P0 | Gap | Temporal AA | No matched TAA history/reprojection in R3F web | Test static settle, moving masks, artifacts, camera-cut reset; do not equate MSAA with TAA. |
+| P02 | P0 | Partial | Temporal AA | Opt-in static eight-sample resolve; the first cut frame and moving view fall back to SMAA. No object motion vectors or in-motion reprojection. | Static settle and cutoff verified; full dynamic TAA, skinned-motion ghosting, and capture parity remain open. |
 | P03 | P0 | Partial | Post stack and output gamma | Composer paths work; direct and capture equivalence not proven for whole stack | Run toggle matrix and compare in linear/HDR and final sRGB. |
 | P04 | P1 | Partial | DOF and focus | Bokeh options and depth tools present | Rack focus between two near faces; no halos at silhouette or focus breathing unless authored. |
 | P05 | P1 | Partial | Motion blur | Camera shutter reprojects depth; not skinned/model motion vectors | Test static cam + moving actor, moving cam, cuts and paused start; object blur separate. |
@@ -112,7 +112,7 @@ This compares the **R3F web editor** with Flax as a visual and workflow referenc
 ## Next passes, in order
 
 1. **Reflection smoke and export (L08–L12, D01).** Verify an on-screen moving prop, then move it off-camera and compare against the baked-only frame. Test floor, glossy ball, and a rough receiver. Profile cost and keep SSR opt-in until performance and artifacts are known.
-2. **AA in motion (P01–P02).** 1080p visual check complete in R3F and Flax. Keep SMAA as the no-history quality option. Evaluate temporal AA separately with cut resets and moving masked foliage.
+2. **AA in motion (P01–P02).** 1080p visual check complete in R3F and Flax. Static temporal preview passes cut-fallback checks. Keep SMAA for motion; dynamic reprojection needs a separate test with moving masks and skinned rigs.
 3. **Cinematic look (L13–L15, M03, P03–P09).** Lock exposure, add plausible interior bounce and selective bloom/DOF, then test transparency, foliage and volume fallbacks.
 4. **15-second actual production fixture (E01, E07–E11, D01–D04).** Two VRM characters, five editable camera cuts, staged lighting, rig-driven expressions, project round-trip, portrait and landscape exports. Keep setting parity during recording.
 5. **Budget and polish (D05–D09).** Pin GPU adapter, time effects separately, lock quality tiers and rerun stress scenes before enabling expensive things by default.
@@ -155,6 +155,14 @@ The runner records the actual renderer. Optional `--adapter-luid=HIGH,LOW` and `
 - Flax kept the raw captures and a second visibility pass with a flat sky and +3 EV in that fixture only. Lighting and tone response are **not** identical, so this is a geometry/edge comparison, not a cross-engine pixel/color score. Screenshot readback and differences in frame submission make this unsuitable for a Flax vs R3F speed claim.
 - R3F SMAA reduced obvious stair-stepping on the diagonal rail versus Off. In the Flax TAA crops, the rail and mask edges are softer, but some thin fence posts trail during the move. Retain SMAA for a predictable no-history option. The R3F temporal gate remains: moving silhouettes and alpha cutouts, no first-frame history after a camera cut, and visible ghosting checks.
 - Local proof: `Flax vs R3F - AA Motion.gif` and `Flax vs R3F - AA Crops.png`. The GIF plays sampled camera positions, not renderer frame rate.
+
+## Experimental static temporal preview (R3F)
+
+Enable **Post Effects → Anti-Aliasing & Quality → Static temporal (Experimental)**. It combines up to eight centered subpixel samples in a paused, still base scene. It resets on movement, lens changes, resize and editor scene changes. The first frame after a camera cut and every frame during movement use SMAA, with no reused image history.
+
+Playback, WebM recording, imported assets, active world/local reflections, animated environments, incompatible depth effects, non-perspective cameras and unsupported buffers use SMAA instead. This is **not** motion-vector TAA or Flax's dynamic temporal resolve and is **off by default**.
+
+P1000 / ANGLE D3D11, 1280×720, rail-and-cutout fixture: on the selected stationary crop, mean RGB delta to a 2× unfiltered spatial reference dropped from 1.534 (SMAA) to 1.302 (static temporal + SMAA). The first cut frame was identical to SMAA; four moving frames were within 0.000002 mean RGB per channel. These are fixture-specific image comparisons, not a full-scene or speed guarantee. Reproduce with `python web/tools/aa-motion/temporal-smoke.py OUTPUT_DIR`; optional adapter flags are the same as the motion benchmark.
 
 ## Official Flax references
 

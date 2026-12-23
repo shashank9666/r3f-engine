@@ -9,14 +9,14 @@ const mode = params.get("aa") || "off";
 type Result = { gpu: string; gpuMs: number[]; intervalsMs: number[]; canvas: [number, number]; mode: string };
 declare global {
   interface Window {
-    aaBench?: { seek(t: number): void; measure(): Promise<Result> };
+    aaBench?: { seek(t: number): void; grab(t: number): Promise<string>; measure(): Promise<Result> };
   }
 }
 function CameraSlide() {
   const { camera, gl } = useThree();
   const clock = useMemo(() => ({ t: 0, index: 0, gpuMs: [] as number[], intervalsMs: [] as number[],
     last: 0, active: null as WebGLQuery | null, pending: [] as WebGLQuery[],
-    resolve: null as ((r: Result) => void) | null }), []);
+    resolve: null as ((r: Result) => void) | null, grab: null as ((data: string) => void) | null }), []);
   const context = gl.getContext() as WebGL2RenderingContext;
   const timer = context.getExtension("EXT_disjoint_timer_query_webgl2");
   const adapter = context.getExtension("WEBGL_debug_renderer_info");
@@ -24,6 +24,7 @@ function CameraSlide() {
   useEffect(() => {
     window.aaBench = {
       seek: t => { clock.t = t; },
+      grab: t => new Promise(resolve => {clock.t=t; clock.grab=resolve;}),
       measure: () => new Promise(resolve => {
         if (clock.resolve) return;
         clock.index = clock.last = 0;
@@ -51,6 +52,9 @@ function CameraSlide() {
     camera.updateMatrixWorld();
   }, -10);
   useFrame(() => {
+    if (clock.grab) {
+      const grab=clock.grab; clock.grab=null; grab(gl.domElement.toDataURL());
+    }
     if (!clock.resolve) return;
     if (timer && clock.active) {
       context.endQuery(timer.TIME_ELAPSED_EXT);
@@ -73,6 +77,8 @@ function CameraSlide() {
   }, 5);
   return null;
 }
+
+const staticEpoch = {};
 
 function Set() {
   const leaves = useMemo(() => {
@@ -108,5 +114,6 @@ createRoot(document.getElementById("root")!).render(
   <Canvas gl={{ antialias: false, powerPreference: "high-performance" }} dpr={1} camera={{ near:.2, far:100, fov:45 }}>
     <Set/><CameraSlide/>
     <ScenePostEffects lighting={{tone_mapping:"aces", exposure_ev:0, post:{fxaa:mode === "fxaa"}}}
-      browser={{...defaultBrowserEffects,smaa:mode === "smaa",detail:{composerMerge:2,msaa:mode === "msaa4" ? 4 : 0}}}/>
+      temporalScene={staticEpoch}
+      browser={{...defaultBrowserEffects,smaa:mode === "smaa",staticTemporal:mode === "temporal",detail:{composerMerge:2,msaa:mode === "msaa4" ? 4 : 0}}}/>
   </Canvas>);

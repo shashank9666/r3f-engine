@@ -108,11 +108,12 @@ export function PostPanel({scene, post, setPost, display, setDisplay, browser, s
     </details>)}
     <details><summary>Anti-Aliasing & Quality</summary>
       <fieldset disabled={post?.enabled === false}>
-        <label>Anti-Aliasing <select value={browser.smaa ? "smaa" : post?.fxaa ? "fxaa" : "msaa"}
-          onChange={e=>{const mode=e.currentTarget.value;setPost({fxaa:mode==="fxaa"});setBrowser({...browser,smaa:mode==="smaa"});}}>
-          <option value="msaa">MSAA / None</option><option value="fxaa">FXAA</option><option value="smaa">SMAA (High)</option>
+        <label>Anti-Aliasing <select value={browser.staticTemporal ? "static-temporal" : browser.smaa ? "smaa" : post?.fxaa ? "fxaa" : "msaa"}
+          onChange={e=>{const mode=e.currentTarget.value;setPost({fxaa:mode==="fxaa"});setBrowser({...browser,smaa:mode==="smaa",staticTemporal:mode==="static-temporal"});}}>
+          <option value="msaa">MSAA / None</option><option value="fxaa">FXAA</option><option value="smaa">SMAA (High)</option><option value="static-temporal">Static temporal (Experimental)</option>
         </select></label>
-        {!browser.smaa && !post?.fxaa && <label>MSAA Samples <select value={browser.detail?.msaa ?? "auto"}
+        {browser.staticTemporal && <small>Accumulates only in a paused, still base scene. Motion, recording and depth effects use SMAA.</small>}
+        {!browser.staticTemporal && !browser.smaa && !post?.fxaa && <label>MSAA Samples <select value={browser.detail?.msaa ?? "auto"}
           onChange={e=>{
             if (e.currentTarget.value !== "auto") return setDetail("msaa", Number(e.currentTarget.value));
             const next = {...browser.detail};

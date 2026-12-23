@@ -377,6 +377,14 @@ function Preview() {
     tone_mapping: display.tone_mapping ?? scene.lighting?.tone_mapping ?? "aces",
   } as const), [display, post, scene.lighting]);
 
+  const temporalScene = useMemo(() => {
+    if (playing || recording || model || outdoor || studio || contactShadows || floorContacts ||
+        dreiItems.length || reflection || worldProbe || actorSelected !== null || dreiSelected !== null ||
+        viewportOpts.navigation && viewportOpts.navigation !== "orbit") return undefined;
+    return { scene, camera, revision, lighting:previewLighting, grid:viewportOpts.showGrid };
+  }, [scene,camera,revision,previewLighting,playing,recording,model,outdoor,studio,contactShadows,floorContacts,
+    dreiItems,reflection,worldProbe,actorSelected,dreiSelected,viewportOpts.navigation,viewportOpts.showGrid]);
+
   function resetPost() {
     setOverrides({}); setDisplay({}); setBrowser(defaultBrowserEffects); setOutlined(-1); setPulse(0);
     lutRequest.current++; setLut(null); setLutName("");
@@ -1087,7 +1095,7 @@ function Preview() {
                   <WorkbenchRender mode={shading} lighting={previewLighting} /> : <Suspense fallback={<DirectSceneRender lighting={previewLighting} />}>
                   <ScenePostEffects lighting={previewLighting} displayTone={previewLighting.tone_mapping !== "none"}
                     browser={model ? {...browser, outline:false, selectiveBloom:false} : browser} lut={lut} overlay={overlay} sun={sun} lights={lights}
-                    hasSelection={!model && outlined >= 0} pulse={pulse} screenReflection={!model ? screenReflection : null} />
+                    hasSelection={!model && outlined >= 0} pulse={pulse} screenReflection={!model ? screenReflection : null} temporalScene={temporalScene} />
                 </Suspense>}
               </>
             );

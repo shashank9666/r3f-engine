@@ -52,6 +52,7 @@ import type { Scene } from "./scene";
 import type { PreviewLut } from "./PreviewLut";
 import type { DepthPickingApi } from "@react-three/postprocessing";
 import { CameraShutter } from "./CameraShutter";
+import { useStaticTemporalPreview } from "./StaticTemporalPreview";
 import { previewMsaa } from "./PreviewAntiAliasing";
 import { ScreenReflection } from "./ScreenReflection";
 import type { ReflectionTarget } from "./LocalReflection";
@@ -173,7 +174,7 @@ const glitchModes = [GlitchMode.DISABLED, GlitchMode.SPORADIC, GlitchMode.CONSTA
 const edgeModes = [EdgeDetectionMode.DEPTH, EdgeDetectionMode.LUMA, EdgeDetectionMode.COLOR];
 const predModes = [PredicationMode.DISABLED, PredicationMode.DEPTH, PredicationMode.CUSTOM];
 export type BrowserEffects = {
-  ascii: boolean; grid: boolean; glitch: boolean; smaa: boolean;
+  ascii: boolean; grid: boolean; glitch: boolean; smaa: boolean; staticTemporal?: boolean;
   bokeh: "off" | "simple" | "realistic"; outline: boolean;
   godRays: boolean; selectiveBloom: boolean; overlayOpacity: number;
   style?: ArtStyle; detail?: Partial<EffectDetail>;
@@ -337,9 +338,9 @@ export function DirectSceneRender({ lighting }: { lighting?: Scene["lighting"] }
   return null;
 }
 
-export function ScenePostEffects({ lighting, browser = defaultBrowserEffects, lut, overlay, sun, lights, hasSelection, pulse = 0, displayTone = !!lighting, screenReflection }: {
+export function ScenePostEffects({ lighting, browser = defaultBrowserEffects, lut, overlay, sun, lights, hasSelection, pulse = 0, displayTone = !!lighting, screenReflection, temporalScene }: {
   lighting: Scene["lighting"]; browser?: BrowserEffects; lut?: PreviewLut | null; pulse?: number; displayTone?: boolean;
-  overlay?: Texture | null; sun?: Mesh | null; lights?: RefObject<Object3D | null>[]; hasSelection?: boolean; screenReflection?: ReflectionTarget | null;
+  overlay?: Texture | null; sun?: Mesh | null; lights?: RefObject<Object3D | null>[]; hasSelection?: boolean; screenReflection?: ReflectionTarget | null; temporalScene?: object;
 }) {
   const gl = useThree((state) => state.gl);
   const flare = useMemo(() => {
@@ -364,8 +365,9 @@ export function ScenePostEffects({ lighting, browser = defaultBrowserEffects, lu
   const fringing = settings?.chromatic_aberration ?? 0;
   const sharpen = settings?.sharpen ?? 0;
   const distortion = (settings?.lens_distortion ?? 0) * 0.12;
-  const fxaa = (settings?.fxaa ?? false) && !browser.smaa;
-  const msaa = previewMsaa({ hdr:hdrAvailable, bypass, fxaa, smaa:browser.smaa,
+  const spatialSmaa = browser.smaa || !!browser.staticTemporal;
+  const fxaa = (settings?.fxaa ?? false) && !spatialSmaa;
+  const msaa = previewMsaa({ hdr:hdrAvailable, bypass, fxaa, smaa:spatialSmaa,
     maxSamples:gl.capabilities.maxSamples, samples:detail.msaa, explicit:browser.detail?.msaa !== undefined });
   const grayscale = settings?.grayscale ?? 0;
   const sepia = settings?.sepia ?? 0;
@@ -406,6 +408,10 @@ export function ScenePostEffects({ lighting, browser = defaultBrowserEffects, lu
     height: detail.dofHeight || undefined,
   };
 
+  const temporal = useStaticTemporalPreview(!!browser.staticTemporal && !!temporalScene && hdrAvailable
+    && !ao && !cameraBlur && !dof && !depth && !edges && !detail.depthPickingEnabled && !browser.lensFlare
+    && !browser.godRays && !browser.outline && !browser.selectiveBloom && browser.bokeh === "off" && !screenReflection,
+    temporalScene, framebuffer);
   const anyFx = msaa.activateComposer || !!screenReflection || cameraBlur > 0 || ao > 0 || (depthAvailable && browser.bokeh !== "off")
     || dof > 0 || bloom > 0 || (browser.godRays && sun && hdrAvailable)
     || (browser.lensFlare && flare && depthAvailable)
@@ -414,7 +420,7 @@ export function ScenePostEffects({ lighting, browser = defaultBrowserEffects, lu
     || sharpen > 0 || distortion !== 0 || fringing > 0 || saturation !== 0 || contrast !== 0
     || brightness !== 0 || grain > 0 || hue !== 0 || grayscale > 0 || sepia > 0 || vignette > 0
     || lut?.kind === "curve" || (lut?.kind === "cube" && hdrAvailable)
-    || (overlay && browser.overlayOpacity > 0) || gamma !== 1 || fxaa || browser.smaa
+    || (overlay && browser.overlayOpacity > 0) || gamma !== 1 || fxaa || spatialSmaa
     || browser.ascii || browser.glitch || browser.grid || (detail.styleOpacity > 0 && (browser.style ?? "off") !== "off")
     || pulse > 0 || detail.tiltShift2Blur > 0.001 || detail.depthPickingEnabled > 0
     || overrideTone!==null || !!detail.toneMappingAdaptive || detail.composerBuffer!==0 || detail.composerStencil!==0 || detail.composerMerge!==0;
@@ -423,12 +429,14 @@ export function ScenePostEffects({ lighting, browser = defaultBrowserEffects, lu
   return (
     <EffectComposer
       key={standardAO ? "with-normal-pass" : "without-normal-pass"}
+      renderPass={temporal.renderPass}
       frameBufferType={framebuffer} mergeMode={mergeMode} depthBuffer={!!detail.composerDepth} stencilBuffer={!!detail.composerStencil}
       multisampling={msaa.sampleCount}
       enableNormalPass={standardAO}
       resolutionScale={standardAO ? detail.ssaoResolutionScale : undefined}
       renderPriority={1}
     >
+      {temporal.resolve && <primitive object={temporal.resolve} dispose={null} />}
       {screenReflection && <ScreenReflection target={screenReflection} />}
       {cameraBlur > 0 && <CameraShutter strength={cameraBlur} />}
       {standardAO && (
@@ -529,7 +537,7 @@ export function ScenePostEffects({ lighting, browser = defaultBrowserEffects, lu
       {detail.styleOpacity > 0 && browser.style === "water" && <WaterEffect
         opacity={detail.styleOpacity} blendFunction={blend(detail.waterBlend)} factor={detail.waterFactor} />}
       {pulse > 0 && <Wave pulse={pulse} speed={detail.shockSpeed} maxRadius={detail.shockMaxRadius} waveSize={detail.shockWaveSize} amplitude={detail.shockAmplitude} x={detail.shockX} y={detail.shockY} z={detail.shockZ} blendMode={blend(detail.shockBlend)} />}
-      {browser.smaa && <SMAA preset={([SMAAPreset.LOW,SMAAPreset.MEDIUM,SMAAPreset.HIGH,SMAAPreset.ULTRA] as const)[Math.max(0,Math.min(3,Math.round(detail.smaaPreset)))] ?? SMAAPreset.HIGH} edgeDetectionMode={edgeModes[Math.max(0,Math.min(edgeModes.length-1,Math.round(detail.smaaEdgeDetectionMode)))] as any} predicationMode={predModes[Math.max(0,Math.min(predModes.length-1,Math.round(detail.smaaPredicationMode)))] as any} blendFunction={blend(detail.smaaBlend)} />}
+      {spatialSmaa && <SMAA preset={([SMAAPreset.LOW,SMAAPreset.MEDIUM,SMAAPreset.HIGH,SMAAPreset.ULTRA] as const)[Math.max(0,Math.min(3,Math.round(detail.smaaPreset)))] ?? SMAAPreset.HIGH} edgeDetectionMode={edgeModes[Math.max(0,Math.min(edgeModes.length-1,Math.round(detail.smaaEdgeDetectionMode)))] as any} predicationMode={predModes[Math.max(0,Math.min(predModes.length-1,Math.round(detail.smaaPredicationMode)))] as any} blendFunction={blend(detail.smaaBlend)} />}
       {fxaa && <FXAA />}
       {detail.tiltShift2Blur > 0.001 && <TiltShift2 blur={detail.tiltShift2Blur} taper={detail.tiltShift2Taper} start={[detail.tiltShift2StartX, detail.tiltShift2StartY] as any} end={[detail.tiltShift2EndX, detail.tiltShift2EndY] as any} samples={Math.round(detail.tiltShift2Samples)} direction={[detail.tiltShift2DirectionX, detail.tiltShift2DirectionY] as any} blendFunction={blend(detail.tiltShift2Blend)} />}
       {detail.depthPickingEnabled > 0 && <SceneDepthProbe x={detail.depthPickingX} y={detail.depthPickingY} request={browser.probeRequest??0} />}
