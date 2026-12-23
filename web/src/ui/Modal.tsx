@@ -25,7 +25,7 @@ export function Modal({ open, onClose, title, subtitle, icon, size = "md", child
     const previous = document.activeElement as HTMLElement | null;
     const root = panel.current;
     const focusable = () => root ? [...root.querySelectorAll<HTMLElement>(
-      'button:not(:disabled), select:not(:disabled), input:not(:disabled), [tabindex]:not([tabindex="-1"])')] : [];
+      'button:not(:disabled), select:not(:disabled), input:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])')] : [];
     (focusable()[0] ?? root)?.focus();
 
     function onKey(event: KeyboardEvent) {

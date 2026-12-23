@@ -21,6 +21,8 @@ import { parsePreviewLut, type PreviewLut } from "./PreviewLut";
 import { PostPanel, type DisplayOverrides, type PostOverrides } from "./PostPanel";
 import { ObjectGizmo, eulerTuple, isEditingField } from "./ObjectGizmo";
 import { CommandSearch } from "./ui/CommandSearch";
+import { ProductionStudio } from "./ProductionStudio";
+import { profiles } from "./ProductionPlan";
 import { RenderedFrameObserver, VideoExportDialog, useVideoCapture, type VideoOptions } from "./VideoCapture";
 import { shadingLabel, shadingModes, WorkbenchRender, type ShadingMode } from "./WorkbenchRender";
 import { EditorTimeline } from "./ui/EditorTimeline";
@@ -209,7 +211,8 @@ function Preview() {
   const showError = (text: string) => { if (text) push("error", text); };
   const [theme, setTheme] = useState<"blender" | "light">(() =>
     localStorage.getItem("r3f-studio-theme") === "light" ? "light" : "blender");
-  const [dialog, setDialog] = useState<"open" | "shortcuts" | "settings" | "commands" | "video" | null>(null);
+  const [dialog, setDialog] = useState<"open" | "shortcuts" | "settings" | "commands" | "video" | "production" | null>(null);
+  const [productionPreset,setProductionPreset] = useState<Partial<VideoOptions>>();
   const [workspace,setWorkspace] = useState<"Layout"|"Modeling"|"Animation"|"Rendering">("Layout");
   const [dragActive, setDragActive] = useState(false);
   const dragDepth = useRef(0);
@@ -718,7 +721,7 @@ function Preview() {
     { kind: "separator" },
     { kind: "item", label: "Close Model", icon: "close", disabled: !model, onSelect: closeModel },
     { kind: "separator" },
-    { kind: "item", label: recording ? "Stop Recording" : "Export Video…", icon: "film", onSelect: () => { if (recording) video.stop(); else setDialog("video"); } },
+    { kind: "item", label: recording ? "Stop Recording" : "Export Video…", icon: "film", onSelect: () => { if (recording) video.stop(); else {setProductionPreset(undefined);setDialog("video");} } },
   ];
   const editMenu: MenuItem[] = [
     {kind:"item",label:"Undo Transform",shortcut:"Ctrl Z",disabled:playing || !undoTransforms.current.length,onSelect:()=>transformHistory(false)},
@@ -729,7 +732,7 @@ function Preview() {
   const renderMenu: MenuItem[] = [
     { kind: "item", label: "Color management and effects", icon: "sparkles", onSelect: () => setOpenPost(v => !v) },
     { kind: "item", label: recording ? "Stop Recording" : "Render Video…", icon: "film",
-      onSelect: () => { if (recording) video.stop(); else setDialog("video"); } },
+      onSelect: () => { if (recording) video.stop(); else {setProductionPreset(undefined);setDialog("video");} } },
   ];
   const windowMenu: MenuItem[] = [
     { kind: "item", label: "Outliner and Properties", icon: "sliders", onSelect: () => setInspectorOpen(v => !v) },
@@ -833,7 +836,8 @@ function Preview() {
     { kind: "item", label: "Studio Settings", icon: "settings", shortcut: "Ctrl ,", onSelect: () => setDialog("settings") },
   ];
 
-  const appMenus = [{ label:"File",items:fileMenu },{ label:"Edit",items:editMenu },{ label:"Render",items:renderMenu },
+  const appMenus: {label:string;items:MenuItem[]}[] = [{ label:"File",items:fileMenu },{ label:"Edit",items:editMenu },{ label:"Render",items:renderMenu },
+    { label:"Production",items:[{kind:"item",label:"Production Studio",icon:"film",disabled:recording,onSelect:()=>setDialog("production")}] },
     { label:"Window",items:windowMenu },{ label:"Help",items:helpMenu }];
   const viewMenus = [{label:"View",items:viewportMenu},{label:"Select",items:selectMenu},{label:"Add",items:addMenu},{label:"Object",items:objectMenu}];
   function switchWorkspace(next:typeof workspace) {
@@ -1164,7 +1168,20 @@ function Preview() {
           else if (kind === "vrm") vrmInput.current?.click();
           else motionInput.current?.click();
         }} />
-      <VideoExportDialog open={dialog==="video"} close={()=>setDialog(null)} start={opts=>void video.start(opts)} />
+      <ProductionStudio open={dialog==="production"} close={()=>setDialog(null)}
+        sceneName={model?.name ?? scene.name} hasAvatar={!!model?.vrm}
+        rig={()=>{setDialog(null);if(model?.vrm){switchWorkspace("Animation");setShowRig(true);}else vrmInput.current?.click();}}
+        importProp={()=>{setDialog(null);sceneImportInput.current?.click();}}
+        addSet={()=>{
+          if(dreiItems.some(item=>item.name==="Production Floor")){push("info","This scene already has the production starter set.");return;}
+          addDreiItem(++nextSceneItem.current,"Production Floor",undefined,{kind:"box",position:[0,-.14,0],scale:[12,.2,10],color:"#455359"});
+          addDreiItem(++nextSceneItem.current,"Production Backdrop",undefined,{kind:"box",position:[0,2.3,-4.5],scale:[12,4.7,.15],color:"#354347"});
+          addDreiItem(++nextSceneItem.current,"Production Key",undefined,{kind:"spot",position:[-3,6,4],strength:12,color:"#ffe1b3"});
+          addDreiItem(++nextSceneItem.current,"Production Camera",undefined,{kind:"perspective",position:[6,3.4,9],rotation:[-.24,.56,0],strength:45});
+          setDialog(null);push("success","Added an editable floor, backdrop, key light and camera.");
+        }}
+        render={(profile,duration,audio)=>{const {aspect,bitrate,fps}=profiles[profile];setProductionPreset({aspect,bitrate,fps,duration,audio});setDialog("video");}}/>
+      <VideoExportDialog open={dialog==="video"} preset={productionPreset} close={()=>setDialog(null)} start={opts=>void video.start(opts)} />
       {dialog==="commands" && <CommandSearch onClose={()=>setDialog(null)} menus={[...appMenus,...viewMenus]} />}
       <ShortcutsModal open={dialog === "shortcuts"} onClose={() => setDialog(null)} />
       <SettingsModal open={dialog === "settings"} onClose={() => setDialog(null)}

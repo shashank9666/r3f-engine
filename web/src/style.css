@@ -138,3 +138,13 @@ main { height: 100dvh; display: flex; flex-direction: column; }
 .video-export-options small{color:var(--ui-text-soft);}
 .video-export-actions{display:flex;justify-content:flex-end;gap:8px;}
 .ui-status .recording-indicator{color:#ff8e87;min-height:21px;padding:1px 7px;}
+
+.production-workflows{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px}
+.production-workflows section{border:1px solid #757b8438;border-radius:5px;padding:10px;display:grid;gap:5px;align-content:start}
+.production-workflows b,.production-workflows small{display:block}
+.production-workflows p,.production-note{margin:4px 0;color:inherit;opacity:.8}
+.production-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;margin:14px 0}
+.production-fields label,.production-workflows label{display:grid;gap:4px}
+.production-fields input,.production-fields textarea,.production-fields select{width:100%;box-sizing:border-box;font:inherit;color:inherit;background:#7f87991c;border:1px solid #7e869765;border-radius:4px;padding:6px}
+.production-fields textarea{min-height:60px;resize:vertical}
+.production-workflows input[type=file]{max-width:100%}

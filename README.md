@@ -134,3 +134,5 @@ Version 0.2.0 is a scene editor and physics sandbox with a limit of 256 objects.
 The [editor roadmap](docs/roadmap.md) covers level layout, model import, materials, terrain sculpting, camera animation, procedural placement and gameplay. Each milestone includes a hands-on test.
 
 This project is independent. The long-term goal is a full game creation toolchain.
+
+Production Studio: [six creative workflows](docs/production-workflows.md).

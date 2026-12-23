@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { useFrame } from "@react-three/fiber";
 import { Modal } from "./ui/Modal";
+import { portraitCrop } from "./ProductionPlan";
 
 type Writable = { write(chunk: Blob): Promise<void>; close(): Promise<void>; abort(): Promise<void> };
 type PickerWindow = Window & {
@@ -9,16 +10,17 @@ type PickerWindow = Window & {
 };
 export type VideoOptions = {
   duration: number | null; fps: number; bitrate: number; disk: boolean;
-  startPlayback: boolean; hideGuides: boolean;
+  startPlayback: boolean; hideGuides: boolean; aspect?: "viewport" | "portrait"; audio?: File;
 };
 const defaultOptions:VideoOptions={duration:null,fps:30,bitrate:12_000_000,disk:false,startPlayback:true,hideGuides:true};
 const acceptedMime = ["video/webm;codecs=vp9","video/webm;codecs=vp8","video/webm"];
 
-export function VideoExportDialog({ open, close, start }: {
-  open:boolean;close:()=>void;start:(options:VideoOptions)=>void;
+export function VideoExportDialog({ open, close, start, preset }: {
+  open:boolean;close:()=>void;start:(options:VideoOptions)=>void;preset?:Partial<VideoOptions>;
 }) {
   const canWrite=!!(window as PickerWindow).showSaveFilePicker;
   const [opts,setOpts]=useState({...defaultOptions,disk:canWrite});
+  useEffect(()=>{if(open)setOpts({...defaultOptions,disk:canWrite,...preset});},[open,canWrite,preset]);
   return <Modal open={open} onClose={close} title="Render Video" subtitle="Record the same Rendered view and post effects shown in the editor." icon="film" size="sm">
     <form className="video-export-options" onSubmit={e=>{e.preventDefault();start(opts);}}>
       <label>Length <select aria-label="Video length" value={opts.duration===null?"manual":"timed"}
@@ -36,7 +38,11 @@ export function VideoExportDialog({ open, close, start }: {
       <label><input type="checkbox" checked={opts.startPlayback} onChange={e=>setOpts({...opts,startPlayback:e.currentTarget.checked})} /> Start playback with recording</label>
       <label><input type="checkbox" checked={opts.hideGuides} onChange={e=>setOpts({...opts,hideGuides:e.currentTarget.checked})} /> Hide editor guides</label>
       {canWrite && <label><input type="checkbox" checked={opts.disk} onChange={e=>setOpts({...opts,disk:e.currentTarget.checked})} /> Stream to a file (recommended for long videos)</label>}
-      <small>WebM video at the viewport’s current pixel size. Recorded in real time, without an audio track.</small>
+      <label>Frame <select aria-label="Video framing" value={opts.aspect??"viewport"} onChange={e=>setOpts({...opts,aspect:e.currentTarget.value==="portrait"?"portrait":"viewport"})}>
+        <option value="viewport">Full viewport</option><option value="portrait">Portrait 9:16 center crop</option>
+      </select></label>
+      <label>Mastered audio (optional)<input aria-label="Mastered export audio" type="file" accept="audio/*,.wav,.mp3,.ogg,.m4a,.flac" onChange={e=>setOpts({...opts,audio:e.currentTarget.files?.[0]})}/></label>
+      <small>{opts.audio ? "Using local audio: "+opts.audio.name : "No audio track selected."} Recorded in real time. Portrait is center-cropped, not stretched.</small>
       <div className="video-export-actions"><button type="button" onClick={close}>Cancel</button><button className="primary" type="submit">Start Recording</button></div>
     </form>
   </Modal>;
@@ -70,23 +76,63 @@ export function useVideoCapture({ canvas, clock, prepare, notify }: {
       notify("error","Enter a duration of at least 0.25 seconds.");return;
     }
     const surface=canvas.current;
-    const mime=typeof MediaRecorder!=="undefined" && acceptedMime.find(m=>MediaRecorder.isTypeSupported(m));
+    const mime=typeof MediaRecorder!=="undefined" && (opts.audio ? ["video/webm;codecs=vp8,opus","video/webm;codecs=vp9,opus","video/webm"] : acceptedMime).find(m=>MediaRecorder.isTypeSupported(m));
     if(!surface?.captureStream || !mime){notify("error","This browser cannot record a WebM from the viewport.");return;}
     launching.current=true;
     let writer:Writable|undefined;
     let media:MediaStream|undefined;
     let rec:MediaRecorder|undefined;
+    let audioContext:AudioContext|undefined;
+    let audioSource:AudioBufferSourceNode|undefined;
+    let audioResume:Promise<void>|undefined;
+    let portraitSurface:HTMLCanvasElement|undefined;
     try{
+      if(opts.audio){
+        if(opts.audio.size>80*1024*1024)throw Error("Choose an audio master smaller than 80 MiB.");
+        audioContext=new AudioContext();
+        audioResume=audioContext.resume();
+        void audioResume.catch(()=>{});
+      }
       const fileName="r3f-render-"+Date.now()+".webm";
       const picker=(window as PickerWindow).showSaveFilePicker;
       if(opts.disk && picker){
         const handle=await picker.call(window,{suggestedName:fileName,types:[{description:"WebM video",accept:{"video/webm":[".webm"]}}]});
         writer=await handle.createWritable();
       }
-      if(!alive.current){await writer?.abort();return;}
-      media=surface.captureStream(opts.fps);
+      if(!alive.current){await writer?.abort();if(audioContext)void audioContext.close().catch(()=>{});return;}
+      let captureSurface=surface;
+      let drawFrame:()=>void=()=>{};
+      if(opts.aspect==="portrait"){
+        const first=portraitCrop(surface.width,surface.height);
+        captureSurface=document.createElement("canvas");
+        portraitSurface=captureSurface;
+        captureSurface.setAttribute("aria-hidden","true");
+        captureSurface.style.cssText="position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none";
+        document.body.appendChild(captureSurface);
+        captureSurface.width=first.width;captureSurface.height=first.height;
+        const dst=captureSurface.getContext("2d");
+        if(!dst)throw Error("Could not allocate the portrait capture surface.");
+        const w=first.width,h=first.height;
+        drawFrame=()=>{
+          if(surface.width<2||surface.height<2)return;
+          const sw=Math.min(surface.width,surface.height*9/16),sh=sw*16/9;
+          dst.drawImage(surface,(surface.width-sw)/2,(surface.height-sh)/2,sw,sh,0,0,w,h);
+        };
+        drawFrame();
+      }
+      media=captureSurface.captureStream(portraitSurface?0:opts.fps);
+      const portraitTrack=portraitSurface?media.getVideoTracks()[0] as CanvasCaptureMediaStreamTrack:undefined;
+      if(portraitTrack&&typeof portraitTrack.requestFrame!=="function")throw Error("This browser cannot capture the portrait frame surface.");
       const stream=media;
-      rec=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:opts.bitrate});
+      if(audioContext&&opts.audio){
+        await audioResume;
+        const decoded=await audioContext.decodeAudioData(await opts.audio.arrayBuffer());
+        const dest=audioContext.createMediaStreamDestination();
+        audioSource=audioContext.createBufferSource();
+        audioSource.buffer=decoded;audioSource.connect(dest);
+        for(const track of dest.stream.getAudioTracks())stream.addTrack(track);
+      }
+      rec=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:opts.bitrate,...(opts.audio?{audioBitsPerSecond:128000}:{})});
       const controller=rec;
       const chunks:BlobPart[]=[];
       let bytes=0;
@@ -101,6 +147,8 @@ export function useVideoCapture({ canvas, clock, prepare, notify }: {
         clock.current=null;
         active.current=null;
         stream.getTracks().forEach(track=>track.stop());
+        portraitSurface?.remove();
+        if(audioContext)void audioContext.close().catch(()=>{});
         if(watchdog!==undefined)window.clearTimeout(watchdog);
         if(limiter!==undefined)window.clearInterval(limiter);
         if(alive.current){setBusy(false);prepare(null);}
@@ -143,12 +191,20 @@ export function useVideoCapture({ canvas, clock, prepare, notify }: {
       setTime(0);setBusy(true);
       let lastUi=-1;
       // Wait for the first frame rendered with the export's viewport mode and guides.
-      let frames=0;
+      let frames=0, nextPortraitFrame=0;
+      const portraitInterval=1000/opts.fps;
       clock.current=now=>{
+        if(portraitTrack && (!startAt || now>=nextPortraitFrame)){
+          try{
+            if(startAt)portraitTrack.requestFrame();
+            drawFrame();
+          }catch(e){failure=e;stop();return;}
+          nextPortraitFrame=nextPortraitFrame ? Math.max(nextPortraitFrame+portraitInterval,now) : now+portraitInterval;
+        }
         if(!startAt){
           if(++frames<2)return;
           startAt=now;
-          try{controller.start(1000);}
+          try{controller.start(1000);audioSource?.start();portraitTrack?.requestFrame();}
           catch(e){failure=e;stop();return;}
         }
         const seconds=(now-startAt)/1000;
@@ -161,7 +217,9 @@ export function useVideoCapture({ canvas, clock, prepare, notify }: {
       },100);
       prepare(opts);
     }catch(e){
+      portraitSurface?.remove();
       media?.getTracks().forEach(track=>track.stop());
+      if(audioContext)void audioContext.close().catch(()=>{});
       if(rec&&rec.state!=="inactive")rec.stop();
       try{await writer?.abort();}catch{/* picker or handle already closed */}
       if(!(e instanceof DOMException&&e.name==="AbortError")&&alive.current)
